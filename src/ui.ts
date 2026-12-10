@@ -22,6 +22,7 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
     .td-btn { background: #1d2733cc; color: #e8edf3; border: 1px solid #ffffff2a; border-radius: 6px; padding: 5px 9px; font: inherit; cursor: pointer; }
     .td-btn:hover { background: #2a394acc; }
     .td-btn.on { background: #2f6fbf; border-color: #7fb6ff; }
+    #td-reset { display: block; width: 100%; margin: 12px 0 4px; padding: 10px; }
     #td-presets { display: flex; gap: 4px; flex-wrap: wrap; }
     #td-panel { position: fixed; right: 0; top: 0; bottom: 0; width: 360px; overflow-y: auto; z-index: 2; padding: 56px 10px 24px;
       background: #0e141bdd; backdrop-filter: blur(6px); color: #dfe6ee; font: 13px/1.35 system-ui, sans-serif; box-sizing: border-box; }
@@ -87,6 +88,15 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
     for (const c of g.controls) det.appendChild(row(c));
     panel.appendChild(det);
   }
+  const reset = document.createElement('button');
+  reset.className = 'td-btn';
+  reset.id = 'td-reset';
+  reset.textContent = 'Reset everything to defaults';
+  reset.onclick = () => {
+    onPreset('defaults');
+    presetBtns.forEach((x) => x.classList.remove('on'));
+  };
+  panel.appendChild(reset);
 
   function row(c: Control): HTMLElement {
     const r = document.createElement('div');

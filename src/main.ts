@@ -270,7 +270,9 @@ const ui = buildUi(s, (key) => {
   apply(key);
   save();
 }, (name) => {
-  Object.assign(s, PRESETS[name]);
+  // 'defaults' = as on first load: every setting back to DEFAULTS (plus the Phone preset on phones).
+  if (name === 'defaults') Object.assign(s, DEFAULTS, phone ? PRESETS.Phone : {});
+  else Object.assign(s, PRESETS[name]);
   scale = Number(s.renderScale);
   applyAll();
   resize();
