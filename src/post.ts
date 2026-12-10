@@ -19,6 +19,17 @@ import { TAARenderPass } from 'three/examples/jsm/postprocessing/TAARenderPass.j
 import type { Settings } from './features';
 import { NO_DEPTH } from './world';
 
+/** Keep a pass's depth/normal re-renders off the NO_DEPTH layer: those use one override material that ignores
+ *  alphaTest, so impostor cards would count as solid rectangles (GTAO then shades the sky behind them). */
+function skipNoDepth(pass: object, camera: THREE.Camera): void {
+  const p = pass as { _renderOverride: (...a: unknown[]) => void };
+  const orig = p._renderOverride.bind(pass);
+  p._renderOverride = (...a: unknown[]) => {
+    camera.layers.disable(NO_DEPTH);
+    try { orig(...a); } finally { camera.layers.enable(NO_DEPTH); }
+  };
+}
+
 const FULLSCREEN_VS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
 
 /** World position from depth, shared by the depth-reading passes. */
@@ -227,13 +238,51 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
   let taa: TAARenderPass | null = null;
   if (s.ssr && view === 'final') {
     const ssr = new SSRPass({ renderer, scene, camera, width: w, height: h, selects: ssrSelects, groundReflector: null });
-    ssr.thickness = 0.03;
+    ssr.thickness = 0.1;
     ssr.infiniteThick = false;
-    ssr.maxDistance = 30;
-    ssr.opacity = 0.9;
+    ssr.maxDistance = 14;
     ssr.blur = true;
     ssr.fresnel = true;
     ssr.distanceAttenuation = true;
+    skipNoDepth(ssr, camera);
+    ssr.opacity = 1;
+    // three's SSR treats every selected surface as a perfect mirror. Let each one supply a reflectivity mask
+    // (userData.ssrMask, a material drawn in the metalness pass) and scale the reflection by it.
+    const m = ssr.ssrMaterial;
+    m.fragmentShader = m.fragmentShader.replace('float op=opacity;', 'float op=opacity*metalness;');
+    m.needsUpdate = true;
+    type Pass = { _renderMetalness: (rdr: THREE.WebGLRenderer, override: THREE.Material, target: THREE.WebGLRenderTarget, ...a: unknown[]) => void; metalnessOnMaterial: THREE.Material; metalnessOffMaterial: THREE.Material };
+    const r = ssr as unknown as Pass;
+    const orig = r._renderMetalness.bind(ssr);
+    r._renderMetalness = (rdr: THREE.WebGLRenderer, override: THREE.Material, target: THREE.WebGLRenderTarget, ...rest: unknown[]) => {
+      if (override !== r.metalnessOnMaterial) return orig(rdr, override, target, ...rest);
+      // Our copy of the pass's mask render: selects draw their own mask material (or full white), the rest black.
+      const prevTarget = rdr.getRenderTarget(), prevAuto = rdr.autoClear;
+      const prevClear = rdr.getClearColor(new THREE.Color()), prevAlpha = rdr.getClearAlpha();
+      const bg = scene.background, fogS = scene.fog;
+      rdr.setRenderTarget(target);
+      rdr.autoClear = false;
+      rdr.setClearColor(0x000000, 0);
+      rdr.clear();
+      scene.background = null;
+      scene.fog = null;
+      const backup = new Map<THREE.Object3D, THREE.Material | THREE.Material[]>();
+      scene.traverseVisible((o) => {
+        const mesh = o as THREE.Mesh;
+        if (!mesh.material) return;
+        backup.set(o, mesh.material);
+        mesh.material = ssrSelects.includes(mesh) ? (mesh.userData.ssrMask ?? r.metalnessOnMaterial) : r.metalnessOffMaterial;
+      });
+      camera.layers.disable(NO_DEPTH);
+      rdr.render(scene, camera);
+      camera.layers.enable(NO_DEPTH);
+      for (const [o, mat] of backup) (o as THREE.Mesh).material = mat;
+      scene.background = bg;
+      scene.fog = fogS;
+      rdr.autoClear = prevAuto;
+      rdr.setClearColor(prevClear, prevAlpha);
+      rdr.setRenderTarget(prevTarget);
+    };
     composer.addPass(ssr);
   } else if (s.aa === 'TAA') {
     taa = new TAARenderPass(scene, camera);
@@ -249,6 +298,7 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
   }
   if (s.ao || view === 'AO only') {
     const ao = new GTAOPass(scene, camera, w, h);
+    skipNoDepth(ao, camera);
     ao.output = view === 'AO only' ? GTAOPass.OUTPUT.Denoise : GTAOPass.OUTPUT.Default;
     ao.blendIntensity = 1;
     ao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1, thickness: 1, scale: 1.2 });

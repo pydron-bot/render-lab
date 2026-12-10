@@ -108,11 +108,32 @@ function litMaterials(): THREE.Material[] {
   for (const [, a, b] of world.dual) { out.add(a); out.add(b); }
   return [...out];
 }
+/** Every shadow-casting light (sun, CSM cascades, lamps) rebuilds its map for the current shadow type: a depth map
+ *  left over from PCF but read as VSM moments shades the whole scene in blotches. VSM also wants a larger bias
+ *  (its map is half-float) and a blur radius. */
+function resetShadowMaps(): void {
+  const vsm = s.shadows === 'VSM';
+  scene.traverse((o) => {
+    const l = o as THREE.DirectionalLight;
+    if (!l.isLight || !l.shadow) return;
+    const sh = l.shadow as THREE.LightShadow & { mapPass: THREE.WebGLRenderTarget | null };
+    sh.map?.dispose();
+    sh.map = null as unknown as THREE.WebGLRenderTarget;
+    sh.mapPass?.dispose();
+    sh.mapPass = null;
+    l.userData.baseBias ??= sh.bias;
+    sh.bias = vsm ? Math.min(l.userData.baseBias, -0.0025) : l.userData.baseBias;
+    sh.radius = vsm ? 6 : 3;
+  });
+  renderer.shadowMap.needsUpdate = true;
+}
+
 function setCsm(on: boolean): void {
   if (on && !csm) {
     csm = new CSM({ maxFar: 700, cascades: 4, mode: 'practical', parent: scene, shadowMapSize: phone ? 1024 : 2048, lightDirection: world.sunDir.clone().negate(), camera, lightIntensity: 3 });
     csm.fade = true;
     for (const l of csm.lights) { l.shadow.bias = -0.0003; l.shadow.normalBias = 0.04; }
+    resetShadowMaps();
     for (const m of litMaterials()) {
       const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey;
       csmSaved.set(m, [prev, prevKey]);
@@ -176,9 +197,7 @@ function apply(key: string): void {
       const off = v === 'off';
       renderer.shadowMap.enabled = !off;
       renderer.shadowMap.type = v === 'hard' ? THREE.BasicShadowMap : v === 'VSM' ? THREE.VSMShadowMap : THREE.PCFShadowMap;
-      world.sun.shadow.radius = v === 'VSM' ? 6 : 3;
-      world.sun.shadow.map?.dispose();
-      world.sun.shadow.map = null as unknown as THREE.WebGLRenderTarget;
+      resetShadowMaps();
       allMaterialsNeedUpdate();
       break;
     }

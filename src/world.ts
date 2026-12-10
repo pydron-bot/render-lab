@@ -285,6 +285,25 @@ export function buildWorld(): World {
   scene.add(plaza);
   csmMaterials.push(plazaMat);
   ssrSelects.push(plaza);
+  // How much screen-space reflection each plaza pixel gets: mirror-like in the puddles (same noise as the shader above),
+  // a faint sheen on wet stone, nothing when dry. Read by the SSR pass in place of its all-or-nothing mask.
+  plaza.userData.ssrMask = new THREE.ShaderMaterial({
+    uniforms: { uWet: plazaUniforms.uWet },
+    vertexShader: 'varying vec3 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
+    fragmentShader: `uniform float uWet; varying vec3 vW;
+      float pHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+      float pNoise(vec2 p) {
+        vec2 i = floor(p), f = fract(p);
+        f = f * f * (3.0 - 2.0 * f);
+        return mix(mix(pHash(i), pHash(i + vec2(1, 0)), f.x), mix(pHash(i + vec2(0, 1)), pHash(i + vec2(1, 1)), f.x), f.y);
+      }
+      void main() {
+        float pm = pNoise(vW.xz * 0.33) * 0.6 + pNoise(vW.xz * 1.3 + 17.0) * 0.4;
+        float puddle = smoothstep(0.0, 0.1, uWet * 1.15 - (1.0 - pm) * 0.95 - 0.09);
+        float m = mix(0.06 * clamp(uWet * 1.3, 0.0, 1.0), 0.75, puddle);
+        gl_FragColor = vec4(vec3(max(m, 0.004)), 1.0);
+      }`,
+  });
 
   const stone = new THREE.MeshStandardMaterial({ color: 0xcfc6b4, roughness: 0.7 });
   const stoneLegacy = new THREE.MeshPhongMaterial({ color: 0xcfc6b4, shininess: 8 });
@@ -346,6 +365,7 @@ export function buildWorld(): World {
   csmMaterials.push(knotMat);
   dual.push([knot, knotMat, new THREE.MeshPhongMaterial({ color: 0x9a0c0c, shininess: 60 })]);
   ssrSelects.push(knot);
+  knot.userData.ssrMask = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 0.35, 0.35) });
 
   pedestal(4, -1.5, 0.6);
   const glass = new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transmission: 1, thickness: 1.2, ior: 1.5, attenuationColor: new THREE.Color(0xbfe8ff), attenuationDistance: 3 });

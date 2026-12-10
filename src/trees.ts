@@ -142,7 +142,7 @@ export function buildForest(renderer: THREE.WebGLRenderer): Forest {
       const near = o.lod ? 45 : 1e9, mid = o.impostors ? 120 : 1e9;
       mat0.color.set(o.lodColours ? 0x66ff66 : 0xffffff);
       mat1.color.set(o.lodColours ? 0xffee44 : 0xffffff);
-      impostorMat.color.set(o.lodColours ? 0xff5544 : 0x707070);
+      impostorMat.color.set(o.lodColours ? 0xff5544 : 0x9a9a9a);
       for (const m of meshes) m.frustumCulled = false;
       if (o.instancing) {
         poolGroup.visible = false;
