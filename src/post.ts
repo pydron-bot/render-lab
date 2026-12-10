@@ -1,0 +1,335 @@
+/**
+ * Post-processing: built as a chain from the settings and rebuilt when one
+ * that changes the chain flips. Own passes: height fog with sun glow, god
+ * rays, camera motion blur, colour grade + lens, and the depth view; they
+ * read a depth pre-pass. The rest are three.js's.
+ */
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
+import { SSRPass } from 'three/examples/jsm/postprocessing/SSRPass.js';
+import { BokehPass } from 'three/examples/jsm/postprocessing/BokehPass.js';
+import { SMAAPass } from 'three/examples/jsm/postprocessing/SMAAPass.js';
+import { FXAAPass } from 'three/examples/jsm/postprocessing/FXAAPass.js';
+import { TAARenderPass } from 'three/examples/jsm/postprocessing/TAARenderPass.js';
+import type { Settings } from './features';
+import { NO_DEPTH } from './world';
+
+const FULLSCREEN_VS = 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }';
+
+/** World position from depth, shared by the depth-reading passes. */
+const RECON = /* glsl */ `
+uniform sampler2D tDepth;
+uniform mat4 uInvProj;
+uniform mat4 uCamWorld;
+vec3 viewPosAt(vec2 uv, float d) {
+  vec4 ndc = vec4(uv * 2.0 - 1.0, d * 2.0 - 1.0, 1.0);
+  vec4 v = uInvProj * ndc;
+  return v.xyz / v.w;
+}
+vec3 worldPosAt(vec2 uv, float d) { return (uCamWorld * vec4(viewPosAt(uv, d), 1.0)).xyz; }
+`;
+
+function fogShader() {
+  return {
+    uniforms: {
+      tDiffuse: { value: null }, tDepth: { value: null }, uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
+      uCamPos: { value: new THREE.Vector3() }, uSunDir: { value: new THREE.Vector3() }, uFogCol: { value: new THREE.Color() }, uSunCol: { value: new THREE.Color() },
+      uDensity: { value: 0.012 }, uFalloff: { value: 0.09 },
+    },
+    vertexShader: FULLSCREEN_VS,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tDiffuse;
+      ${RECON}
+      uniform vec3 uCamPos, uSunDir, uFogCol, uSunCol;
+      uniform float uDensity, uFalloff;
+      varying vec2 vUv;
+      void main() {
+        vec4 c = texture2D(tDiffuse, vUv);
+        float d = texture2D(tDepth, vUv).r;
+        if (d >= 1.0) { gl_FragColor = c; return; }
+        vec3 wp = worldPosAt(vUv, d);
+        vec3 ray = wp - uCamPos;
+        float dist = length(ray);
+        vec3 dir = ray / dist;
+        // Exponential height fog, integrated along the ray: density * e^(-falloff * height).
+        float k = uFalloff * dir.y;
+        float base = uDensity * exp(-uFalloff * max(uCamPos.y, 0.0));
+        float amount = abs(k) > 1e-4 ? base * (1.0 - exp(-k * dist)) / k : base * dist;
+        float f = 1.0 - exp(-amount);
+        // In-scattering: the fog glows toward the sun.
+        float mu = max(dot(dir, uSunDir), 0.0);
+        vec3 fc = uFogCol + uSunCol * (pow(mu, 8.0) * 0.25 + pow(mu, 48.0) * 0.9);
+        gl_FragColor = vec4(mix(c.rgb, fc, f), c.a);
+      }`,
+  };
+}
+
+function godrayShader() {
+  return {
+    uniforms: {
+      tDiffuse: { value: null }, tDepth: { value: null }, uSunUv: { value: new THREE.Vector2() }, uSunCol: { value: new THREE.Color() },
+      uStrength: { value: 0 }, uAspect: { value: 1 },
+    },
+    vertexShader: FULLSCREEN_VS,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tDiffuse, tDepth;
+      uniform vec2 uSunUv;
+      uniform vec3 uSunCol;
+      uniform float uStrength, uAspect;
+      varying vec2 vUv;
+      void main() {
+        vec4 c = texture2D(tDiffuse, vUv);
+        if (uStrength <= 0.0) { gl_FragColor = c; return; }
+        // March from this pixel toward the sun on screen; open sky (depth 1) along the way lets light through.
+        const int N = 40;
+        vec2 delta = (uSunUv - vUv) / float(N);
+        vec2 uv = vUv;
+        float jitter = fract(sin(dot(gl_FragCoord.xy, vec2(12.9898, 78.233))) * 43758.5453);
+        uv += delta * jitter;
+        float acc = 0.0, w = 1.0;
+        for (int i = 0; i < N; i++) {
+          uv += delta;
+          vec2 off = (uv - uSunUv) * vec2(uAspect, 1.0);
+          float disc = exp(-dot(off, off) * 28.0);
+          acc += step(0.99999, texture2D(tDepth, clamp(uv, 0.0, 1.0)).r) * disc * w;
+          w *= 0.975;
+        }
+        acc /= float(N);
+        gl_FragColor = vec4(c.rgb + uSunCol * acc * uStrength, c.a);
+      }`,
+  };
+}
+
+function motionBlurShader() {
+  return {
+    uniforms: {
+      tDiffuse: { value: null }, tDepth: { value: null }, uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
+      uPrevViewProj: { value: new THREE.Matrix4() }, uScale: { value: 1 },
+    },
+    vertexShader: FULLSCREEN_VS,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tDiffuse;
+      ${RECON}
+      uniform mat4 uPrevViewProj;
+      uniform float uScale;
+      varying vec2 vUv;
+      void main() {
+        float d = min(texture2D(tDepth, vUv).r, 0.99995);
+        vec3 wp = worldPosAt(vUv, d);
+        vec4 prev = uPrevViewProj * vec4(wp, 1.0);
+        vec2 prevUv = prev.xy / prev.w * 0.5 + 0.5;
+        vec2 vel = (vUv - prevUv) * uScale;
+        float len = length(vel);
+        if (len > 0.08) vel *= 0.08 / len;
+        vec3 sum = vec3(0.0);
+        const int N = 10;
+        for (int i = 0; i < N; i++) sum += texture2D(tDiffuse, vUv - vel * (float(i) / float(N - 1) - 0.5)).rgb;
+        gl_FragColor = vec4(sum / float(N), 1.0);
+      }`,
+  };
+}
+
+/** Grade (lift/gamma/gain, saturation, contrast) and lens touches, in display space after tone mapping. */
+function gradeShader() {
+  return {
+    uniforms: {
+      tDiffuse: { value: null }, uLift: { value: new THREE.Vector3() }, uGamma: { value: new THREE.Vector3(1, 1, 1) }, uGain: { value: new THREE.Vector3(1, 1, 1) },
+      uSat: { value: 1 }, uContrast: { value: 1 }, uLens: { value: 0 }, uTime: { value: 0 }, uAspect: { value: 1 },
+    },
+    vertexShader: FULLSCREEN_VS,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tDiffuse;
+      uniform vec3 uLift, uGamma, uGain;
+      uniform float uSat, uContrast, uLens, uTime, uAspect;
+      varying vec2 vUv;
+      void main() {
+        vec2 cc = vUv - 0.5;
+        vec3 c;
+        if (uLens > 0.5) {
+          // Chromatic aberration: red and blue pulled apart toward the edges.
+          vec2 off = cc * dot(cc, cc) * 0.018;
+          c = vec3(texture2D(tDiffuse, vUv - off).r, texture2D(tDiffuse, vUv).g, texture2D(tDiffuse, vUv + off).b);
+        } else c = texture2D(tDiffuse, vUv).rgb;
+        c = c * uGain + uLift * (1.0 - c);
+        c = pow(max(c, 0.0), 1.0 / uGamma);
+        float l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        c = mix(vec3(l), c, uSat);
+        c = (c - 0.5) * uContrast + 0.5;
+        if (uLens > 0.5) {
+          float v = smoothstep(0.85, 0.25, length(cc * vec2(uAspect, 1.0)) * 0.9);
+          c *= mix(0.55, 1.0, v);
+          float g = fract(sin(dot(vUv * 1000.0 + uTime * 61.0, vec2(12.9898, 78.233))) * 43758.5453);
+          c += (g - 0.5) * 0.035;
+        }
+        gl_FragColor = vec4(clamp(c, 0.0, 1.0), 1.0);
+      }`,
+  };
+}
+
+function depthViewShader() {
+  return {
+    uniforms: { tDiffuse: { value: null }, tDepth: { value: null }, uNear: { value: 0.25 }, uFar: { value: 6000 } },
+    vertexShader: FULLSCREEN_VS,
+    fragmentShader: /* glsl */ `
+      uniform sampler2D tDepth;
+      uniform float uNear, uFar;
+      varying vec2 vUv;
+      void main() {
+        float d = texture2D(tDepth, vUv).r;
+        float z = (2.0 * uNear * uFar) / (uFar + uNear - (d * 2.0 - 1.0) * (uFar - uNear));
+        float v = 1.0 - clamp(log2(z) / log2(800.0), 0.0, 1.0);
+        gl_FragColor = vec4(vec3(v), 1.0);
+      }`,
+  };
+}
+
+const GRADES: Record<string, { lift: number[]; gamma: number[]; gain: number[]; sat: number; contrast: number }> = {
+  off: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 1, contrast: 1 },
+  warm: { lift: [0.02, 0.01, 0.0], gamma: [1.02, 1.0, 0.96], gain: [1.04, 1.0, 0.93], sat: 1.08, contrast: 1.05 },
+  cool: { lift: [0.0, 0.01, 0.03], gamma: [0.97, 1.0, 1.04], gain: [0.94, 1.0, 1.06], sat: 0.95, contrast: 1.06 },
+  cinematic: { lift: [0.0, 0.02, 0.04], gamma: [1.0, 1.0, 0.98], gain: [1.06, 1.0, 0.9], sat: 1.12, contrast: 1.12 },
+  bleach: { lift: [0.02, 0.02, 0.02], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 0.45, contrast: 1.25 },
+};
+
+export interface Post {
+  composer: EffectComposer;
+  depthRT: THREE.WebGLRenderTarget;
+  needsDepth: boolean;
+  fog: ShaderPass | null;
+  godrays: ShaderPass | null;
+  motion: ShaderPass | null;
+  grade: ShaderPass | null;
+  depthView: ShaderPass | null;
+  taa: TAARenderPass | null;
+  bokeh: BokehPass | null;
+  bloom: UnrealBloomPass | null;
+  dispose(): void;
+}
+
+/** The settings that change which passes are in the chain (anything else is a uniform). */
+export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'dof', 'bloom', 'fog', 'godrays', 'motionBlur', 'grade', 'lens', 'view'];
+
+export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings, ssrSelects: THREE.Mesh[]): Post {
+  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+  const w = size.x, h = size.y;
+  const msaa = s.aa === 'MSAA 4×';
+  const rt = new THREE.WebGLRenderTarget(w, h, { type: THREE.HalfFloatType, samples: msaa ? 4 : 0 });
+  const composer = new EffectComposer(renderer, rt);
+  composer.setPixelRatio(1);
+  composer.setSize(w, h);
+
+  const view = s.view as string;
+  let taa: TAARenderPass | null = null;
+  if (s.ssr && view === 'final') {
+    const ssr = new SSRPass({ renderer, scene, camera, width: w, height: h, selects: ssrSelects, groundReflector: null });
+    ssr.thickness = 0.03;
+    ssr.infiniteThick = false;
+    ssr.maxDistance = 30;
+    ssr.opacity = 0.9;
+    ssr.blur = true;
+    ssr.fresnel = true;
+    ssr.distanceAttenuation = true;
+    composer.addPass(ssr);
+  } else if (s.aa === 'TAA') {
+    taa = new TAARenderPass(scene, camera);
+    taa.sampleLevel = 2;
+    taa.unbiased = true;
+    composer.addPass(taa);
+  } else {
+    composer.addPass(new RenderPass(scene, camera));
+  }
+  if (view === 'wireframe' || view === 'normals') {
+    const base = composer.passes[0] as RenderPass;
+    base.overrideMaterial = view === 'wireframe' ? new THREE.MeshBasicMaterial({ color: 0x9fe8ff, wireframe: true }) : new THREE.MeshNormalMaterial();
+  }
+  if (s.ao || view === 'AO only') {
+    const ao = new GTAOPass(scene, camera, w, h);
+    ao.output = view === 'AO only' ? GTAOPass.OUTPUT.Denoise : GTAOPass.OUTPUT.Default;
+    ao.blendIntensity = 1;
+    ao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1, thickness: 1, scale: 1.2 });
+    composer.addPass(ao);
+  }
+  const final = view === 'final';
+  const fog = s.fog && final ? new ShaderPass(fogShader()) : null;
+  // The sky's sun disc is thousands of times brighter than anything else (and can overflow to inf/NaN in half floats).
+  // Clamp it once so bloom and god rays spread a glow rather than a white-out or a black hole.
+  composer.addPass(new ShaderPass({
+    uniforms: { tDiffuse: { value: null } },
+    vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
+    fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
+      void main() {
+        vec4 c = texture2D(tDiffuse, vUv);
+        vec3 v = c.rgb;
+        if (any(isnan(v)) || any(isinf(v))) v = vec3(3.0);
+        float m = max(max(v.r, v.g), v.b);
+        gl_FragColor = vec4(m > 3.0 ? v * (3.0 / m) : v, c.a);
+      }`,
+  }));
+  if (fog) composer.addPass(fog);
+  const godrays = s.godrays && final ? new ShaderPass(godrayShader()) : null;
+  if (godrays) composer.addPass(godrays);
+  const motion = s.motionBlur && final ? new ShaderPass(motionBlurShader()) : null;
+  if (motion) composer.addPass(motion);
+  let bokeh: BokehPass | null = null;
+  if (s.dof && final) {
+    bokeh = new BokehPass(scene, camera, { focus: 20, aperture: 0.0006, maxblur: 0.008 });
+    composer.addPass(bokeh);
+  }
+  const bloom = s.bloom && final ? new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.45, 0.35, 1.8) : null;
+  if (bloom) composer.addPass(bloom);
+  composer.addPass(new OutputPass());
+  const grade = (s.grade !== 'off' || s.lens) && final ? new ShaderPass(gradeShader()) : null;
+  if (grade) {
+    const g = GRADES[s.grade as string] ?? GRADES.off;
+    const u = grade.uniforms;
+    u.uLift.value.fromArray(g.lift);
+    u.uGamma.value.fromArray(g.gamma);
+    u.uGain.value.fromArray(g.gain);
+    u.uSat.value = g.sat;
+    u.uContrast.value = g.contrast;
+    u.uLens.value = s.lens ? 1 : 0;
+    composer.addPass(grade);
+  }
+  if (s.aa === 'SMAA') composer.addPass(new SMAAPass());
+  else if (s.aa === 'FXAA') composer.addPass(new FXAAPass());
+  const depthView = view === 'depth' ? new ShaderPass(depthViewShader()) : null;
+  if (depthView) composer.addPass(depthView);
+
+  const depthTex = new THREE.DepthTexture(w, h);
+  depthTex.type = THREE.UnsignedIntType;
+  const depthRT = new THREE.WebGLRenderTarget(w, h, { depthTexture: depthTex });
+  for (const p of [fog, godrays, motion, depthView]) if (p) p.uniforms.tDepth.value = depthTex;
+  composer.setSize(w, h);
+  return {
+    composer, depthRT, needsDepth: !!(fog || godrays || motion || depthView), fog, godrays, motion, grade, depthView, taa, bokeh, bloom,
+    dispose() {
+      for (const p of composer.passes) (p as { dispose?: () => void }).dispose?.();
+      composer.dispose();
+      depthRT.dispose();
+      depthTex.dispose();
+      rt.dispose();
+    },
+  };
+}
+
+const depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false });
+
+/** Renders the scene's depth (without the sky, sprites and water) for the passes that read it. */
+export function renderDepth(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, post: Post): void {
+  const prevOverride = scene.overrideMaterial;
+  const prevBg = scene.background;
+  scene.overrideMaterial = depthOnly;
+  camera.layers.disable(NO_DEPTH);
+  renderer.setRenderTarget(post.depthRT);
+  renderer.clear(true, true, false);
+  renderer.render(scene, camera);
+  renderer.setRenderTarget(null);
+  camera.layers.enable(NO_DEPTH);
+  scene.overrideMaterial = prevOverride;
+  scene.background = prevBg;
+}

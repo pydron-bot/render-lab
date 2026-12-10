@@ -1,0 +1,251 @@
+/**
+ * The catalogue: every control in the panel, what the technique is, where
+ * you've seen it, and what it costs. Settings live in one flat object.
+ */
+
+export type Kind = 'toggle' | 'select' | 'slider';
+
+export interface Control {
+  key: string;
+  label: string;
+  kind: Kind;
+  options?: string[];
+  min?: number;
+  max?: number;
+  step?: number;
+  /** What it is, in a sentence or two. */
+  what: string;
+  /** Where games use it. */
+  seen?: string;
+  /** Rough GPU cost and why. */
+  cost?: 'free' | 'low' | 'medium' | 'high' | 'very high';
+  costWhy?: string;
+}
+
+export interface Group {
+  name: string;
+  controls: Control[];
+}
+
+export const GROUPS: Group[] = [
+  {
+    name: 'Scene',
+    controls: [
+      { key: 'hour', label: 'Time of day', kind: 'slider', min: 0, max: 24, step: 0.05,
+        what: 'Moves the sun (and the moon-dark night). Everything that follows the sun updates live: sky, sun light, reflections, fog colour, the lamps and the fireflies.',
+        seen: 'Dynamic time of day: GTA V, Red Dead Redemption 2, Zelda: Breath of the Wild.', cost: 'low',
+        costWhy: 'Cheap per frame; the sky reflection capture is redone only when the sun moves a degree.' },
+      { key: 'timeFlow', label: 'Time flows', kind: 'toggle', what: 'Let the day pass by itself (a minute is about an hour).' },
+      { key: 'rain', label: 'Wetness (rain)', kind: 'slider', min: 0, max: 1, step: 0.01,
+        what: 'Wet surfaces: the cobbles darken and turn glossy, and puddles fill the low spots, flat and mirror-like. No new geometry: the material\'s roughness, colour and normals are changed by a wetness value.',
+        seen: 'RDR2 and GTA V after rain; most open-world games.', cost: 'low',
+        costWhy: 'A few extra instructions in the surface shader. The reflections in the puddles come from the reflection techniques (sky reflections, SSR).' },
+      { key: 'wind', label: 'Wind', kind: 'slider', min: 0, max: 2, step: 0.01,
+        what: 'How hard the grass sways (see Vertex animation).' },
+      { key: 'autoRotate', label: 'Slow orbit', kind: 'toggle', what: 'The camera circles the plaza by itself. Drag to look around, scroll or pinch to zoom, right-drag or two fingers to pan.' },
+    ],
+  },
+  {
+    name: 'Lighting & shadows',
+    controls: [
+      { key: 'pbr', label: 'Physically based shading', kind: 'toggle',
+        what: 'PBR: materials described by real-world properties (base colour, metalness, roughness) and lit with energy-conserving maths, so the same material looks right under any light. Off falls back to the older Lambert/Blinn-Phong style shading.',
+        seen: 'The standard since ~2013: GTA V, RDR2, Unreal, Unity.', cost: 'medium',
+        costWhy: 'More maths per pixel than Lambert, but it\'s the baseline of every modern engine.' },
+      { key: 'ibl', label: 'Sky reflections (IBL)', kind: 'toggle',
+        what: 'Image-based lighting: the sky is captured into an environment map and pre-blurred by roughness (a "split-sum" prefilter), so every surface picks up soft ambient light and reflections of the sky. Off, a flat hemisphere fill light stands in.',
+        seen: 'Reflection probes: GTA V, RDR2 and every PBR engine.', cost: 'low',
+        costWhy: 'One lookup per pixel; the capture is redone only when the sky changes.' },
+      { key: 'shadows', label: 'Shadow maps', kind: 'select', options: ['off', 'hard', 'soft (PCF)', 'VSM'],
+        what: 'The scene is drawn from the sun into a depth texture; a pixel is in shadow if something nearer the sun is recorded there. "Hard" takes one sample (jagged), PCF averages several (soft edges), VSM stores depth statistics so it can be blurred (very soft, but light can leak).',
+        seen: 'Everywhere. GTA V on PC also offers NVIDIA PCSS and AMD CHS: contact-hardening shadows that sharpen near the caster.', cost: 'medium',
+        costWhy: 'A second render of the scene from the sun every frame, plus the filtering.' },
+      { key: 'csm', label: 'Cascaded shadows', kind: 'toggle',
+        what: 'Cascaded shadow maps: several shadow maps, each covering a bigger slice of the view, so nearby shadows stay sharp while distant ones still exist. Watch the far hills\' trees get shadows when on.',
+        seen: 'GTA V (four cascades) and nearly every open world.', cost: 'high',
+        costWhy: 'The scene is rendered once per cascade (here 4) into the shadow maps.' },
+      { key: 'ao', label: 'Ambient occlusion (GTAO)', kind: 'toggle',
+        what: 'Darkens creases, corners and contact points where ambient light can\'t reach, worked out from the depth buffer each frame (ground-truth AO). Grounds objects; without it things look pasted on.',
+        seen: 'SSAO / HDAO / HBAO+ in GTA V, RDR2; GTAO in many modern games.', cost: 'high',
+        costWhy: 'Many depth samples per pixel plus a denoise blur.' },
+      { key: 'lamps', label: 'Dynamic lights', kind: 'toggle',
+        what: 'Six real point lights in the plaza\'s lamps (they come on at dusk). Each real light costs shader work on every pixel it might touch.',
+        seen: 'Street lights, muzzle flashes, car headlights.', cost: 'medium',
+        costWhy: 'Forward rendering pays per light per pixel; deferred engines (GTA V) make many lights cheap.' },
+      { key: 'lampShadows', label: 'Point-light shadows', kind: 'toggle',
+        what: 'Gives one lamp a shadow. A point light shines every way, so its shadow map is a cube: six renders of the scene.',
+        seen: 'Usually only for a few important lights (a flashlight, a campfire).', cost: 'very high',
+        costWhy: 'Six extra scene renders a frame for one light. Why most lights in games cast no shadow.' },
+      { key: 'lodLights', label: 'Distant lights as sprites', kind: 'toggle',
+        what: 'Hundreds of lamps along the distant highway drawn as glowing sprites instead of real lights. From far away you can\'t tell, and it costs almost nothing. Best seen at night.',
+        seen: 'GTA V\'s "LOD lights" are why its city glows to the horizon at night.', cost: 'low',
+        costWhy: 'One draw call of tiny sprites; no lighting maths.' },
+    ],
+  },
+  {
+    name: 'Sky & atmosphere',
+    controls: [
+      { key: 'sky', label: 'Physical sky', kind: 'toggle',
+        what: 'The sky\'s colour comes from a scattering model (Rayleigh for the blue, Mie for the haze round the sun), so sunsets redden by themselves. Off: a flat gradient.',
+        seen: 'Preetham/Hosek and Bruneton-style skies in most open worlds.', cost: 'low',
+        costWhy: 'One shader on the sky dome.' },
+      { key: 'clouds', label: 'Cloud layer', kind: 'toggle',
+        what: 'Drifting clouds from layered noise on a high plane, lit by the sun\'s colour. The cheap version: RDR2 raymarches true volumetric clouds, which costs far more.',
+        seen: 'Flat layers in older games, volumetric in RDR2, Horizon Zero Dawn and Flight Simulator.', cost: 'low',
+        costWhy: 'A few noise lookups per sky pixel.' },
+      { key: 'fog', label: 'Height fog + sun glow', kind: 'toggle',
+        what: 'Fog that is thicker low down and thins with height, worked out for each pixel from its distance and height, with the fog lit brighter toward the sun (in-scattering). Gives the valley depth.',
+        seen: 'Exponential height fog: Unreal, RDR2\'s valleys and mornings.', cost: 'low',
+        costWhy: 'A full-screen pass reading the depth buffer.' },
+      { key: 'godrays', label: 'God rays', kind: 'toggle',
+        what: 'Light shafts: from each pixel the shader steps toward the sun and checks the depth buffer for open sky; blocked steps cast streaks. Look toward a low sun through the colonnade or the trees.',
+        seen: 'Screen-space light shafts in countless games; RDR2 uses volumetric lighting for the same effect.', cost: 'medium',
+        costWhy: 'Dozens of depth samples per pixel, full screen.' },
+      { key: 'flare', label: 'Lens flare', kind: 'toggle',
+        what: 'The ghosts and glare a camera lens makes when looking at a bright light, hidden when the sun is blocked.',
+        seen: 'GTA V\'s sun, every racing game.', cost: 'low' },
+    ],
+  },
+  {
+    name: 'Surfaces & materials',
+    controls: [
+      { key: 'normalMaps', label: 'Normal maps', kind: 'toggle',
+        what: 'A texture that bends the surface\'s normal per pixel, so flat polygons light as if they had bumps, grooves and grain. Turn it off and look at the cobbles and the hills.',
+        seen: 'On nearly every surface in every modern game.', cost: 'low' },
+      { key: 'pom', label: 'Parallax occlusion', kind: 'toggle',
+        what: 'Parallax occlusion mapping: the shader marches through a height map along the view ray, so stones appear to stick up and hide the mortar behind them, on one flat polygon. Look at the plaza from a low angle.',
+        seen: 'RDR2 on PC has a quality setting for it; many games\' brick, cobble and ground.', cost: 'medium',
+        costWhy: 'Up to ~32 texture samples per pixel on the surfaces that use it.' },
+      { key: 'clearcoat', label: 'Clear coat (car paint)', kind: 'toggle',
+        what: 'A second, glossy reflective layer over a rougher coloured one: the look of car paint and lacquer. On the red knot.',
+        seen: 'Car paint in GTA V, Forza, Gran Turismo.', cost: 'low' },
+      { key: 'transmission', label: 'Glass refraction', kind: 'toggle',
+        what: 'Real refraction through the glass sphere: the scene behind is rendered to a texture and bent through it. Off, it\'s plain see-through.',
+        seen: 'Windows, bottles and water in modern engines.', cost: 'high',
+        costWhy: 'An extra render of the scene behind the glass every frame.' },
+      { key: 'sheen', label: 'Sheen & iridescence', kind: 'toggle',
+        what: 'Sheen is the soft rim glow of cloth and velvet (the cushion); iridescence is the rainbow of soap bubbles and oil films (the bubble).',
+        seen: 'Cloth in cut-scenes, puddles with oil, beetles.', cost: 'low' },
+      { key: 'aniso', label: 'Anisotropic filtering', kind: 'select', options: ['off', '4×', 'max'],
+        what: 'Keeps textures sharp when seen at a steep angle (the plaza and terrain toward the horizon). Off, they blur into mush.',
+        seen: 'A settings-menu staple, usually 16×.', cost: 'low', costWhy: 'More texture samples, almost free on modern GPUs.' },
+      { key: 'mipmaps', label: 'Mipmaps', kind: 'toggle',
+        what: 'Pre-shrunk copies of each texture used in the distance. Off, distant textures shimmer and sparkle as you move (aliasing) and cost more memory bandwidth.',
+        seen: 'Always on in shipped games; here so you can see why.', cost: 'free', costWhy: 'Saves work; +33% texture memory.' },
+    ],
+  },
+  {
+    name: 'World & scale',
+    controls: [
+      { key: 'instancing', label: 'GPU instancing', kind: 'toggle',
+        what: 'Thousands of trees in a handful of draw calls: one mesh, a list of positions, drawn in one go. Off, each nearby tree becomes its own object, and watch the draw calls (and frame time) climb.',
+        seen: 'Forests, grass, crowds and rocks in every open world.', cost: 'free',
+        costWhy: 'It\'s a saving: the CPU cost of a draw call is the bottleneck it removes.' },
+      { key: 'lod', label: 'Level of detail (LOD)', kind: 'toggle',
+        what: 'Far trees swap to simpler models: full detail near, a low-poly version further out, then a flat picture (below). Off, every tree is full detail.',
+        seen: 'Everywhere; GTA V streams several LODs per building and tree.', cost: 'free', costWhy: 'A saving: far fewer triangles.' },
+      { key: 'impostors', label: 'Impostors (billboards)', kind: 'toggle',
+        what: 'The farthest trees are two crossed flat cards showing a picture of the tree rendered at startup. Cheap and convincing at a distance.',
+        seen: 'Distant trees in GTA V, RDR2, SpeedTree games.', cost: 'free' },
+      { key: 'lodColours', label: 'Show LOD colours', kind: 'toggle',
+        what: 'Tints trees by LOD: green full, yellow low-poly, red impostor.' },
+      { key: 'grass', label: 'Grass density', kind: 'slider', min: 0, max: 1, step: 0.05,
+        what: 'Instanced grass blades in chunks around the plaza (up to ~150,000).', cost: 'medium',
+        costWhy: 'Lots of tiny triangles; grass is a classic GPU hog.' },
+      { key: 'grassLod', label: 'Grass thins with distance', kind: 'toggle',
+        what: 'Far chunks draw fewer blades (the terrain\'s colour fills in). A big saving with little visible change.',
+        seen: 'RDR2, Ghost of Tsushima, every grass system.', cost: 'free' },
+      { key: 'culling', label: 'Frustum culling', kind: 'toggle',
+        what: 'Skip anything outside the camera\'s view. The grass is in chunks so whole chunks behind you are skipped. Off, everything is drawn whether you can see it or not.',
+        seen: 'Every engine; plus occlusion culling (skipping what\'s hidden behind walls).', cost: 'free' },
+      { key: 'windAnim', label: 'Vertex animation (wind)', kind: 'toggle',
+        what: 'The grass sways in the vertex shader: each blade\'s tip is pushed by a moving wave, on the GPU, no CPU work per blade.',
+        seen: 'Foliage, flags, cloth and water in every game.', cost: 'low' },
+      { key: 'water', label: 'Water', kind: 'select', options: ['planar reflection', 'cheap'],
+        what: 'Planar reflection: the scene is rendered a second time, mirrored under the water, for true reflections, and moving normal maps make the waves. Cheap: only the sky\'s reflection on the same waves.',
+        seen: 'Mirrors and calm water in many games.', cost: 'high',
+        costWhy: 'A whole second render of the scene.' },
+      { key: 'particles', label: 'GPU particles', kind: 'toggle',
+        what: 'Fireflies at night, drifting pollen by day: thousands of points animated entirely in the shader.',
+        seen: 'Dust, sparks, rain, snow, magic.', cost: 'low' },
+    ],
+  },
+  {
+    name: 'Camera & post-processing',
+    controls: [
+      { key: 'toneMap', label: 'HDR tone mapping', kind: 'select', options: ['none', 'Reinhard', 'ACES', 'AgX', 'Neutral'],
+        what: 'The scene is lit in high dynamic range (the sun thousands of times brighter than shade) and squeezed to the screen\'s range by a filmic curve, like a camera exposure. "None" just clips: blown-out sky, flat colour.',
+        seen: 'Every modern game; ACES is the film-industry curve, AgX is newer.', cost: 'free' },
+      { key: 'exposure', label: 'Exposure', kind: 'slider', min: 0.2, max: 3, step: 0.01, what: 'Like a camera\'s exposure. Games adjust it automatically (eye adaptation).' },
+      { key: 'bloom', label: 'Bloom', kind: 'toggle',
+        what: 'Bright parts glow and bleed into their surroundings, as in a real lens and eye: the lamps, the neon ring, the sun on the water.',
+        seen: 'Every game since ~2005; GTA V\'s night city.', cost: 'medium', costWhy: 'A chain of blurred half-size copies of the frame.' },
+      { key: 'ssr', label: 'Screen-space reflections', kind: 'toggle',
+        what: 'Reflections traced through the depth buffer: the wet plaza reflects the pillars and the knot. Only what\'s on screen can be reflected, so reflections fade at the edges.',
+        seen: 'Wet streets in RDR2 and Cyberpunk 2077.', cost: 'very high',
+        costWhy: 'Ray-marching the depth buffer per reflective pixel (the slowest effect here).' },
+      { key: 'dof', label: 'Depth of field', kind: 'toggle',
+        what: 'Blurs what\'s out of focus, like a real lens: focus on the plaza and the hills soften.',
+        seen: 'Bokeh DoF in GTA V\'s cutscenes and photo modes.', cost: 'medium' },
+      { key: 'motionBlur', label: 'Motion blur', kind: 'toggle',
+        what: 'Camera motion blur: each pixel\'s movement since last frame is worked out from depth and the two cameras, and the image is smeared along it. Orbit fast to see it.',
+        seen: 'Racing games, GTA V, RDR2.', cost: 'medium' },
+      { key: 'grade', label: 'Colour grading', kind: 'select', options: ['off', 'warm', 'cool', 'cinematic', 'bleach'],
+        what: 'A final colour pass (lift, gamma, gain, saturation, contrast) to give the image a mood, like grading a film.',
+        seen: 'Every game has a "look"; RDR2\'s warm painterly tone.', cost: 'free' },
+      { key: 'lens', label: 'Vignette, aberration & grain', kind: 'toggle',
+        what: 'Camera imperfections added back: darker corners, colour fringes at the edges, film grain. Subtle cues that sell "camera".',
+        seen: 'Horror games, GTA V\'s Director Mode, Alien Isolation.', cost: 'free' },
+    ],
+  },
+  {
+    name: 'Anti-aliasing & resolution',
+    controls: [
+      { key: 'aa', label: 'Anti-aliasing', kind: 'select', options: ['off', 'FXAA', 'SMAA', 'MSAA 4×', 'TAA'],
+        what: 'Smoothing the jagged stair-step edges. FXAA blurs edges it finds in the final image (cheap, soft). SMAA finds edge shapes more precisely. MSAA samples every edge several times (sharp, pricier). TAA jitters the camera a little every frame and blends frames together; it\'s the cleanest when still (watch the grass and thin poles), and is what most modern games use.',
+        seen: 'GTA V offers FXAA, MSAA and TXAA; RDR2 uses TAA.', cost: 'low',
+        costWhy: 'FXAA/SMAA low; MSAA medium (more memory); TAA here re-renders while you move.' },
+      { key: 'renderScale', label: 'Render scale', kind: 'slider', min: 0.25, max: 1.5, step: 0.05,
+        what: 'Draws the 3D scene at a fraction (or a multiple) of the screen\'s pixels, then stretches it. Under 1 is how consoles and phones hold frame rate; over 1 is supersampling.',
+        seen: 'Resolution scaling, DLSS/FSR/XeSS (which add smart upscaling).', cost: 'free' },
+      { key: 'dynRes', label: 'Dynamic resolution', kind: 'toggle',
+        what: 'Lowers the render scale when frames take too long and raises it when there\'s room, aiming at 60 fps.',
+        seen: 'Most console games today.', cost: 'free' },
+    ],
+  },
+  {
+    name: 'Debug views',
+    controls: [
+      { key: 'view', label: 'Show', kind: 'select', options: ['final', 'wireframe', 'normals', 'depth', 'AO only'],
+        what: 'Look behind the curtain: the triangles, the surface normals the lighting uses, the depth buffer many effects read, or the ambient occlusion alone.' },
+    ],
+  },
+];
+
+export type Settings = Record<string, number | boolean | string>;
+
+export const DEFAULTS: Settings = {
+  hour: 17.6, timeFlow: false, rain: 0.35, wind: 1, autoRotate: true,
+  pbr: true, ibl: true, shadows: 'soft (PCF)', csm: false, ao: true, lamps: true, lampShadows: false, lodLights: true,
+  sky: true, clouds: true, fog: true, godrays: true, flare: true,
+  normalMaps: true, pom: true, clearcoat: true, transmission: true, sheen: true, aniso: 'max', mipmaps: true,
+  instancing: true, lod: true, impostors: true, lodColours: false, grass: 0.7, grassLod: true, culling: true, windAnim: true,
+  water: 'planar reflection', particles: true,
+  toneMap: 'AgX', exposure: 1, bloom: true, ssr: false, dof: false, motionBlur: false, grade: 'warm', lens: true,
+  aa: 'SMAA', renderScale: 1, dynRes: false,
+  view: 'final',
+};
+
+/** Quality presets (they set only these keys; the rest stay as they are). */
+export const PRESETS: Record<string, Settings> = {
+  Phone: { shadows: 'hard', csm: false, ao: false, lampShadows: false, godrays: false, pom: false, transmission: false,
+    grass: 0.25, water: 'cheap', ssr: false, dof: false, motionBlur: false, bloom: true, aa: 'FXAA', renderScale: 0.7, dynRes: true, clouds: true, fog: true },
+  Low: { shadows: 'hard', csm: false, ao: false, lampShadows: false, godrays: false, pom: false, transmission: false,
+    grass: 0.35, water: 'cheap', ssr: false, dof: false, motionBlur: false, aa: 'FXAA', renderScale: 0.85, dynRes: false },
+  Medium: { shadows: 'soft (PCF)', csm: false, ao: false, godrays: true, pom: true, transmission: true,
+    grass: 0.55, water: 'planar reflection', ssr: false, dof: false, aa: 'SMAA', renderScale: 1, dynRes: false },
+  High: { shadows: 'soft (PCF)', csm: true, ao: true, godrays: true, pom: true, transmission: true,
+    grass: 0.8, water: 'planar reflection', ssr: false, dof: false, aa: 'SMAA', renderScale: 1, dynRes: false },
+  Ultra: { shadows: 'soft (PCF)', csm: true, ao: true, lampShadows: true, godrays: true, pom: true, transmission: true,
+    grass: 1, water: 'planar reflection', ssr: true, dof: false, motionBlur: false, aa: 'TAA', renderScale: 1.25, dynRes: false },
+};
