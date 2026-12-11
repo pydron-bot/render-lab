@@ -9,8 +9,8 @@ import { fx } from './shaderfx';
 import { heightAt, LAKE, MUD, PLAZA_HALF } from './world';
 import { hash2 } from './tex';
 
-const CHUNK = 8;
-const PER_CHUNK = 1400;
+const CHUNK = 24;
+const PER_CHUNK = 12600;
 const REACH = 60;
 
 function bladeGeometry(): THREE.BufferGeometry {
@@ -26,10 +26,10 @@ function bladeGeometry(): THREE.BufferGeometry {
     } else pts.push(0, t * H, bend);
   });
   const nv = pts.length / 3;
+  const root = new THREE.Color(0x24401a), tip = new THREE.Color(0x8fb04a), c = new THREE.Color();
   for (let i = 0; i < nv; i++) {
     const t = pts[i * 3 + 1] / H;
-    const root = new THREE.Color(0x24401a), tip = new THREE.Color(0x8fb04a);
-    const c = root.clone().lerp(tip, t);
+    c.copy(root).lerp(tip, t);
     cols.push(c.r, c.g, c.b);
     nrm.push(0, 0.9, 0.44);
   }
@@ -124,7 +124,7 @@ export function buildGrass(): Grass {
       const cp = camera.position;
       for (const c of chunks) {
         const d = Math.hypot(c.centre.x - cp.x, c.centre.z - cp.z);
-        const lod = o.distanceLod ? Math.max(0.12, 1 - Math.max(0, d - 14) / 45) : 1;
+        const lod = o.distanceLod ? Math.max(0.12, 1 - Math.max(0, d - 18) / 45) : 1;
         const n = Math.floor(c.max * o.density * lod);
         c.mesh.count = n;
         c.mesh.visible = n > 0;

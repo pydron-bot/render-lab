@@ -23,7 +23,7 @@ import { smaa } from 'three/examples/jsm/tsl/display/SMAANode.js';
 import { fxaa } from 'three/examples/jsm/tsl/display/FXAANode.js';
 import type { Settings } from './features';
 import { EnergyBloomNode } from './bloom-node';
-import { NO_DEPTH } from './world';
+import { holdShadows, NO_DEPTH } from './world';
 import { advanceBlueNoise } from './bluenoise';
 import { VolShadow, VolumetricLightNode, volumetricFull, type VolUniforms } from './volumetric';
 
@@ -89,28 +89,6 @@ function finite(c: N, cap: number): N {
   return vec4(select(m.greaterThan(cap), rgb.mul(float(cap).div(m)), rgb) as N, 1);
 }
 
-/** Every shadow in the scene (CSM cascades included) with its update flags cleared; returns the undo. */
-function holdShadows(scene: THREE.Scene): () => void {
-  const held: [THREE.LightShadow, boolean, boolean][] = [];
-  const hold = (sh: THREE.LightShadow | undefined) => { if (sh) { held.push([sh, sh.autoUpdate, sh.needsUpdate]); sh.autoUpdate = sh.needsUpdate = false; } };
-  for (const l of shadowLights(scene)) {
-    hold(l.shadow);
-    (l.shadow as N)?.shadowNode?.lights?.forEach((c: N) => hold(c.shadow));
-  }
-  return () => { for (const [sh, a, n] of held) { sh.autoUpdate = a; sh.needsUpdate = n; } };
-}
-let lightCache: { scene: THREE.Scene; at: number; lights: (THREE.Light & { shadow?: THREE.LightShadow })[] } | null = null;
-/** The scene's shadow-casting lights, looked up at most once a second. */
-function shadowLights(scene: THREE.Scene): (THREE.Light & { shadow?: THREE.LightShadow })[] {
-  const now = performance.now();
-  if (!lightCache || lightCache.scene !== scene || now - lightCache.at > 1000) {
-    const lights: (THREE.Light & { shadow?: THREE.LightShadow })[] = [];
-    scene.traverse((o) => { const l = o as THREE.Light & { shadow?: THREE.LightShadow }; if (l.isLight && l.castShadow && l.shadow) lights.push(l); });
-    lightCache = { scene, at: now, lights };
-  }
-  return lightCache.lights;
-}
-
 /** A material's SSR reflectivity (its `userData.reflectivity` node, or none), for the scene pass's MRT. */
 class ReflectivityNode extends THREE.Node {
   static get type(): string { return 'ReflectivityNode'; }
@@ -121,7 +99,7 @@ class ReflectivityNode extends THREE.Node {
   }
 }
 
-export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings): Post {
+export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings, volHide: THREE.Object3D[] = []): Post {
   // Show → shader features is an overlay panel on the normal image, world occlusion is drawn by the materials, and
   // history length replaces the finished image at the end (or shows it, when no history is running).
   const view = ['shader features', 'history length', 'world occlusion'].includes(String(s.view)) ? 'final' : String(s.view);
@@ -152,9 +130,9 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   let prePass: ReturnType<typeof pass> | null = null;
   if (needDepth) {
     prePass = own(pass(scene, camera));
-    (prePass as N).diagName = 'normals pre-pass';
+    (prePass as N).diagName = needNormal ? 'normals pre-pass' : 'depth pre-pass';
     // The pre-pass renders through its own copy of the camera (it needs different layers), and three redraws live
-    // shadow maps once per frame for each camera: every shadow was drawn twice. It only writes normals, so it
+    // shadow maps once per frame for each camera: every shadow was drawn twice. It only writes normals/depth, so it
     // holds them all while it draws.
     const draw = prePass.updateBefore.bind(prePass);
     prePass.updateBefore = (frame: THREE.NodeFrame) => {
@@ -164,9 +142,16 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
     const layers = new THREE.Layers();
     layers.mask = camera.layers.mask & ~(1 << NO_DEPTH);
     prePass.setLayers(layers);
-    const pre: Record<string, N> = { output: vec4(normalView, 1) };
-    if (ssrOn) pre.reflectivity = new ReflectivityNode();
-    prePass.setMRT(mrt(pre));
+    if (needNormal || ssrOn) {
+      const pre: Record<string, N> = { output: vec4(normalView, 1) };
+      if (ssrOn) pre.reflectivity = new ReflectivityNode();
+      prePass.setMRT(mrt(pre));
+    } else {
+      // When neither GTAO, SSR nor normals view is active, skip normal shading (POM, mud slopes) in the pre-pass.
+      const depthOnly = own(new THREE.MeshBasicNodeMaterial({ colorWrite: false }));
+      depthOnly.lights = false;
+      prePass.overrideMaterial = depthOnly;
+    }
   }
   if (view === 'wireframe') scenePass.overrideMaterial = own(new THREE.MeshBasicNodeMaterial({ color: 0x9fe8ff, wireframe: true }));
 
@@ -194,6 +179,7 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
     // emissive (24) would otherwise sparkle.
     const ssrInput = own(convertToTexture(finite(color, 3)));
     ssrNode = own(ssr(ssrInput, depthOf(), normal!, { metalnessNode: refl.r, roughnessNode: float(0.08), camera }));
+    ssrNode.resolutionScale = 0.5;
     ssrNode.maxDistance.value = 14;
     ssrNode.thickness.value = 0.1;
     // SSRNode returns the reflection already weighted (reflectivity × distance falloff × Fresnel) with the hit's
@@ -215,6 +201,7 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   let aoNode: ReturnType<typeof ao> | null = null;
   if (aoOn) {
     aoNode = own(ao(depthOf(), normal!, camera));
+    aoNode.resolutionScale = 0.5;
     aoNode.radius.value = 0.6;
     aoNode.distanceExponent.value = 1;
     aoNode.thickness.value = 1;
@@ -323,6 +310,9 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   // ---- bloom
   let thresholdBloom: ReturnType<typeof bloom> | null = null;
   if (s.bloom === 'threshold' && final) {
+    // Bake upstream shader work (fog, 40-tap god rays, SSR blend) once so BloomNode's high-pass and the final
+    // composite don't evaluate the whole graph twice.
+    if (!color?.isTextureNode && typeof color?.getTextureNode !== 'function') color = own(convertToTexture(color));
     // At a quarter of the screen, where v0.5.0's UnrealBloomPass started its mip chain (given half the size, it
     // halves again): the same glow radius in screen pixels.
     thresholdBloom = own(bloom(color, 0.45, 0.35, 1.8).setResolutionScale(0.25));
@@ -407,7 +397,7 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
         ahead.normalize().multiplyScalar(45).add(camera.position);
         ahead.y = 0;
         const sunUp = f.sunDir.y > -0.02 && f.night < 0.5;
-        if (sunUp) volShadow.render(renderer, scene, ahead, f.sunDir, uVolMat.value);
+        if (sunUp) volShadow.render(renderer, scene, ahead, f.sunDir, uVolMat.value, volHide);
         uVolStrength.value = sunUp ? 1 : 0;
         advanceBlueNoise();
       }

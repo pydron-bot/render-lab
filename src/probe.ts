@@ -12,8 +12,7 @@
  */
 import * as THREE from 'three/webgpu';
 import { Fn, clamp, cubeTexture, max, positionLocal, select, vec3, vec4 } from 'three/tsl';
-import type { World } from './world';
-import { PLAZA_TOP } from './world';
+import { holdShadows, PLAZA_TOP, type World } from './world';
 
 const SIZE = 128;
 
@@ -87,12 +86,8 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
     const prevXr = renderer.xr.enabled;
     renderer.xr.enabled = false;
     // The node renderer redraws a live shadow map for every new camera in a frame; the probe's six face cameras
-    // would redraw them all six times. The shadows are already up to date from the frame, so hold them.
-    const held: THREE.LightShadow[] = [];
-    world.scene.traverse((o) => {
-      const sh = (o as THREE.Object3D & { shadow?: THREE.LightShadow }).shadow;
-      if (sh?.autoUpdate) { held.push(sh); sh.autoUpdate = false; }
-    });
+    // would redraw them all six times. Hold every shadow (CSM cascades included) without traversing the whole scene.
+    const restoreShadows = holdShadows(world.scene);
     const cams = cube.children as THREE.PerspectiveCamera[], copies = copyCube.children as THREE.PerspectiveCamera[];
     for (let i = from; i < to; i++) {
       renderer.setRenderTarget(rawRT, i);
@@ -104,7 +99,7 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
       renderer.render(clampScene, copies[i]);
     }
     renderer.xr.enabled = prevXr;
-    for (const sh of held) sh.autoUpdate = true;
+    restoreShadows();
     renderer.setRenderTarget(prevTarget, prevFace, prevMip);
     su.showSunDisc.value = disc;
     su.mieCoefficient.value = mie;

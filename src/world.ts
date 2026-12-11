@@ -4,7 +4,8 @@
  * the sky, sun and moon that drive it all.
  */
 import * as THREE from 'three/webgpu';
-import { Break, Fn, If, Loop, cameraPosition, clamp, cos, dFdx, dFdy, float, fract, instancedBufferAttribute, max, mix, modelViewProjection, normalView, normalize, positionLocal, positionView, positionWorld, pow, screenDPR, sin, smoothstep, step, texture, uniform, uv as uvNode, vec3, vec4 } from 'three/tsl';
+import { Break, Fn, If, Loop, cameraPosition, clamp, cos, dFdx, dFdy, float, fract, instancedBufferAttribute, length, max, mix, modelViewProjection, normalView, normalize, positionLocal, positionView, positionWorld, pow, screenDPR, sin, smoothstep, step, texture, uniform, uv as uvNode, vec3, vec4 } from 'three/tsl';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { skyLit } from './skylight';
 import { fx, fxNoise } from './shaderfx';
 import { SkyMesh } from 'three/examples/jsm/objects/SkyMesh.js';
@@ -14,6 +15,30 @@ import { makeCobble, makeDetail, makeGlow, makeRing, makeWaterNormals, tileFbm }
 
 /** Layer 1: drawn, but left out of the depth pre-pass (sky, sprites, water). */
 export const NO_DEPTH = 1;
+
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+type ShadowNodeLike = { lights?: { shadow?: THREE.LightShadow }[] };
+let lightCache: { scene: THREE.Scene; at: number; lights: (THREE.Light & { shadow?: THREE.LightShadow })[] } | null = null;
+/** The scene's shadow-casting lights, looked up at most once a second. */
+function shadowLights(scene: THREE.Scene): (THREE.Light & { shadow?: THREE.LightShadow })[] {
+  const now = performance.now();
+  if (!lightCache || lightCache.scene !== scene || now - lightCache.at > 1000) {
+    const lights: (THREE.Light & { shadow?: THREE.LightShadow })[] = [];
+    scene.traverse((o) => { const l = o as THREE.Light & { shadow?: THREE.LightShadow }; if (l.isLight && l.castShadow && l.shadow) lights.push(l); });
+    lightCache = { scene, at: now, lights };
+  }
+  return lightCache.lights;
+}
+/** Every shadow in the scene (CSM cascades included) with its update flags cleared; returns the undo. */
+export function holdShadows(scene: THREE.Scene): () => void {
+  const held: [THREE.LightShadow, boolean, boolean][] = [];
+  const hold = (sh: THREE.LightShadow | undefined) => { if (sh) { held.push([sh, sh.autoUpdate, sh.needsUpdate]); sh.autoUpdate = sh.needsUpdate = false; } };
+  for (const l of shadowLights(scene)) {
+    hold(l.shadow);
+    (l.shadow as THREE.LightShadow & { shadowNode?: ShadowNodeLike })?.shadowNode?.lights?.forEach((c) => hold(c.shadow));
+  }
+  return () => { for (const [sh, a, n] of held) { sh.autoUpdate = a; sh.needsUpdate = n; } };
+}
 /**
  * Transmissive meshes (the glass sphere, the bubble): drawn by the main view only, not into the probe's cube faces
  * (whose cameras see layers 0 and 1) or the water's mirror image (hidden while the water draws, below). The node
@@ -103,6 +128,10 @@ export interface World {
   particleUniforms: { uTime: { value: number }; uNight: { value: number } };
   flare: LensflareMesh;
   flareAnchor: THREE.Object3D;
+  /** Objects hidden while the water's planar reflection renders. */
+  notInMirror: THREE.Object3D[];
+  /** Static ground surfaces (terrain + plaza), used when baking top-down world occlusion. */
+  groundMeshes: THREE.Object3D[];
   /** Reflective things for SSR. */
   update(dt: number, time: number, camera: THREE.Camera, hour: number, opts: { flowClouds: boolean }): void;
   /** Re-capture the sky for image-based lighting. */
@@ -257,11 +286,15 @@ export function buildWorld(): World {
     const gx = dFdx(uv0).toVar(), gy = dFdy(uv0).toVar();
     const height = (at: THREE.Node<'vec2'>) => float(1).sub(texture(hpr, at).grad(gx, gy).r);
     const result = uv0.toVar();
-    If(uPom.greaterThan(0.5), () => {
-      const V = normalize(cameraPosition.sub(positionWorld));
+    const toCam = cameraPosition.sub(positionWorld).toVar();
+    const dist = length(toCam).toVar();
+    // Fade and skip POM past 35 m where cobbles are sub-pixel.
+    If(uPom.greaterThan(0.5).and(dist.lessThan(35.0)), () => {
+      const fade = float(1).sub(smoothstep(25.0, 35.0, dist));
+      const V = toCam.div(max(dist, 1e-4));
       const vt = vec3(V.x, V.z.negate(), V.y).toVar();
       const layer = float(1).div(mix(32.0, 8.0, clamp(vt.z, 0, 1))).toVar();
-      const d = vt.xy.div(max(vt.z, 0.08)).mul(0.022).mul(layer).toVar();
+      const d = vt.xy.div(max(vt.z, 0.08)).mul(float(0.022).mul(fade)).mul(layer).toVar();
       const at = uv0.toVar(), cur = float(0).toVar(), depth = height(at).toVar();
       Loop(32, () => {
         If(cur.greaterThanEqual(depth), () => { Break(); });
@@ -280,9 +313,17 @@ export function buildWorld(): World {
   const atPom = <T extends string>(n: THREE.Node<T>) => (n as unknown as THREE.Node<'vec4'>).context({ getUV: (tex: THREE.TextureNode) => (tex.value === hpr ? tex.uvNode : pomUv), forceUVContext: true }) as unknown as THREE.Node<T>;
   const wet = clamp(uWet.mul(1.3), 0, 1);
   // Where water pools: low-frequency noise over the plaza (world space, so it never repeats) plus the mortar's low spots.
-  const pools = fxNoise(positionWorld.xz.mul(0.33)).mul(0.6).add(fxNoise(positionWorld.xz.mul(1.3).add(17)).mul(0.4));
-  const puddleAt = (mortar: THREE.Node<'float'>) => smoothstep(0, 0.1, uWet.mul(1.15).sub(float(1).sub(pools).mul(0.95)).sub(mortar.mul(0.18)));
-  const puddle = puddleAt(texture(hpr, pomUv).r).toVar('puddle');
+  const puddleAt = (mortar: THREE.Node<'float'>) => Fn(() => {
+    const m = mortar.toVar();
+    const out = float(0).toVar();
+    If(uWet.greaterThan(0.001), () => {
+      const pools = fxNoise(positionWorld.xz.mul(0.33)).mul(0.6).add(fxNoise(positionWorld.xz.mul(1.3).add(17)).mul(0.4));
+      out.assign(smoothstep(0, 0.1, uWet.mul(1.15).sub(float(1).sub(pools).mul(0.95)).sub(m.mul(0.18))));
+    });
+    return out;
+  })();
+  // Sample height outside the wet branch so implicit-derivative textureSample stays in uniform WGSL control flow.
+  const puddle = puddleAt(texture(hpr, pomUv).r.toVar()).toVar('puddle');
   fx(plazaMat).add({
     id: 'plaza-pom',
     slots: {
@@ -312,20 +353,19 @@ export function buildWorld(): World {
   scene.add(plaza);
   csmMaterials.push(plazaMat);
   // How much screen-space reflection each plaza pixel gets: mirror-like in the puddles, a faint sheen on wet stone,
-  // nothing when dry (the same puddle noise as above, without the parallax). Written to the scene pass's
+  // zero when dry (so SSRNode's metalness <= 0 early-out skips raymarching dry stone). Written to the pre-pass's
   // reflectivity target, which SSR reads (post.ts).
-  plazaMat.userData.reflectivity = max(mix(wet.mul(0.06), 0.75, puddleAt(float(0.5))), 0.004);
+  plazaMat.userData.reflectivity = mix(wet.mul(0.06), 0.75, puddleAt(float(0.5)));
 
+  // ---- static stonework merged into one draw call (kerb, colonnade, benches, plinth, pedestals)
   const stone = new THREE.MeshStandardNodeMaterial({ color: 0xaaa293, roughness: 0.7 });
   const stoneLegacy = skyLit(new THREE.MeshPhongNodeMaterial({ color: 0xaaa293, shininess: 8 }));
   csmMaterials.push(stone);
-  const addStone = (geo: THREE.BufferGeometry, x: number, y: number, z: number) => {
-    const m = new THREE.Mesh(geo, stone);
-    m.position.set(x, y, z);
-    m.castShadow = m.receiveShadow = true;
-    scene.add(m);
-    dual.push([m, stone, stoneLegacy]);
-    return m;
+  const stoneParts: THREE.BufferGeometry[] = [];
+  const addStone = (geo: THREE.BufferGeometry, x: number, y: number, z: number, shared = false) => {
+    const g = shared ? geo.clone() : geo;
+    g.translate(x, y, z);
+    stoneParts.push(g);
   };
   // The plaza's kerb (its top just under the cobbles).
   addStone(new THREE.BoxGeometry(PLAZA_HALF * 2 + 0.6, 0.6, PLAZA_HALF * 2 + 0.6), 0, PLAZA_TOP - 0.31, 0);
@@ -335,10 +375,12 @@ export function buildWorld(): World {
   const base = new THREE.BoxGeometry(0.95, 0.35, 0.95);
   for (let i = 0; i < 8; i++) {
     const x = -10.5 + i * 3;
-    addStone(base, x, PLAZA_TOP + 0.175, 10.5);
-    addStone(pillar, x, PLAZA_TOP + 0.35 + 2.1, 10.5);
-    addStone(base, x, PLAZA_TOP + 4.55 + 0.175, 10.5);
+    addStone(base, x, PLAZA_TOP + 0.175, 10.5, true);
+    addStone(pillar, x, PLAZA_TOP + 0.35 + 2.1, 10.5, true);
+    addStone(base, x, PLAZA_TOP + 4.55 + 0.175, 10.5, true);
   }
+  pillar.dispose();
+  base.dispose();
   addStone(new THREE.BoxGeometry(22.2, 0.7, 1.2), 0, PLAZA_TOP + 5.08, 10.5);
   // Benches (things for AO to darken under).
   for (const [x, z] of [[-6, -6], [6, -6], [-6, 5.5], [6, 5.5]]) {
@@ -348,8 +390,7 @@ export function buildWorld(): World {
   }
 
   // ---- material samples: a PBR chart, car paint, glass, velvet, a bubble, neon
-  const plinth = addStone(new THREE.BoxGeometry(5.4, 0.5, 1.8), -7, PLAZA_TOP + 0.25, -1);
-  plinth.name = 'plinth';
+  addStone(new THREE.BoxGeometry(5.4, 0.5, 1.8), -7, PLAZA_TOP + 0.25, -1);
   const sphere = new THREE.SphereGeometry(0.34, 40, 24);
   for (let i = 0; i < 6; i++) {
     for (let row = 0; row < 2; row++) {
@@ -379,6 +420,13 @@ export function buildWorld(): World {
   knotMat.userData.reflectivity = knotLegacy.userData.reflectivity = float(0.35);
 
   pedestal(4, -1.5, 0.6);
+  const stoneGeo = mergeGeometries(stoneParts)!;
+  for (const g of stoneParts) g.dispose();
+  const stoneMesh = new THREE.Mesh(stoneGeo, stone);
+  stoneMesh.castShadow = stoneMesh.receiveShadow = true;
+  stoneMesh.name = 'stonework';
+  scene.add(stoneMesh);
+  dual.push([stoneMesh, stone, stoneLegacy]);
   const glass = new THREE.MeshPhysicalNodeMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transmission: 1, thickness: 1.2, ior: 1.5, attenuationColor: new THREE.Color(0xbfe8ff), attenuationDistance: 3 });
   const glassMesh = new THREE.Mesh(new THREE.SphereGeometry(0.85, 64, 32), glass);
   glassMesh.position.set(4, PLAZA_TOP + 0.6 + 0.85, -1.5);
@@ -406,27 +454,38 @@ export function buildWorld(): World {
   // Unlike v0.5.0's mirror (layer 0 only, on black), it does show the sky.
   const notInMirror: THREE.Object3D[] = [glassMesh, bubbleMesh, stars];
   const shown: boolean[] = [];
-  water.onBeforeRender = () => { notInMirror.forEach((m, i) => { shown[i] = m.visible; m.visible = false; }); };
-  water.onAfterRender = () => { notInMirror.forEach((m, i) => { m.visible = shown[i]; }); };
+  let restoreMirrorShadows: (() => void) | null = null;
+  // The mirror renders through its own virtual camera, so hold live shadows (already up to date from the main view)
+  // so three doesn't redraw every shadow map a second time for the reflection.
+  water.onBeforeRender = () => {
+    notInMirror.forEach((m, i) => { shown[i] = m.visible; m.visible = false; });
+    restoreMirrorShadows = holdShadows(scene);
+  };
+  water.onAfterRender = () => {
+    restoreMirrorShadows?.();
+    restoreMirrorShadows = null;
+    notInMirror.forEach((m, i) => { m.visible = shown[i]; });
+  };
 
   const neon = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.06, 12, 80), new THREE.MeshStandardNodeMaterial({ color: 0x000000, emissive: 0xff2bd6, emissiveIntensity: 24 }));
   neon.position.set(-5, PLAZA_TOP + 1.9, 6.2);
   scene.add(neon);
 
-  // ---- lamps round the plaza (real lights) and their heads
+  // ---- lamps round the plaza (real lights) and their heads (poles & heads merged into 2 draw calls)
   const lampHeads = new THREE.MeshStandardNodeMaterial({ color: 0x222222, emissive: 0xffc27a, emissiveIntensity: 0 });
   const poleMat = new THREE.MeshStandardNodeMaterial({ color: 0x1c1d20, metalness: 0.8, roughness: 0.4 });
   csmMaterials.push(poleMat);
   const lamps: THREE.PointLight[] = [];
   const lampSpots = [[-11, -11], [11, -11], [-11, 0], [11, 0], [-11.5, 8.5], [11.5, 8.5]];
+  const poleParts: THREE.BufferGeometry[] = [];
+  const headParts: THREE.BufferGeometry[] = [];
   for (const [x, z] of lampSpots) {
-    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 4, 8), poleMat);
-    pole.position.set(x, PLAZA_TOP + 2, z);
-    pole.castShadow = true;
-    scene.add(pole);
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 10), lampHeads);
-    head.position.set(x, PLAZA_TOP + 4.1, z);
-    scene.add(head);
+    const pg = new THREE.CylinderGeometry(0.06, 0.09, 4, 8);
+    pg.translate(x, PLAZA_TOP + 2, z);
+    poleParts.push(pg);
+    const hg = new THREE.SphereGeometry(0.22, 16, 10);
+    hg.translate(x, PLAZA_TOP + 4.1, z);
+    headParts.push(hg);
     const l = new THREE.PointLight(0xffb469, 0, 22, 2);
     l.position.set(x, PLAZA_TOP + 3.85, z);
     l.shadow.mapSize.set(512, 512);
@@ -434,6 +493,15 @@ export function buildWorld(): World {
     scene.add(l);
     lamps.push(l);
   }
+  const polesMesh = new THREE.Mesh(mergeGeometries(poleParts)!, poleMat);
+  polesMesh.castShadow = true;
+  polesMesh.name = 'lamp poles';
+  scene.add(polesMesh);
+  for (const g of poleParts) g.dispose();
+  const headsMesh = new THREE.Mesh(mergeGeometries(headParts)!, lampHeads);
+  headsMesh.name = 'lamp heads';
+  scene.add(headsMesh);
+  for (const g of headParts) g.dispose();
 
   // ---- the ring highway, far off, and its lamps as sprites ("LOD lights")
   const roadPts: number[] = [];
@@ -524,13 +592,14 @@ export function buildWorld(): World {
 
   const sunDir = new THREE.Vector3();
   const tmp = new THREE.Vector3();
-  const dayLight = new THREE.Color(), sunCol = new THREE.Color();
+  const dayLight = new THREE.Color(), sunCol = new THREE.Color(), horizonDay = new THREE.Color(0.7, 0.8, 0.95);
 
   const w: World = {
     scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
     normalMapped, textures,
     showcase: { knot, knotMat, glass, cushion, bubble, bubbleMesh },
-    lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor,
+    lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor, notInMirror,
+    groundMeshes: [terrain, plaza],
     captureEnv(renderer) {
       pmrem ??= new THREE.PMREMGenerator(renderer);
       envRT?.dispose();
@@ -578,7 +647,7 @@ export function buildWorld(): World {
       hemi.groundColor.setRGB(0.3, 0.26, 0.2).multiplyScalar(1 - 0.92 * w.night);
       // Flat sky colours.
       flatTop.value.setRGB(0.12, 0.3, 0.75).multiplyScalar(0.03 + 0.97 * (1 - w.night));
-      flatHorizon.value.setRGB(0.75, 0.62, 0.5).lerp(new THREE.Color(0.7, 0.8, 0.95), smooth(0.05, 0.4, el)).multiplyScalar(0.03 + 0.97 * (1 - w.night));
+      flatHorizon.value.setRGB(0.75, 0.62, 0.5).lerp(horizonDay, smooth(0.05, 0.4, el)).multiplyScalar(0.03 + 0.97 * (1 - w.night));
       (stars.material as THREE.PointsNodeMaterial).opacity = smooth(0.3, 0.9, w.night);
       stars.visible = w.night > 0.3;
       stars.position.copy(ctr);

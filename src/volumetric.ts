@@ -17,6 +17,7 @@ import {
 } from 'three/tsl';
 import { blueNoiseNode } from './bluenoise';
 import { TemporalHistory } from './history-node';
+import { holdShadows } from './world';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -40,6 +41,9 @@ export class VolShadow {
   private readonly f = new THREE.Vector3();
 
   constructor(renderer: THREE.WebGPURenderer, readonly size = 1024) {
+    // MeshBasicNodeMaterial defaults to lights = true in three r186, which attaches lightsNode and triggers every
+    // live shadow map to re-render for volShadow.cam; disable lights so this stays a pure depth pass.
+    this.depthOnly.lights = false;
     const depthTexture = new THREE.DepthTexture(size, size);
     depthTexture.type = THREE.UnsignedIntType;
     this.rt = new THREE.RenderTarget(size, size, { depthTexture });
@@ -55,7 +59,7 @@ export class VolShadow {
   }
 
   /** Draw the depth map around `focus` and update `volMat`, the matrix the march looks points up with. */
-  render(renderer: THREE.Renderer, scene: THREE.Scene, focus: THREE.Vector3, sunDir: THREE.Vector3, volMat: THREE.Matrix4): void {
+  render(renderer: THREE.Renderer, scene: THREE.Scene, focus: THREE.Vector3, sunDir: THREE.Vector3, volMat: THREE.Matrix4, hide: THREE.Object3D[] = []): void {
     // Snap the focus to the map's texels (on the ground plane) so the shafts don't shimmer as the camera moves.
     const texel = 150 / this.size;
     const f = this.f.copy(focus);
@@ -67,13 +71,21 @@ export class VolShadow {
     this.cam.lookAt(f);
     this.cam.updateMatrixWorld();
     volMat.multiplyMatrices(this.bias, this.cam.projectionMatrix).multiply(this.cam.matrixWorldInverse);
+    const vis = hide.map((o) => o.visible);
+    for (const o of hide) o.visible = false;
+    const restoreShadows = holdShadows(scene);
     const prevOverride = scene.overrideMaterial, prevTarget = renderer.getRenderTarget();
-    scene.overrideMaterial = this.depthOnly;
-    renderer.setRenderTarget(this.rt);
-    renderer.clear(true, true, false);
-    renderer.render(scene, this.cam);
-    renderer.setRenderTarget(prevTarget);
-    scene.overrideMaterial = prevOverride;
+    try {
+      scene.overrideMaterial = this.depthOnly;
+      renderer.setRenderTarget(this.rt);
+      renderer.clear(true, true, false);
+      renderer.render(scene, this.cam);
+    } finally {
+      renderer.setRenderTarget(prevTarget);
+      scene.overrideMaterial = prevOverride;
+      restoreShadows();
+      hide.forEach((o, i) => { o.visible = vis[i]; });
+    }
   }
 
   dispose(): void {

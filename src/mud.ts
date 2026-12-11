@@ -8,6 +8,7 @@
  */
 import * as THREE from 'three/webgpu';
 import { Discard, Fn, If, cameraViewMatrix, clamp, float, length, max, min, mix, normalize, positionGeometry, positionWorld, smoothstep, texture, uniform, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { fx, fxNoise } from './shaderfx';
 import { MUD } from './world';
 
@@ -59,7 +60,8 @@ export function buildMud(renderer: THREE.WebGPURenderer, scene: THREE.Scene, cam
   const stampScene = new THREE.Scene();
   stampScene.add(stampQuad);
   const queue: [THREE.Vector2, THREE.Vector2, number][] = [];
-  const toUv = (x: number, z: number) => new THREE.Vector2((x - (MUD.x - MUD.half)) / SIZE, (z - (MUD.z - MUD.half)) / SIZE);
+  const toUv = (x: number, z: number, out = new THREE.Vector2()) => out.set((x - (MUD.x - MUD.half)) / SIZE, (z - (MUD.z - MUD.half)) / SIZE);
+  const wheelUvA = new THREE.Vector2(), wheelUvB = new THREE.Vector2();
 
   function clear(): void {
     const prev = renderer.getRenderTarget();
@@ -91,8 +93,8 @@ export function buildMud(renderer: THREE.WebGPURenderer, scene: THREE.Scene, cam
     queue.length = 0;
   }
 
-  // ---- the ground: a dense patch whose vertices and normals come from the map
-  const geo = new THREE.PlaneGeometry(SIZE, SIZE, 256, 256);
+  // ---- the ground: a dense patch whose vertices and normals come from the map (9.4 cm spacing; normals are per-pixel)
+  const geo = new THREE.PlaneGeometry(SIZE, SIZE, 128, 128);
   geo.rotateX(-Math.PI / 2);
   const uWet = uniform(0.35);
   const material = new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.9 });
@@ -112,9 +114,11 @@ export function buildMud(renderer: THREE.WebGPURenderer, scene: THREE.Scene, cam
     slots: {
       position: (p) => p.add(vec3(0, mudH(mudUv), 0)),
       color: () => Fn(() => {
-        // A ragged edge so the patch blends into the grass instead of ending in a square.
+        // A ragged edge so the patch blends into the grass instead of ending in a square; skip noise in the interior.
         const edge = min(min(mudUv.x, float(1).sub(mudUv.x)), min(mudUv.y, float(1).sub(mudUv.y))).mul(SIZE);
-        If(edge.lessThan(fxNoise(positionWorld.xz.mul(1.7)).mul(0.9).add(0.15)), () => { Discard(); });
+        If(edge.lessThan(1.06), () => {
+          If(edge.lessThan(fxNoise(positionWorld.xz.mul(1.7)).mul(0.9).add(0.15)), () => { Discard(); });
+        });
         const n = fxNoise(positionWorld.xz.mul(3)).mul(0.6).add(fxNoise(positionWorld.xz.mul(11)).mul(0.4));
         // Wet mud darkens, and darker still where pressed.
         const mud = mix(vec3(0.13, 0.075, 0.036), vec3(0.21, 0.135, 0.07), n).mul(float(1).sub(wetAll.mul(0.4)).sub(press.mul(0.3)));
@@ -145,16 +149,19 @@ export function buildMud(renderer: THREE.WebGPURenderer, scene: THREE.Scene, cam
   wheel.add(spin);
   const rimMesh = new THREE.Mesh(new THREE.TorusGeometry(WHEEL_R - 0.03, 0.035, 8, 40), iron);
   spin.add(rimMesh);
-  const felloe = new THREE.Mesh(new THREE.TorusGeometry(WHEEL_R - 0.08, 0.04, 6, 40), wood);
-  spin.add(felloe);
+  // Merge the wooden parts (felloe, 6 spokes, hub) into one mesh so the wheel is 2 draw calls instead of 9.
+  const woodParts: THREE.BufferGeometry[] = [new THREE.TorusGeometry(WHEEL_R - 0.08, 0.04, 6, 40)];
   for (let i = 0; i < 6; i++) {
-    const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.018, 0.022, WHEEL_R * 2 - 0.15, 6), wood);
-    spoke.rotation.z = (i / 6) * Math.PI;
-    spin.add(spoke);
+    const spoke = new THREE.CylinderGeometry(0.018, 0.022, WHEEL_R * 2 - 0.15, 6);
+    spoke.rotateZ((i / 6) * Math.PI);
+    woodParts.push(spoke);
   }
-  const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.07, 0.16, 12), wood);
-  hub.rotation.x = Math.PI / 2;
-  spin.add(hub);
+  const hub = new THREE.CylinderGeometry(0.07, 0.07, 0.16, 12);
+  hub.rotateX(Math.PI / 2);
+  woodParts.push(hub);
+  const woodMesh = new THREE.Mesh(mergeGeometries(woodParts)!, wood);
+  for (const g of woodParts) g.dispose();
+  spin.add(woodMesh);
   wheel.traverse((o) => { if ((o as THREE.Mesh).isMesh) o.castShadow = true; });
   scene.add(wheel);
 
@@ -217,7 +224,7 @@ export function buildMud(renderer: THREE.WebGPURenderer, scene: THREE.Scene, cam
       pathAt(t, cur);
       const step = cur.distanceTo(prev);
       if (step > 1e-4) {
-        queue.push([toUv(prev.x, prev.y), toUv(cur.x, cur.y), 0.11]);
+        queue.push([toUv(prev.x, prev.y, wheelUvA), toUv(cur.x, cur.y, wheelUvB), 0.11]);
         rolled += step;
         // The wheel's plane is its local XY; turn local +X onto the direction of travel.
         wheel.rotation.y = Math.atan2(-(cur.y - prev.y), cur.x - prev.x);

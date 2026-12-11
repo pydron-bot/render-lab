@@ -1,0 +1,378 @@
+/**
+ * Deterministic benchmark mode: runs a fixed suite of presets, camera paths and times of day, measuring frame time
+ * (avg, p50, p95, 1% low, max), CPU time (logic vs render), GPU time, draw calls, triangles and top passes.
+ *
+ * Designed for repeatable before/after testing across commits, backends (?backend=webgl vs WebGPU) and machines.
+ * Triggered from Diagnostics → "Run benchmark", Settings → Benchmark, `?bench` in the URL, or `td.bench()`.
+ */
+import * as THREE from 'three/webgpu';
+import { DEFAULTS, PRESETS, type Settings } from './features';
+import type { Diagnostics, PassRow } from './diagnostics';
+
+const BASELINE_KEY = 'renderlab.bench.baseline.v1';
+
+export interface BenchScenario {
+  id: string;
+  label: string;
+  preset: keyof typeof PRESETS;
+  overrides?: Partial<Settings>;
+  /** Warm-up duration before measuring, ms. */
+  warmMs: number;
+  /** Measurement window, ms. */
+  measureMs: number;
+  /** Places the camera and look target for normalized scenario progress u in [0, 1]. */
+  pose(u: number, pos: THREE.Vector3, target: THREE.Vector3): void;
+}
+
+export interface BenchRow {
+  id: string;
+  label: string;
+  frames: number;
+  avgMs: number;
+  p50: number;
+  p95: number;
+  p99: number;
+  maxMs: number;
+  avgFps: number;
+  low1Fps: number;
+  slow: number;
+  cpuMs: number;
+  cpuLogicMs: number;
+  cpuRenderMs: number;
+  gpuMs: number | null;
+  draws: number;
+  trisM: number;
+  bound: string;
+  topCpu: { label: string; cpu: number; draws: number }[];
+  topGpu: { label: string; gpu: number; draws: number }[];
+}
+
+export interface BenchReport {
+  version: string;
+  timestamp: string;
+  env: Record<string, unknown>;
+  rows: BenchRow[];
+}
+
+export interface BenchHooks {
+  s: Settings;
+  camera: THREE.PerspectiveCamera;
+  controls: { target: THREE.Vector3; enabled: boolean; update(): void };
+  diag: Diagnostics;
+  applyPreset(overrides: Settings): void;
+  getDrawStats(): { draws: number; tris: number };
+  onProgress?(status: string): void;
+  onDone?(report: BenchReport): void;
+}
+
+const START_POS = new THREE.Vector3(9, 5.5, -19);
+const START_TGT = new THREE.Vector3(0, 1.6, 4);
+
+const fixedPose = (px: number, py: number, pz: number, tx: number, ty: number, tz: number) =>
+  (_u: number, pos: THREE.Vector3, target: THREE.Vector3) => { pos.set(px, py, pz); target.set(tx, ty, tz); };
+
+/** Scripted benchmark suite covering presets, orbit motion, wet POM+SSR close-up, and night lighting. */
+export const BENCH_SCENARIOS: BenchScenario[] = [
+  {
+    id: 'phone-dusk',
+    label: 'Phone · dusk',
+    preset: 'Phone',
+    overrides: { hour: 17.6, rain: 0.35 },
+    warmMs: 1800,
+    measureMs: 2800,
+    pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
+  },
+  {
+    id: 'medium-dusk',
+    label: 'Medium · dusk',
+    preset: 'Medium',
+    overrides: { hour: 17.6, rain: 0.35 },
+    warmMs: 1800,
+    measureMs: 2800,
+    pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
+  },
+  {
+    id: 'high-dusk',
+    label: 'High · dusk',
+    preset: 'High',
+    overrides: { hour: 17.6, rain: 0.35 },
+    warmMs: 2000,
+    measureMs: 2800,
+    pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
+  },
+  {
+    id: 'ultra-dusk-static',
+    label: 'Ultra · dusk (static)',
+    preset: 'Ultra',
+    overrides: { hour: 17.6, rain: 0.35 },
+    warmMs: 2200,
+    measureMs: 3000,
+    pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
+  },
+  {
+    id: 'ultra-dusk-orbit',
+    label: 'Ultra · dusk (orbit)',
+    preset: 'Ultra',
+    overrides: { hour: 17.6, rain: 0.35 },
+    warmMs: 1200,
+    measureMs: 3200,
+    pose(u, pos, target) {
+      // Smooth 90° sweep across plaza, colonnade, water, and forest.
+      const a = -0.38 + u * 1.55;
+      const r = 24.5;
+      pos.set(Math.sin(a) * r, 5.2 + Math.sin(u * Math.PI) * 2.2, 4 - Math.cos(a) * r);
+      target.set(0, 1.8, 4);
+    },
+  },
+  {
+    id: 'ultra-rain-closeup',
+    label: 'Ultra · rain POM+SSR',
+    preset: 'Ultra',
+    overrides: { hour: 17.6, rain: 0.85 },
+    warmMs: 1500,
+    measureMs: 3000,
+    pose: fixedPose(8.5, 1.6, -9.5, -1.5, 1.8, 9.5),
+  },
+  {
+    id: 'ultra-night',
+    label: 'Ultra · night lamps',
+    preset: 'Ultra',
+    overrides: { hour: 23.0, rain: 0.35 },
+    warmMs: 1800,
+    measureMs: 3000,
+    pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
+  },
+];
+
+function pct(a: number[], p: number): number {
+  if (!a.length) return 0;
+  const b = [...a].sort((x, y) => x - y);
+  return b[Math.min(b.length - 1, Math.floor(p * b.length))];
+}
+
+function classifyBound(p50: number, p95: number, cpu: number, gpu: number | null): string {
+  if (p50 > 15.5 && p50 < 17.8 && p95 < 20) return '60fps cap';
+  if (gpu !== null && gpu > cpu * 1.2) return 'GPU';
+  if (gpu !== null && cpu > gpu * 1.2) return 'CPU';
+  return gpu === null ? 'n/a' : 'even';
+}
+
+export function loadBaseline(): BenchReport | null {
+  try {
+    const raw = localStorage.getItem(BASELINE_KEY);
+    return raw ? (JSON.parse(raw) as BenchReport) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveBaseline(report: BenchReport): boolean {
+  try {
+    localStorage.setItem(BASELINE_KEY, JSON.stringify(report));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function clearBaseline(): void {
+  try { localStorage.removeItem(BASELINE_KEY); } catch { /* ignore */ }
+}
+
+const f1 = (v: number | null | undefined) => (v === null || v === undefined || !isFinite(v) ? '–' : v.toFixed(1));
+const f0 = (v: number | null | undefined) => (v === null || v === undefined || !isFinite(v) ? '–' : v.toFixed(0));
+
+/** Human-readable text summary (with optional diff against saved baseline). */
+export function formatBenchReport(report: BenchReport, baseline: BenchReport | null = loadBaseline()): string {
+  const L: string[] = [];
+  const env = report.env;
+  L.push(`Render Lab benchmark v${report.version} — ${report.timestamp}`);
+  L.push(`backend ${env.backend} · adapter ${JSON.stringify(env.adapter ?? 'n/a')}${env.featureLevel ? ` · ${env.featureLevel}` : ''}`);
+  L.push(`screen ${env.screen} · window ${env.window} · dpr ${env.dpr} · buffer ${env.drawingBuffer} · cores ${env.cores ?? '?'}`);
+  L.push('');
+  const hdr = 'scenario'.padEnd(23) + 'fps'.padStart(6) + '1%lo'.padStart(6) + 'ms'.padStart(6) + 'p95'.padStart(6)
+    + 'max'.padStart(6) + 'cpu'.padStart(6) + 'gpu'.padStart(6) + 'draws'.padStart(6) + 'bound'.padStart(10);
+  L.push(hdr);
+  for (const r of report.rows) {
+    let line = r.label.slice(0, 22).padEnd(23)
+      + f1(r.avgFps).padStart(6) + f1(r.low1Fps).padStart(6) + f1(r.avgMs).padStart(6) + f1(r.p95).padStart(6)
+      + f1(r.maxMs).padStart(6) + f1(r.cpuMs).padStart(6) + f1(r.gpuMs).padStart(6) + f0(r.draws).padStart(6)
+      + r.bound.padStart(10);
+    const b = baseline?.rows.find((x) => x.id === r.id);
+    if (b && baseline !== report) {
+      const df = r.avgFps - b.avgFps;
+      const dc = r.cpuMs - b.cpuMs;
+      const dg = r.gpuMs !== null && b.gpuMs !== null ? r.gpuMs - b.gpuMs : null;
+      line += `   (vs base: ${df >= 0 ? '+' : ''}${df.toFixed(1)} fps, cpu ${dc >= 0 ? '+' : ''}${dc.toFixed(1)}`
+        + (dg !== null ? `, gpu ${dg >= 0 ? '+' : ''}${dg.toFixed(1)}` : '') + ')';
+    }
+    L.push(line);
+  }
+  const ultra = report.rows.find((r) => r.id === 'ultra-dusk-static');
+  if (ultra && (ultra.topCpu.length || ultra.topGpu.length)) {
+    L.push('');
+    L.push('Ultra · dusk (static) top passes:');
+    if (ultra.topCpu.length) L.push('  CPU: ' + ultra.topCpu.map((p) => `${p.label} ${p.cpu.toFixed(1)}ms (${p.draws.toFixed(0)}d)`).join(' · '));
+    if (ultra.topGpu.length) L.push('  GPU: ' + ultra.topGpu.map((p) => `${p.label} ${p.gpu.toFixed(1)}ms`).join(' · '));
+  }
+  if (baseline && baseline !== report) {
+    L.push('');
+    L.push(`baseline: v${baseline.version} (${baseline.timestamp}, ${baseline.env.backend})`);
+  }
+  return L.join('\n');
+}
+
+export class BenchmarkRunner {
+  running = false;
+  status = '';
+  lastReport: BenchReport | null = null;
+  private cancelFlag = false;
+  private activePose: ((u: number, pos: THREE.Vector3, target: THREE.Vector3) => void) | null = null;
+  private poseStart = 0;
+  private poseDuration = 1;
+  private measuring = false;
+  private drawsAcc = 0;
+  private trisAcc = 0;
+  private sampleFrames = 0;
+
+  constructor(private readonly hooks: BenchHooks) {}
+
+  cancel(): void {
+    this.cancelFlag = true;
+  }
+
+  /** Called once per frame from the main loop while running; positions camera deterministically and records draw counts. */
+  tick(now: number): void {
+    if (!this.running) return;
+    if (this.activePose) {
+      const u = Math.max(0, Math.min(1, (now - this.poseStart) / Math.max(1, this.poseDuration)));
+      this.activePose(u, this.hooks.camera.position, this.hooks.controls.target);
+      this.hooks.camera.lookAt(this.hooks.controls.target);
+      this.hooks.camera.updateMatrixWorld();
+    }
+  }
+
+  /** Called after rendering each frame while running to accumulate draw/triangle counts during measurement windows. */
+  afterRender(): void {
+    if (!this.running || !this.measuring) return;
+    const st = this.hooks.getDrawStats();
+    this.drawsAcc += st.draws;
+    this.trisAcc += st.tris;
+    this.sampleFrames++;
+  }
+
+  async run(scenarios: BenchScenario[] = BENCH_SCENARIOS): Promise<BenchReport | null> {
+    if (this.running) return null;
+    const { s, camera, controls, diag, applyPreset, onProgress, onDone } = this.hooks;
+    const savedSettings: Settings = { ...s };
+    const savedPos = camera.position.clone();
+    const savedTarget = controls.target.clone();
+    const savedEnabled = controls.enabled;
+
+    this.running = true;
+    this.cancelFlag = false;
+    controls.enabled = false;
+    const rows: BenchRow[] = [];
+    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+    try {
+      for (let i = 0; i < scenarios.length; i++) {
+        if (this.cancelFlag) break;
+        const sc = scenarios[i];
+        this.status = `[${i + 1}/${scenarios.length}] ${sc.label} — warming…`;
+        onProgress?.(this.status);
+
+        // Apply deterministic preset + scenario overrides (dynRes, timeFlow, autoRotate forced off).
+        const next: Settings = {
+          ...DEFAULTS,
+          ...PRESETS[sc.preset],
+          ...(sc.overrides ?? {}),
+          dynRes: false,
+          timeFlow: false,
+          autoRotate: false,
+          view: 'final',
+        };
+        applyPreset(next);
+
+        this.activePose = sc.pose;
+        this.poseStart = performance.now();
+        this.poseDuration = sc.warmMs;
+        this.measuring = false;
+        await sleep(sc.warmMs);
+        if (this.cancelFlag) break;
+
+        this.status = `[${i + 1}/${scenarios.length}] ${sc.label} — measuring…`;
+        onProgress?.(this.status);
+
+        this.poseStart = performance.now();
+        this.poseDuration = sc.measureMs;
+        this.drawsAcc = 0;
+        this.trisAcc = 0;
+        this.sampleFrames = 0;
+        this.measuring = true;
+        const cap = diag.beginCapture();
+        await sleep(sc.measureMs);
+        this.measuring = false;
+        const snap = diag.endCapture(cap);
+        if (this.cancelFlag) break;
+
+        const n = Math.max(1, snap.frames);
+        const avgMs = snap.frameMs.reduce((a, b) => a + b, 0) / n;
+        const p50 = pct(snap.frameMs, 0.5);
+        const p95 = pct(snap.frameMs, 0.95);
+        const p99 = pct(snap.frameMs, 0.99);
+        const maxMs = snap.frameMs.length ? Math.max(...snap.frameMs) : 0;
+        const avgFps = avgMs > 0 ? 1000 / avgMs : 0;
+        const low1Fps = p99 > 0 ? 1000 / p99 : 0;
+        const slow = snap.frameMs.filter((x) => x > 33.4).length;
+        const cpuMs = snap.cpu / n;
+        const cpuLogicMs = snap.cpuLogic / n;
+        const cpuRenderMs = Math.max(0, cpuMs - cpuLogicMs);
+        const gpuMs = snap.gpuTotals.length ? snap.gpuTotals.reduce((a, b) => a + b, 0) / snap.gpuTotals.length : null;
+        const sf = Math.max(1, this.sampleFrames);
+        const draws = this.drawsAcc / sf;
+        const trisM = (this.trisAcc / sf) / 1e6;
+        const topCpu = [...snap.passes].sort((a, b) => b.cpu - a.cpu).slice(0, 3)
+          .map((p: PassRow) => ({ label: p.label, cpu: p.cpu, draws: p.draws }));
+        const topGpu = [...snap.passes].filter((p) => p.gpu !== null).sort((a, b) => (b.gpu ?? 0) - (a.gpu ?? 0)).slice(0, 3)
+          .map((p: PassRow) => ({ label: p.label, gpu: p.gpu!, draws: p.draws }));
+
+        rows.push({
+          id: sc.id,
+          label: sc.label,
+          frames: snap.frames,
+          avgMs, p50, p95, p99, maxMs, avgFps, low1Fps, slow,
+          cpuMs, cpuLogicMs, cpuRenderMs, gpuMs,
+          draws, trisM,
+          bound: classifyBound(p50, p95, cpuMs, gpuMs),
+          topCpu, topGpu,
+        });
+      }
+
+      if (!this.cancelFlag && rows.length) {
+        const report: BenchReport = {
+          version: __APP_VERSION__,
+          timestamp: new Date().toISOString(),
+          env: diag.environment(),
+          rows,
+        };
+        this.lastReport = report;
+        this.status = 'benchmark complete';
+        onDone?.(report);
+        return report;
+      }
+      this.status = 'benchmark cancelled';
+      onProgress?.(this.status);
+      return null;
+    } finally {
+      this.running = false;
+      this.measuring = false;
+      this.activePose = null;
+      applyPreset(savedSettings);
+      camera.position.copy(savedPos);
+      controls.target.copy(savedTarget);
+      controls.enabled = savedEnabled;
+      controls.update();
+    }
+  }
+}

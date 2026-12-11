@@ -30,16 +30,19 @@ export class EnergyBloomNode extends THREE.TempNode {
   static get type(): string { return 'EnergyBloomNode'; }
   readonly strength = uniform(0.06);
   private readonly levels: THREE.RenderTarget[] = [];
-  private readonly src: THREE.RenderTarget;
+  private readonly src: THREE.RenderTarget | null;
+  private readonly directTex: THREE.TextureNode | null;
   private readonly srcTex: N;
   private readonly downTex: N;
   private readonly upTex: N;
   private readonly texel = uniform(new THREE.Vector2());
-  private readonly karis = uniform(0);
-  private readonly copyMat = new THREE.NodeMaterial();
+  private readonly copyMat: THREE.NodeMaterial | null;
+  private readonly downKarisMat = new THREE.NodeMaterial();
   private readonly downMat = new THREE.NodeMaterial();
   private readonly upMat = new THREE.NodeMaterial();
   private readonly size = new THREE.Vector2();
+  private lastW = 0;
+  private lastH = 0;
 
   /** RDR2 and CoD:AW use 6–7 levels: the smallest is a few dozen pixels across, so the glow reaches far. */
   constructor(private readonly input: N, readonly count = 7) {
@@ -50,16 +53,24 @@ export class EnergyBloomNode extends THREE.TempNode {
       r.texture.generateMipmaps = false;
       return r;
     };
-    this.src = rt();
+    // If the input is already backed by a texture (e.g. TRAA or DoF output), sample it directly and skip the full-res copy pass.
+    const existing: THREE.TextureNode | null = input?.isTextureNode ? input
+      : typeof input?.getTextureNode === 'function' ? input.getTextureNode() : null;
+    this.directTex = existing;
+    this.src = existing ? null : rt();
+    this.copyMat = existing ? null : new THREE.NodeMaterial();
     for (let i = 0; i < count; i++) this.levels.push(rt());
-    this.srcTex = texture(this.src.texture);
-    this.downTex = texture(this.src.texture);
+    this.srcTex = existing ?? texture(this.src!.texture);
+    this.downTex = texture(existing ? existing.value : this.src!.texture);
     this.upTex = texture(this.levels[0].texture);
     this.updateBeforeType = THREE.NodeUpdateType.FRAME;
   }
 
   private setSize(w: number, h: number): void {
-    this.src.setSize(w, h);
+    if (w === this.lastW && h === this.lastH) return;
+    this.lastW = w;
+    this.lastH = h;
+    this.src?.setSize(w, h);
     for (const l of this.levels) {
       w = Math.max(1, Math.round(w / 2));
       h = Math.max(1, Math.round(h / 2));
@@ -72,21 +83,30 @@ export class EnergyBloomNode extends THREE.TempNode {
     state = THREE.RendererUtils.resetRendererState(renderer, state);
     renderer.getDrawingBufferSize(this.size);
     this.setSize(this.size.x, this.size.y);
-    // The frame as it is (the node's input is a chain of nodes, which can't be read at an offset).
-    renderer.setRenderTarget(this.src);
-    quad.material = this.copyMat;
+    let fromW = this.size.x, fromH = this.size.y;
+    if (!this.directTex) {
+      // The frame as it is (the node's input is a chain of nodes, which can't be read at an offset).
+      renderer.setRenderTarget(this.src!);
+      quad.material = this.copyMat!;
+      quad.render(renderer);
+      fromW = this.src!.width;
+      fromH = this.src!.height;
+    }
+    // Level 0 reads directly from this.srcTex (which is either this.directTex — triggering its PassNode updateBefore
+    // before rendering — or this.src.texture), then levels 1..N-1 chain through this.downTex.
+    quad.material = this.downKarisMat;
+    this.texel.value.set(1 / fromW, 1 / fromH);
+    renderer.setRenderTarget(this.levels[0]);
     quad.render(renderer);
-    // Down: frame → level 0 → … → level N-1. Texel offsets are in the SOURCE's texels.
+
     quad.material = this.downMat;
-    let from = this.src;
-    this.levels.forEach((rt, i) => {
-      (this.downTex as unknown as THREE.TextureNode).value = from.texture;
-      this.texel.value.set(1 / from.width, 1 / from.height);
-      this.karis.value = i === 0 ? 1 : 0;
+    for (let i = 1; i < this.levels.length; i++) {
+      const prev = this.levels[i - 1], rt = this.levels[i];
+      (this.downTex as unknown as THREE.TextureNode).value = prev.texture;
+      this.texel.value.set(1 / prev.width, 1 / prev.height);
       renderer.setRenderTarget(rt);
       quad.render(renderer);
-      from = rt;
-    });
+    }
     // Up: tent-filter each level and add it onto the next bigger one, so level 0 ends up holding the sum of all.
     quad.material = this.upMat;
     renderer.autoClear = false;
@@ -103,31 +123,54 @@ export class EnergyBloomNode extends THREE.TempNode {
 
   setup(builder: THREE.NodeBuilder): N {
     const shared = context((builder as N).getSharedContext());
-    this.copyMat.contextNode = shared;
-    this.copyMat.fragmentNode = this.input;
-    this.copyMat.needsUpdate = true;
+    if (this.copyMat) {
+      this.copyMat.contextNode = shared;
+      this.copyMat.fragmentNode = this.input;
+      this.copyMat.needsUpdate = true;
+    }
 
-    /** 13 taps in 5 overlapping 4-tap boxes (CoD:AW). The first downsample weights each box by 1/(1+luma)
-     *  (a "Karis average") so a single blazing pixel cannot flicker into a big flashing blob. */
-    const down = Fn(() => {
-      const s = (x: number, y: number) => safe(this.downTex.sample(uv().add(vec2(x, y).mul(this.texel))).rgb);
-      const w = (c: N) => select(this.karis.greaterThan(0.5), float(1).div(dot(c, vec3(0.2126, 0.7152, 0.0722)).add(1)), float(1));
-      const box = (a: N, b: N, c: N, d: N): [N, N] => {
-        const wa = w(a), wb = w(b), wc = w(c), wd = w(d);
-        return [a.mul(wa).add(b.mul(wb)).add(c.mul(wc)).add(d.mul(wd)), wa.add(wb).add(wc).add(wd)];
+    /** 13 taps in 5 overlapping 4-tap boxes (CoD:AW). Level 0 weights each tap once by 1/(1+luma) (Karis average)
+     *  and guards NaNs; deeper levels skip both since level 0 is already finite and energy-bounded. */
+    const makeDown = (karis: boolean) => Fn(() => {
+      const src = karis ? this.srcTex : this.downTex;
+      const tap = (x: number, y: number) => {
+        const raw = src.sample(uv().add(vec2(x, y).mul(this.texel))).rgb;
+        return (karis ? safe(raw) : raw).toVar();
       };
-      const A = s(-2, 2).toVar(), B = s(0, 2).toVar(), C = s(2, 2).toVar();
-      const D = s(-1, 1).toVar(), E = s(1, 1).toVar();
-      const F = s(-2, 0).toVar(), G = s(0, 0).toVar(), H = s(2, 0).toVar();
-      const I = s(-1, -1).toVar(), J = s(1, -1).toVar();
-      const K = s(-2, -2).toVar(), L = s(0, -2).toVar(), M = s(2, -2).toVar();
-      const [c0, w0] = box(D, E, I, J); // centre box: half the weight
-      const [c1, w1] = box(A, B, F, G), [c2, w2] = box(B, C, G, H), [c3, w3] = box(F, G, K, L), [c4, w4] = box(G, H, L, M);
-      const sum = c0.mul(0.5).div(w0).add(c1.div(w1).add(c2.div(w2)).add(c3.div(w3)).add(c4.div(w4)).mul(0.125));
-      return vec4(sum, 1);
+      const A = tap(-2, 2), B = tap(0, 2), C = tap(2, 2);
+      const D = tap(-1, 1), E = tap(1, 1);
+      const F = tap(-2, 0), G = tap(0, 0), H = tap(2, 0);
+      const I = tap(-1, -1), J = tap(1, -1);
+      const K = tap(-2, -2), L = tap(0, -2), M = tap(2, -2);
+      if (!karis) {
+        const c0 = D.add(E).add(I).add(J).mul(0.125);
+        const c1 = A.add(B).add(F).add(G);
+        const c2 = B.add(C).add(G).add(H);
+        const c3 = F.add(G).add(K).add(L);
+        const c4 = G.add(H).add(L).add(M);
+        return vec4(c0.add(c1.add(c2).add(c3).add(c4).mul(0.03125)), 1);
+      }
+      // Compute each tap's Karis weight once (shared taps B, F, G, H, L are reused across boxes).
+      const kw = (c: N) => float(1).div(dot(c, vec3(0.2126, 0.7152, 0.0722)).add(1)).toVar();
+      const wA = kw(A), wB = kw(B), wC = kw(C);
+      const wD = kw(D), wE = kw(E);
+      const wF = kw(F), wG = kw(G), wH = kw(H);
+      const wI = kw(I), wJ = kw(J);
+      const wK = kw(K), wL = kw(L), wM = kw(M);
+      const box = (a: N, wa: N, b: N, wb: N, c: N, wc: N, d: N, wd: N): N =>
+        a.mul(wa).add(b.mul(wb)).add(c.mul(wc)).add(d.mul(wd)).div(wa.add(wb).add(wc).add(wd));
+      const c0 = box(D, wD, E, wE, I, wI, J, wJ);
+      const c1 = box(A, wA, B, wB, F, wF, G, wG);
+      const c2 = box(B, wB, C, wC, G, wG, H, wH);
+      const c3 = box(F, wF, G, wG, K, wK, L, wL);
+      const c4 = box(G, wG, H, wH, L, wL, M, wM);
+      return vec4(c0.mul(0.5).add(c1.add(c2).add(c3).add(c4).mul(0.125)), 1);
     });
+    this.downKarisMat.contextNode = shared;
+    this.downKarisMat.fragmentNode = makeDown(true)();
+    this.downKarisMat.needsUpdate = true;
     this.downMat.contextNode = shared;
-    this.downMat.fragmentNode = down();
+    this.downMat.fragmentNode = makeDown(false)();
     this.downMat.needsUpdate = true;
 
     /** 3×3 tent, added (by blending) onto the next bigger level. */
@@ -157,9 +200,10 @@ export class EnergyBloomNode extends THREE.TempNode {
   }
 
   dispose(): void {
-    this.src.dispose();
+    this.src?.dispose();
     for (const l of this.levels) l.dispose();
-    this.copyMat.dispose();
+    this.copyMat?.dispose();
+    this.downKarisMat.dispose();
     this.downMat.dispose();
     this.upMat.dispose();
     super.dispose();

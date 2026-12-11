@@ -18,12 +18,15 @@
 import * as THREE from 'three/webgpu';
 import { GROUPS, type Settings } from './features';
 import type { GpuTimer } from './timing';
+import { clearBaseline, formatBenchReport, loadBaseline, saveBaseline, type BenchReport } from './benchmark';
 
 interface PassRec { uid: string; label: string; t0: number; draws0: number; tris0: number; childCpu: number; childDraws: number; childTris: number }
 interface Agg { gpu: number; gpuFrames: Set<string>; cpu: number; draws: number; tris: number; calls: number }
 export interface PassRow { label: string; gpu: number | null; cpu: number; draws: number; tris: number; calls: number }
 interface Window { frames: number; frameMs: number[]; cpu: number; cpuLogic: number; gpuTotals: number[] }
 interface SweepRow { key: string; from: string; to: string; frameMs: number; p95: number; cpu: number; gpu: number | null }
+export interface CaptureHandle { win: Window; agg: Map<string, Agg> }
+export interface CaptureResult extends Window { passes: PassRow[] }
 
 /** Node names for the label chain. */
 function nameOf(node: THREE.Node): string {
@@ -79,6 +82,13 @@ export class Diagnostics extends THREE.InspectorBase {
   private cancel = false;
   /** While the sweep measures, frames go here too. */
   private probe: Window | null = null;
+  /** Active benchmark capture window (frames + per-pass stats). */
+  private capture: CaptureHandle | null = null;
+  /** Latest benchmark report & optional callback to launch/cancel benchmark mode. */
+  benchReport: BenchReport | null = null;
+  benchStatus = '';
+  onBenchClick: (() => void) | null = null;
+  isBenchRunning: (() => boolean) | null = null;
 
   constructor(
     private readonly r: THREE.WebGPURenderer,
@@ -142,6 +152,13 @@ export class Diagnostics extends THREE.InspectorBase {
     a.draws += Math.max(0, draws - rec.childDraws);
     a.tris += Math.max(0, tris - rec.childTris);
     a.calls++;
+    if (this.capture) {
+      const ca = this.aggForMap(this.capture.agg, rec.label);
+      ca.cpu += cpu - rec.childCpu;
+      ca.draws += Math.max(0, draws - rec.childDraws);
+      ca.tris += Math.max(0, tris - rec.childTris);
+      ca.calls++;
+    }
   }
 
   private shadowCams = new WeakMap<THREE.Camera, string>();
@@ -165,9 +182,40 @@ export class Diagnostics extends THREE.InspectorBase {
   }
 
   private aggFor(label: string): Agg {
-    let a = this.agg.get(label);
-    if (!a) this.agg.set(label, a = { gpu: 0, gpuFrames: new Set(), cpu: 0, draws: 0, tris: 0, calls: 0 });
+    return this.aggForMap(this.agg, label);
+  }
+
+  private aggForMap(map: Map<string, Agg>, label: string): Agg {
+    let a = map.get(label);
+    if (!a) map.set(label, a = { gpu: 0, gpuFrames: new Set(), cpu: 0, draws: 0, tris: 0, calls: 0 });
     return a;
+  }
+
+  /** Start a dedicated measurement window (used by benchmark mode) capturing frames and per-pass breakdown. */
+  beginCapture(): CaptureHandle {
+    const h: CaptureHandle = { win: { frames: 0, frameMs: [], cpu: 0, cpuLogic: 0, gpuTotals: [] }, agg: new Map() };
+    this.capture = h;
+    return h;
+  }
+
+  /** Finish a capture window and return its rolled-up frame and per-pass stats. */
+  endCapture(handle: CaptureHandle): CaptureResult {
+    if (this.capture === handle) this.capture = null;
+    const frames = Math.max(1, handle.win.frames);
+    const passes: PassRow[] = [...handle.agg].map(([label, a]) => ({
+      label,
+      gpu: a.gpuFrames.size ? a.gpu / a.gpuFrames.size : null,
+      cpu: a.cpu / frames,
+      draws: a.draws / frames,
+      tris: a.tris / frames,
+      calls: a.calls / frames,
+    })).sort((x, y) => (y.gpu ?? 0) - (x.gpu ?? 0) || y.cpu - x.cpu);
+    return { ...handle.win, passes };
+  }
+
+  /** Refresh the diagnostics card (e.g. when benchmark status or report updates). */
+  redraw(): void {
+    this.draw();
   }
 
   private gpuTimes(times: Map<string, number>): void {
@@ -175,17 +223,27 @@ export class Diagnostics extends THREE.InspectorBase {
       const label = this.uidLabel.get(uid);
       if (!label) continue;
       this.uidLabel.delete(uid);
+      const frameTag = uid.slice(uid.lastIndexOf(':f'));
       const a = this.aggFor(label);
       a.gpu += ms;
-      a.gpuFrames.add(uid.slice(uid.lastIndexOf(':f')));
+      a.gpuFrames.add(frameTag);
+      if (this.capture) {
+        const ca = this.aggForMap(this.capture.agg, label);
+        ca.gpu += ms;
+        ca.gpuFrames.add(frameTag);
+      }
     }
     if (this.uidLabel.size > 20000) this.uidLabel.clear();
-    if (this.gpu.total > 0) { this.win.gpuTotals.push(this.gpu.total); this.probe?.gpuTotals.push(this.gpu.total); }
+    if (this.gpu.total > 0) {
+      this.win.gpuTotals.push(this.gpu.total);
+      this.probe?.gpuTotals.push(this.gpu.total);
+      this.capture?.win.gpuTotals.push(this.gpu.total);
+    }
   }
 
   /** Once a frame from the loop: real frame time, the frame's JS time, and the part before rendering. */
   frame(frameMs: number, cpuMs: number, cpuLogicMs: number): void {
-    for (const w of [this.win, this.probe]) {
+    for (const w of [this.win, this.probe, this.capture?.win ?? null]) {
       if (!w) continue;
       w.frames++;
       w.frameMs.push(frameMs);
@@ -321,9 +379,13 @@ export class Diagnostics extends THREE.InspectorBase {
       }
       L.push('(saves: gpu ms where timed, else frame ms; frame time is capped by the display\'s refresh rate)');
     }
+    if (this.benchReport) {
+      L.push('');
+      L.push(formatBenchReport(this.benchReport));
+    }
     L.push('');
     L.push('settings ' + JSON.stringify(this.s));
-    L.push('json ' + JSON.stringify({ env, last: this.last, passes: this.passes, sweep: this.sweep }));
+    L.push('json ' + JSON.stringify({ env, last: this.last, passes: this.passes, sweep: this.sweep, benchmark: this.benchReport }));
     return L.join('\n');
   }
 
@@ -354,7 +416,7 @@ export class Diagnostics extends THREE.InspectorBase {
     const style = document.createElement('style');
     style.textContent = `
       #td-diag { position: fixed; left: max(10px, env(safe-area-inset-left)); bottom: max(10px, env(safe-area-inset-bottom)); z-index: 4;
-        width: min(640px, calc(100vw - 20px)); max-height: 60vh; overflow: auto; box-sizing: border-box; padding: 8px 10px;
+        width: min(780px, calc(100vw - 20px)); max-height: 68vh; overflow: auto; box-sizing: border-box; padding: 8px 10px;
         background: #0b1016ee; color: #dfe6ee; border: 1px solid #ffffff22; border-radius: 8px; font: 11px/1.35 ui-monospace, monospace; }
       #td-diag pre { margin: 6px 0 0; white-space: pre; }
       #td-diag .bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font: 12px system-ui, sans-serif; }
@@ -364,9 +426,22 @@ export class Diagnostics extends THREE.InspectorBase {
     const card = document.createElement('div');
     card.id = 'td-diag';
     card.innerHTML = `<div class="bar"><b>Diagnostics</b><span style="flex:1"></span>
-      <button class="td-btn" data-a="sweep">Run sweep</button><button class="td-btn" data-a="copy">Copy report</button><button class="td-btn" data-a="close">✕</button></div>
+      <button class="td-btn" data-a="bench">Run benchmark</button><button class="td-btn" data-a="base" style="display:none">Save baseline</button><button class="td-btn" data-a="sweep">Run sweep</button><button class="td-btn" data-a="copy">Copy report</button><button class="td-btn" data-a="close">✕</button></div>
       <pre></pre>`;
     card.querySelector<HTMLElement>('[data-a=close]')!.onclick = () => this.hide();
+    const benchBtn = card.querySelector<HTMLButtonElement>('[data-a=bench]')!;
+    const baseBtn = card.querySelector<HTMLButtonElement>('[data-a=base]')!;
+    benchBtn.onclick = () => { this.onBenchClick?.(); };
+    baseBtn.onclick = () => {
+      if (!this.benchReport) return;
+      if (loadBaseline()?.timestamp === this.benchReport.timestamp) {
+        clearBaseline();
+        this.benchStatus = 'baseline cleared';
+      } else {
+        this.benchStatus = saveBaseline(this.benchReport) ? 'saved as baseline' : 'could not save baseline';
+      }
+      this.draw();
+    };
     const sweepBtn = card.querySelector<HTMLButtonElement>('[data-a=sweep]')!;
     sweepBtn.onclick = () => {
       if (sweepBtn.textContent === 'Cancel') { this.cancel = true; return; }
@@ -405,6 +480,18 @@ export class Diagnostics extends THREE.InspectorBase {
         .sort((a, b) => b.saves - a.saves);
       L.push(`baseline frame ${f1(base.frameMs)} cpu ${f1(base.cpu)} gpu ${f1(base.gpu)}`);
       for (const { r, saves } of rows) L.push(`${(r.key + ' → ' + r.to).slice(0, 34).padEnd(35)} saves ${f1(saves).padStart(6)}   frame ${f1(r.frameMs)} gpu ${f1(r.gpu)}`);
+    }
+    const benchBtn = this.card?.querySelector<HTMLButtonElement>('[data-a=bench]');
+    if (benchBtn) benchBtn.textContent = this.isBenchRunning?.() ? 'Cancel bench' : 'Run benchmark';
+    const baseBtn = this.card?.querySelector<HTMLButtonElement>('[data-a=base]');
+    if (baseBtn) {
+      baseBtn.style.display = this.benchReport ? '' : 'none';
+      const isCur = this.benchReport && loadBaseline()?.timestamp === this.benchReport.timestamp;
+      baseBtn.textContent = isCur ? 'Clear baseline' : 'Save baseline';
+    }
+    if (this.benchStatus) L.push('', `benchmark: ${this.benchStatus}`);
+    if (this.benchReport) {
+      L.push('', formatBenchReport(this.benchReport));
     }
     this.body.textContent = L.join('\n');
   }

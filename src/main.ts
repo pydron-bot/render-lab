@@ -1,6 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { GpuTimer } from './timing';
 import { Diagnostics } from './diagnostics';
+import { BenchmarkRunner } from './benchmark';
 import './gpu-leaks';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
@@ -80,6 +81,8 @@ const forest = buildForest(renderer);
 scene.add(forest.group);
 const grass = buildGrass();
 scene.add(grass.group);
+// Skip instanced grass in the water's planar reflection (saves ~15–80 draws per frame in the mirror pass).
+world.notInMirror.push(grass.group);
 world.textures.push(forest.impostorMat.map!);
 const mud = buildMud(renderer, scene, camera, controls);
 // Top-down world occlusion: terrain (both materials), plaza and grass read the height map. It is baked on the first
@@ -98,6 +101,7 @@ const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, 
 
 let post: Post | null = null;
 let scale = Number(s.renderScale);
+let suppressPostRebuild = false;
 
 function pixelRatio(): number {
   return Math.min(devicePixelRatio, 2) * scale;
@@ -110,12 +114,13 @@ function resize(): void {
   camera.updateProjectionMatrix();
   // CSMShadowNode gets its camera on the first frame drawn with it; before that there is nothing to update.
   if (csm && (csm as unknown as { camera: THREE.Camera | null }).camera) csm.updateFrustums();
-  rebuildPost();
+  // Post nodes (PassNode, GTAO, SSR, TRAA, Bloom, Volumetric) auto-resize from getDrawingBufferSize(); only build once here.
+  if (!post) rebuildPost();
 }
 
 function rebuildPost(): void {
   post?.dispose();
-  post = buildPost(renderer, scene, camera, s);
+  post = buildPost(renderer, scene, camera, s, [grass.group]);
 }
 
 // ---- shadows
@@ -296,11 +301,25 @@ function apply(key: string): void {
     // Wind is read every frame (grass.update); the post chain's settings rebuild it (CHAIN_KEYS) or are read in
     // post.update.
   }
-  if (CHAIN_KEYS.includes(key)) rebuildPost();
+  if (!suppressPostRebuild && CHAIN_KEYS.includes(key)) rebuildPost();
 }
 
 function applyAll(): void {
-  for (const k of Object.keys(s)) if (k !== 'renderScale') apply(k);
+  suppressPostRebuild = true;
+  try {
+    for (const k of Object.keys(s)) if (k !== 'renderScale') apply(k);
+  } finally {
+    suppressPostRebuild = false;
+  }
+  rebuildPost();
+}
+
+function applySettingsSnapshot(next: Settings): void {
+  Object.assign(s, next);
+  scale = Number(s.renderScale);
+  applyAll();
+  resize();
+  ui.refresh();
 }
 
 const ui = buildUi(s, (key) => {
@@ -315,14 +334,36 @@ const ui = buildUi(s, (key) => {
   resize();
   ui.refresh();
   save();
-}, () => openDiagnostics());
+}, () => openDiagnostics(), () => runBenchmark());
 ui.setBackend(backendName, backendWhy);
 
 /** Settings → Diagnostics, or ?diag in the URL: the per-pass timing card and the sweep (diagnostics.ts). */
 let diag: Diagnostics | null = null;
-function openDiagnostics(): void {
-  diag ??= new Diagnostics(renderer, gpu, s, (key) => { apply(key); ui.refresh(); });
+let bench: BenchmarkRunner | null = null;
+function openDiagnostics(): Diagnostics {
+  if (!diag) {
+    diag = new Diagnostics(renderer, gpu, s, (key) => { apply(key); ui.refresh(); });
+    bench = new BenchmarkRunner({
+      s, camera, controls, diag,
+      applyPreset: applySettingsSnapshot,
+      getDrawStats: () => ({ draws: renderer.info.render.drawCalls, tris: renderer.info.render.triangles }),
+      onProgress: (status) => { if (diag) { diag.benchStatus = status; diag.redraw(); } },
+      onDone: (report) => { if (diag) { diag.benchReport = report; diag.benchStatus = 'done'; diag.redraw(); } },
+    });
+    diag.onBenchClick = () => {
+      if (bench?.running) bench.cancel();
+      else void runBenchmark();
+    };
+    diag.isBenchRunning = () => !!bench?.running;
+  }
   diag.show();
+  return diag;
+}
+
+function runBenchmark() {
+  openDiagnostics();
+  if (bench!.running) return Promise.resolve(null);
+  return bench!.run();
 }
 
 let saveTimer = 0;
@@ -376,9 +417,12 @@ function scheduleShadows(): void {
 }
 let fpsAcc = 0, fpsFrames = 0, fps = 0, ms = 0, cpuMs = 0;
 const gpu = new GpuTimer(renderer);
-if (new URLSearchParams(location.search).has('diag')) openDiagnostics();
+const autoBench = params.has('bench') || params.has('benchmark');
+if (params.has('diag') || autoBench) openDiagnostics();
 let dynTimer = 0;
 let time = 0;
+let autoBenchStarted = false;
+const bufSize = new THREE.Vector2();
 
 function frame(): void {
   const now = performance.now();
@@ -391,12 +435,16 @@ function frame(): void {
     s.hour = (Number(s.hour) + dt / 60) % 24;
     if (Math.floor(time * 2) !== Math.floor((time - dt) * 2)) ui.refresh();
   }
-  controls.update();
-  // Stay above the ground (and the plaza).
-  let floor = heightAt(camera.position.x, camera.position.z) + 0.6;
-  if (Math.abs(camera.position.x) < PLAZA_HALF && Math.abs(camera.position.z) < PLAZA_HALF) floor = Math.max(floor, PLAZA_TOP + 0.5);
-  if (camera.position.y < floor) camera.position.y = floor;
-  camera.updateMatrixWorld();
+  if (bench?.running) {
+    bench.tick(now);
+  } else {
+    controls.update();
+    // Stay above the ground (and the plaza).
+    let floor = heightAt(camera.position.x, camera.position.z) + 0.6;
+    if (Math.abs(camera.position.x) < PLAZA_HALF && Math.abs(camera.position.z) < PLAZA_HALF) floor = Math.max(floor, PLAZA_TOP + 0.5);
+    if (camera.position.y < floor) camera.position.y = floor;
+    camera.updateMatrixWorld();
+  }
 
   const hour = Number(s.hour);
   world.update(dt, time, camera, hour, { flowClouds: true });
@@ -419,16 +467,16 @@ function frame(): void {
 
   if (!waoBaked) {
     waoBaked = true;
-    wao.bake(renderer, scene, [grass.group, world.particles, mud.wheel]);
+    wao.bake(renderer, scene, [grass.group, world.particles, mud.wheel], world.groundMeshes);
   }
 
   const cpuLogicEnd = performance.now();
   camera.updateProjectionMatrix();
   // 'pre': the air's shadow map (drawn in post.update) and a live probe's cube face.
+  renderer.info.reset();
   gpu.begin('pre');
   post!.update({ dt, time, sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, rain: Number(s.rain), focus: camera.position.distanceTo(controls.target) });
 
-  renderer.info.reset();
   // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).
   if (s.ibl && String(s.probe).startsWith('scene, live') && !envDirty) probe.step(renderer, camera.position);
   gpu.end();
@@ -458,7 +506,7 @@ function frame(): void {
     fps = fpsFrames / fpsAcc;
     fpsAcc = 0;
     fpsFrames = 0;
-    const size = renderer.getDrawingBufferSize(new THREE.Vector2());
+    const size = renderer.getDrawingBufferSize(bufSize);
     const info = renderer.info.render;
     // ms: time between frames (what the fps is). cpu: JavaScript time spent in this frame, API calls included.
     // gpu: the GPU's own time for the frame's work, from timestamp queries (n/a where the browser has none).
@@ -484,11 +532,16 @@ function frame(): void {
     scale = Number(s.renderScale);
     resize();
   }
+  bench?.afterRender();
   gpu.poll();
   const cpuNow = performance.now() - cpuStart;
   cpuMs = cpuMs * 0.9 + cpuNow * 0.1;
   diag?.frame(realDt * 1000, cpuNow, cpuLogicEnd - cpuStart);
   if (frameNo === 2) loading.remove();
+  if (autoBench && !autoBenchStarted && frameNo >= 5) {
+    autoBenchStarted = true;
+    void runBenchmark();
+  }
 }
 
 renderer.setPixelRatio(pixelRatio());
@@ -510,4 +563,4 @@ try {
 renderer.setAnimationLoop(frame);
 
 // A handle for poking from the console.
-Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, wao, mud, forest, grass, backend: backendName, get post() { return post; }, get csm() { return csm; }, get diag() { return diag; } } });
+Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, wao, mud, forest, grass, backend: backendName, bench: runBenchmark, get post() { return post; }, get csm() { return csm; }, get diag() { return diag; } } });

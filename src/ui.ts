@@ -16,7 +16,7 @@ export interface Ui {
 /** Phones (either way up) and small windows. */
 const SMALL = '(max-width: 760px), (pointer: coarse) and (max-height: 500px)';
 
-export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: (name: string) => void, onDiagnostics?: () => void): Ui {
+export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: (name: string) => void, onDiagnostics?: () => void, onBenchmark?: () => void): Ui {
   const style = document.createElement('style');
   style.textContent = `
     #td-bar { position: fixed; left: 0; top: 0; right: 0; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center;
@@ -39,7 +39,7 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
     .td-btn { background: #1d2733cc; color: #e8edf3; border: 1px solid #ffffff2a; border-radius: 6px; padding: 5px 9px; font: inherit; cursor: pointer; }
     .td-btn:hover { background: #2a394acc; }
     .td-btn.on { background: #2f6fbf; border-color: #7fb6ff; }
-    #td-reset, #td-diag-open { display: block; width: 100%; margin: 12px 0 4px; padding: 10px; }
+    #td-reset, #td-diag-open, #td-bench-open { display: block; width: 100%; margin: 12px 0 4px; padding: 10px; }
     #td-presets { display: flex; gap: 4px; flex-wrap: nowrap; }
     #td-presets .td-btn { flex: none; }
     #td-panel { position: fixed; right: 0; top: 0; bottom: 0; width: 360px; overflow-y: auto; z-index: 2;
@@ -143,6 +143,14 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
     diag.textContent = 'Diagnostics: what is the frame spending its time on?';
     diag.onclick = () => onDiagnostics();
     panel.appendChild(diag);
+  }
+  if (onBenchmark) {
+    const bench = document.createElement('button');
+    bench.className = 'td-btn';
+    bench.id = 'td-bench-open';
+    bench.textContent = 'Benchmark: run standard preset & scene suite';
+    bench.onclick = () => onBenchmark();
+    panel.appendChild(bench);
   }
 
   function row(c: Control): HTMLElement {
