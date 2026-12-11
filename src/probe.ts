@@ -30,7 +30,11 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
   // Faces are drawn in full float: the sun's highlight in a near-mirror puddle is far past half-float's 65504 and
   // would be infinite, which the prefilter smears into white glare and black NaN holes. Each face is then copied,
   // clamped, into the half-float cube the prefilter reads (the main view has the same clamp in its post chain).
-  const rawRT = new THREE.WebGLCubeRenderTarget(SIZE, { type: THREE.FloatType, generateMipmaps: false });
+  // Nearest filtering: the copy is texel-for-texel, and linear filtering of float textures needs OES_texture_float_linear,
+  // which some GPUs lack (the cube would then sample as black).
+  const rawRT = new THREE.WebGLCubeRenderTarget(SIZE, {
+    type: THREE.FloatType, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+  });
   const cubeRT = new THREE.WebGLCubeRenderTarget(SIZE, { type: THREE.HalfFloatType, generateMipmaps: false });
   const cube = new THREE.CubeCamera(0.3, 6000, rawRT);
   const clampScene = new THREE.Scene();
@@ -40,8 +44,11 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
     vertexShader: 'varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
     fragmentShader: `uniform samplerCube tCube; varying vec3 vDir;
       void main() {
+        // No isnan(): ANGLE/D3D may compile it away. Clamp first (inf -> 6e4) so the rescale below can't make
+        // inf * 0 = NaN, then reject anything that still fails an ordinary comparison (NaN fails them all).
         vec3 c = textureCube(tCube, vDir).rgb;
-        if (any(isnan(c))) c = vec3(0.0);
+        float t = c.r + c.g + c.b;
+        c = (t >= 0.0 && t < 1.0e30) ? clamp(c, 0.0, 6.0e4) : vec3(0.0);
         float m = max(max(c.r, c.g), c.b);
         gl_FragColor = vec4(m > 16.0 ? c * (16.0 / m) : c, 1.0);
       }`,

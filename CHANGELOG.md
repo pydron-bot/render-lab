@@ -4,6 +4,10 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.4.1 — 2026-12-11
+- **Fix: black screen on some GPUs.** A single NaN or infinite pixel (the sun's highlight in a puddle overflowing half float) could pass the HDR clamp, the reflection-probe copy and the new bloom, then spread through every bloom level until the whole frame was black. The guards used `isnan()`, which ANGLE/Direct3D can compile away. They now clamp first and reject bad values with plain comparisons, and the bloom mix never lets a bad bloom texel replace the image.
+- The reflection probe's float cube uses nearest filtering, so it no longer needs float linear filtering (missing on some GPUs).
+
 ## 0.4.0 — 2026-12-11
 RDR2 batch 2, and a new plan.
 - **Reflection probe** (Lighting): sky only / scene, baked / scene, live (1 face/frame). Metal, the knot and wet stone reflect the plaza, trees and hills instead of only the sky. Medium and High bake it, Ultra runs it live.

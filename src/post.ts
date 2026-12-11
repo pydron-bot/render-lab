@@ -378,8 +378,11 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
     fragmentShader: `uniform sampler2D tDiffuse; varying vec2 vUv;
       void main() {
         vec4 c = texture2D(tDiffuse, vUv);
+        // Clamp before rescaling (inf -> 6e4, so no inf * 0 = NaN), and drop NaN with a comparison, which ANGLE
+        // can't optimise away the way it can isnan().
         vec3 v = c.rgb;
-        if (any(isnan(v)) || any(isinf(v))) v = vec3(${cap});
+        float t = v.r + v.g + v.b;
+        v = (t >= 0.0 && t < 1.0e30) ? clamp(v, 0.0, 6.0e4) : (t > 0.0 ? vec3(${cap}) : vec3(0.0));
         float m = max(max(v.r, v.g), v.b);
         gl_FragColor = vec4(m > ${cap} ? v * (${cap} / m) : v, c.a);
       }`,

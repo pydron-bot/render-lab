@@ -20,7 +20,13 @@ uniform sampler2D tSrc;
 uniform vec2 uTexel;
 uniform float uKaris;
 varying vec2 vUv;
-vec3 s(vec2 o) { return texture2D(tSrc, vUv + o * uTexel).rgb; }
+// Every sample is made finite and non-negative: one NaN would spread through all seven levels and the final mix
+// would black out the whole frame. (Comparison rather than isnan(), which ANGLE may remove.)
+vec3 s(vec2 o) {
+  vec3 c = texture2D(tSrc, vUv + o * uTexel).rgb;
+  float t = c.r + c.g + c.b;
+  return (t >= 0.0 && t < 1.0e30) ? clamp(c, 0.0, 6.0e4) : vec3(0.0);
+}
 float w(vec3 c) { return uKaris > 0.5 ? 1.0 / (1.0 + dot(c, vec3(0.2126, 0.7152, 0.0722))) : 1.0; }
 vec3 box(vec3 a, vec3 b, vec3 c, vec3 d, out float wt) {
   float wa = w(a), wb = w(b), wc = w(c), wd = w(d);
@@ -61,6 +67,8 @@ varying vec2 vUv;
 void main() {
   vec4 c = texture2D(tDiffuse, vUv);
   vec3 b = texture2D(tBloom, vUv).rgb / uLevels;
+  float t = b.r + b.g + b.b;
+  if (!(t >= 0.0 && t < 1.0e30)) b = c.rgb; // never let a bad bloom texel replace the image
   gl_FragColor = vec4(mix(c.rgb, b, uStrength), c.a);
 }`;
 
