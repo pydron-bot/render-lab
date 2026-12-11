@@ -465,11 +465,16 @@ const lampTier: number[] = [];
 const LAMP_TIERS = [1024, 512, 256];
 const csmKey = new THREE.Vector3();
 
-/** Per-frame shadow scheduling: lamp shadow resolution by distance, staggered far cascades. */
+/** Per-frame shadow scheduling: lamp shadow resolution by distance, daytime skip, staggered far cascades. */
 function scheduleShadows(): void {
   frameNo++;
+  const liveLampShadows = !String(s.lampShadows).endsWith('baked');
   world.lamps.forEach((l, i) => {
     if (!l.castShadow) return;
+    // Skip live 6-face point-light shadow cubemap updates while lamps are off during the day.
+    const lit = l.visible && l.intensity > 0.01;
+    if (liveLampShadows) l.shadow.autoUpdate = lit;
+    if (!lit) return;
     const d = camera.position.distanceTo(l.position);
     const tier = s.shadowLod ? (d < 18 ? 0 : d < 40 ? 1 : 2) : 0;
     if (lampTier[i] === tier) return;

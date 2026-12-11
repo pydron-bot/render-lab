@@ -68,9 +68,9 @@ export const STREAM_PTS: readonly [number, number, number, number][] = [
   [45, 13, 1.72, 1.40],
   [39, 18, 1.08, 1.55],
   [33, 23, 0.08, 1.75],
-  [29.5, 27.5, -0.70, 2.05],
-  [27.5, 30.2, WATER_Y, 2.55],
-  [25.0, 33.8, WATER_Y, 3.20],
+  [29.5, 27.5, -0.68, 2.15],
+  [26.8, 31.2, WATER_Y, 2.95],
+  [23.2, 36.2, WATER_Y, 4.30],
 ];
 const HIGHWAY_R = 205;
 
@@ -151,15 +151,17 @@ export function heightAt(x: number, z: number): number {
   const dl = Math.hypot(x - LAKE.x, (z - LAKE.z) * 0.8);
   const basin = 1 - smooth(LAKE.r - 14, LAKE.r + 6, dl);
   h = h * (1 - basin) + -4.4 * basin * smooth(0, LAKE.r - 6, LAKE.r + 2 - dl + 6);
-  // Carve a natural hillside gully for the A5 mountain stream: recessed under the water ribbon, gently sloping
-  // up into the surrounding grass banks, and fading smoothly into the sandy beach at the mouth.
-  if (x > 16 && x < 68 && z > -2 && z < 44) {
+  // Carve a natural hillside gully for the A5 mountain stream: match stream.bed's exact trough elevation (-0.42 m
+  // below s.y) so bakeDepthTex reaches depth = 0 at the exact line where the bed crosses WATER_Y (zero Z-clip seam),
+  // then flare and deepen smoothly into the submerged lake basin past the mouth.
+  if (x > 12 && x < 68 && z > -2 && z < 48) {
     const st = streamInfoAt(x, z);
-    const bankOuter = st.halfW + 3.6;
+    const mouthFlare = smooth(0.68, 0.94, st.t);
+    const bankOuter = st.halfW + 3.8 + mouthFlare * 2.4;
     if (st.dist < bankOuter) {
-      const bed = st.waterY - 0.65;
+      const bed = Math.min(st.waterY - 0.42, WATER_Y - 0.85 * mouthFlare);
       const channel = 1 - smooth(st.halfW * 0.65, bankOuter, st.dist);
-      const endFade = smooth(0, 0.04, st.t) * (1 - smooth(0.74, 0.90, st.t));
+      const endFade = smooth(0, 0.04, st.t) * (1 - smooth(0.80, 0.98, st.t));
       const w = channel * endFade;
       h = h * (1 - w) + Math.min(h, bed) * w;
     }

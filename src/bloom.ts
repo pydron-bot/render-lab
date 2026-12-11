@@ -39,13 +39,14 @@ export class EnergyBloomNode extends THREE.TempNode {
   private readonly copyMat: THREE.NodeMaterial | null;
   private readonly downKarisMat = new THREE.NodeMaterial();
   private readonly downMat = new THREE.NodeMaterial();
+  private readonly downBoxMat = new THREE.NodeMaterial();
   private readonly upMat = new THREE.NodeMaterial();
   private readonly size = new THREE.Vector2();
   private lastW = 0;
   private lastH = 0;
 
-  /** RDR2 and CoD:AW use 6–7 levels: the smallest is a few dozen pixels across, so the glow reaches far. */
-  constructor(private readonly input: N, readonly count = 7) {
+  /** RDR2 and CoD:AW use 6–7 levels: 6 levels reach W/64 (soft wide glow across the frame) with lower iGPU bandwidth. */
+  constructor(private readonly input: N, readonly count = 6) {
     super('vec4');
     const rt = () => {
       const r = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
@@ -99,8 +100,9 @@ export class EnergyBloomNode extends THREE.TempNode {
     renderer.setRenderTarget(this.levels[0]);
     quad.render(renderer);
 
-    quad.material = this.downMat;
     for (let i = 1; i < this.levels.length; i++) {
+      // 13-tap Jimenez filter on level 1 (where aliasing matters), fast 4-tap bilinear box on deeper blurred mips.
+      quad.material = i === 1 ? this.downMat : this.downBoxMat;
       const prev = this.levels[i - 1], rt = this.levels[i];
       (this.downTex as unknown as THREE.TextureNode).value = prev.texture;
       this.texel.value.set(1 / prev.width, 1 / prev.height);
@@ -172,6 +174,13 @@ export class EnergyBloomNode extends THREE.TempNode {
     this.downMat.contextNode = shared;
     this.downMat.fragmentNode = makeDown(false)();
     this.downMat.needsUpdate = true;
+    const downBox = Fn(() => {
+      const s = (x: number, y: number) => this.downTex.sample(uv().add(vec2(x, y).mul(this.texel))).rgb;
+      return vec4(s(-1, -1).add(s(1, -1)).add(s(-1, 1)).add(s(1, 1)).mul(0.25), 1);
+    });
+    this.downBoxMat.contextNode = shared;
+    this.downBoxMat.fragmentNode = downBox();
+    this.downBoxMat.needsUpdate = true;
 
     /** 3×3 tent, added (by blending) onto the next bigger level. */
     const up = Fn(() => {
@@ -205,6 +214,7 @@ export class EnergyBloomNode extends THREE.TempNode {
     this.copyMat?.dispose();
     this.downKarisMat.dispose();
     this.downMat.dispose();
+    this.downBoxMat.dispose();
     this.upMat.dispose();
     super.dispose();
   }

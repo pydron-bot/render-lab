@@ -7,9 +7,9 @@
  *  - **Baked 128² tileable Yuksel wave-particle texture** (height in `.r`, analytic gradients in `.gb`, crest strain
  *    in `.a`), advected along the winding creek via two half-period cross-faded flow phases on a single subdivided
  *    water ribbon (`1` draw call) that widens and feathers invisibly into the lake shoreline.
- *  - **Clear refractive creek shading:** `viewportSharedTexture` refracting the pebbled bed underneath, shallow
- *    Beer-Lambert tint that clears into the lake at the mouth, crisp sunset-sky/sun specular sparkle, and lacy
- *    whitewater rapids foam around drops and mid-stream boulders.
+ *  - **Clear creek shading:** zero-copy premultiplied-alpha Beer-Lambert water absorption over the live pebbled bed,
+ *    matched HDR dusk/day sky Fresnel reflection and sun glints that transition seamlessly into the lake, and lacy
+ *    whitewater rapids foam around drops, mid-stream boulders, and the outflowing mouth current.
  *  - **Smooth weathered granite boulder clusters** (`1` draw call): indexed high-detail displaced stones with smooth
  *    vertex normals and rocky detail normal mapping framing the spring, bends, cascades and beach mouth.
  *  - **Sloped-water SSR (A1 follow-up):** placed on layer `TRANSMISSIVE` with `userData.reflectivity` and
@@ -18,8 +18,7 @@
 import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraPosition, clamp, dot, exp, float, Fn, fract, length, max, mix, normalize, positionLocal,
-  positionWorld, pow, screenUV, smoothstep, texture, uniform, uv, varyingProperty, vec2, vec3, vec4,
-  viewportTexture,
+  positionWorld, pow, reflect, smoothstep, texture, uniform, uv, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { fxNoise } from './shaderfx';
@@ -150,14 +149,14 @@ function buildStreamBed(detail: { map: THREE.Texture; normal: THREE.Texture }): 
   const col = new THREE.Color();
 
   for (let is = 0; is <= SEG_S; is++) {
-    // Taper cleanly into the sandy beach shoreline (t = 0.84) so no earthen apron extends into the lake.
+    // Taper cleanly beneath the sandy submerged lakebed (t = 0.88) so the pebbled trough merges seamlessly into the pond.
     const uS = is / SEG_S;
-    const t = uS * 0.84;
+    const t = uS * 0.88;
     const s = sampleStreamSpline(t);
     const rx = -s.tz, rz = s.tx;
     // Outer skirt reaches 2.3× water half-width to stitch smoothly onto the 5 m terrain triangles.
     const totalHalfW = s.w * 2.3;
-    const mouthTuck = smooth(0.68, 1.0, uS);
+    const mouthTuck = smooth(0.66, 1.0, uS);
     const headTuck = 1 - smooth(0.0, 0.05, uS);
 
     for (let iw = 0; iw <= SEG_W; iw++) {
@@ -171,7 +170,8 @@ function buildStreamBed(detail: { map: THREE.Texture; normal: THREE.Texture }): 
       // Smooth concave pebbled channel under the water (|a| <= 0.44 = water half-width);
       // outer banks (a = 0.44..0.85) rise gently straight into `terrY` with NO artificial raised wall.
       const micro = (Math.sin(wx * 2.1 + wz * 1.7) * 0.5 + Math.cos(wx * 3.7 - wz * 2.9) * 0.5) * 0.025;
-      const troughDepth = Math.max(0, 1 - Math.pow(a / 0.48, 2)) * 0.34;
+      const mouthDeep = smooth(0.68, 0.94, t) * 0.42;
+      const troughDepth = Math.max(0, 1 - Math.pow(a / 0.48, 2)) * (0.36 + mouthDeep);
       const channelY = s.y - 0.06 - troughDepth + micro * (1 - smooth(0.45, 0.80, a));
       const bankToTerr = smooth(0.42, 0.86, a);
       const edgeTuck = smooth(0.84, 1.0, a);
@@ -181,8 +181,9 @@ function buildStreamBed(detail: { map: THREE.Texture; normal: THREE.Texture }): 
       const endBlend = Math.max(mouthTuck, headTuck);
       wy = wy * (1 - endBlend) + (terrY - 0.10 * mouthTuck - 0.06 * headTuck) * endBlend;
       wy -= 0.04 * edgeTuck;
-      // Never allow the bed inside the water ribbon to rise above the water surface.
-      if (a < 0.44) wy = Math.min(wy, Math.max(WATER_Y - 0.14, s.y - 0.08));
+      // Keep the bed flush with (never above) heightAt once it drops into the lake basin so crestWater's depthTex
+      // and hardware depth match 1:1 (zero hard Z-clip edge across the stream mouth).
+      if (a < 0.44) wy = Math.min(wy, Math.min(s.y - 0.12, terrY + 0.01));
 
       positions.push(wx, wy, wz);
       // World-space 5 m tiling UVs matching `terrain` in world.ts identically.
@@ -193,14 +194,14 @@ function buildStreamBed(detail: { map: THREE.Texture; normal: THREE.Texture }): 
       terrainCol.copy(grass).lerp(dry, Math.max(0, fn - 0.4) * 1.6);
       if (terrY < -0.25) terrainCol.lerp(sand, smooth(-0.25, -0.75, terrY));
 
-      const beachMix = smooth(0.54, 0.84, t);
-      const bankEarth = col.copy(wetEarth).lerp(sand, beachMix * 0.85).clone();
+      const beachMix = smooth(0.36, 0.72, t);
+      const bankEarth = col.copy(wetEarth).lerp(sand, beachMix * 0.90).clone();
       const speck = 0.88 + 0.24 * hash2(Math.round(wx * 3.5), Math.round(wz * 3.5));
       if (a < 0.40) {
-        col.copy(pebbleDark).lerp(wetGravel, (a / 0.40) * 0.72).lerp(sand, beachMix * 0.75).multiplyScalar(speck);
+        col.copy(pebbleDark).lerp(wetGravel, (a / 0.40) * 0.72).lerp(sand, beachMix * 0.88).multiplyScalar(speck);
       } else if (a < 0.58) {
         const k = (a - 0.40) / 0.18;
-        col.copy(wetGravel).lerp(sand, beachMix * 0.75).lerp(bankEarth, k).multiplyScalar(speck);
+        col.copy(wetGravel).lerp(sand, beachMix * 0.88).lerp(bankEarth, k).multiplyScalar(speck);
       } else {
         const k = smooth(0.56, 0.84, a);
         col.copy(bankEarth).multiplyScalar(0.96).lerp(terrainCol, k);
@@ -261,16 +262,17 @@ function buildStreamBoulders(detail: { map: THREE.Texture; normal: THREE.Texture
     // Mid-stream cascade boulders (clearly break the surface to drive whitewater rapids foam)
     [0.21, 0.16, 0.62, 0.60],
     [0.44, -0.18, 0.72, 0.58],
-    [0.62, 0.14, 0.62, 0.54],
+    [0.58, 0.15, 0.58, 0.50],
     // Asymmetric bank clusters nestled into the natural waterline
     [0.14, -1.00, 0.84, 0.62],
     [0.27, 0.96, 0.98, 0.66],
     [0.30, 1.22, 0.58, 0.52],
     [0.48, -0.98, 0.90, 0.64],
     [0.54, 1.00, 0.86, 0.58],
-    // Low weathered stones framing the sandy mouth shoreline (none submerged out in the lake)
-    [0.67, -0.96, 0.74, 0.52],
-    [0.70, 0.98, 0.72, 0.50],
+    // Low weathered stones flanking the widened mouth inlet banks naturally
+    [0.66, -1.04, 0.76, 0.50],
+    [0.69, 1.02, 0.74, 0.48],
+    [0.77, -1.08, 0.60, 0.42],
   ];
 
   placements.forEach(([t, across, rad, hScale], idx) => {
@@ -376,20 +378,21 @@ export function buildStream(
     if (is > 0) arcLen += Math.hypot(s.x - prevX, s.z - prevZ);
     prevX = s.x; prevZ = s.z;
     const rx = -s.tz, rz = s.tx;
-    // Generous feather across the beach shoreline (t = 0.62..0.88) so the current dissolves seamlessly into the lake.
-    const mouthMix = smooth(0.58, 0.84, t);
-    const mouthFade = 1 - smooth(0.62, 0.88, t);
+    // Generous feather across the widened inlet (t = 0.56..0.96) so stream water merges seamlessly into the lake.
+    const mouthMix = smooth(0.56, 0.90, t);
+    const mouthFade = 1 - smooth(0.68, 0.98, t);
     const headFade = smooth(0.0, 0.06, t);
-    const baseSpeed = (0.90 + Math.min(1.4, s.slope * 14.0)) * (1 - 0.35 * mouthMix);
+    const baseSpeed = (0.90 + Math.min(1.4, s.slope * 14.0)) * (1 - 0.40 * mouthMix);
 
     for (let iw = 0; iw <= SEG_W; iw++) {
       const u = iw / SEG_W;
       const across = (u - 0.5) * 2; // -1..+1
       const wx = s.x + rx * across * s.w * 1.04;
       const wz = s.z + rz * across * s.w * 1.04;
-      // Follow the spline down the gully and settle cleanly onto WATER_Y as the mouth enters the lake.
+      // Follow the spline down the gully and settle flush over the calmed lake inlet at WATER_Y.
       const edgeCrown = Math.pow(across, 4) * 0.025 * (1 - mouthMix);
-      const wy = Math.max(WATER_Y + 0.012, s.y + 0.03 * (1 - mouthMix) - edgeCrown);
+      const mouthLift = 0.018 * (1 - 0.6 * mouthMix);
+      const wy = Math.max(WATER_Y + mouthLift, s.y + 0.03 * (1 - mouthMix) - edgeCrown);
 
       const bankFade = Math.max(0, 1 - Math.pow(Math.abs(across), 2.1)) * mouthFade * headFade;
       // Rapids amplitude spikes strictly near steep drops and mid-stream boulders (clamped >= 0 so Math.pow never NaNs!).
@@ -454,6 +457,13 @@ export function buildStream(
   // Soft-feathered creek edges & lake mouth must not depth-reject crestWater underneath.
   material.depthWrite = false;
   material.fog = false;
+  // Hardware premultiplied-alpha blending (`src.rgb + dst.rgb * (1 - src.a)`) — zero `viewportTexture` copy!
+  material.blending = THREE.CustomBlending;
+  material.blendEquation = THREE.AddEquation;
+  material.blendSrc = THREE.OneFactor;
+  material.blendDst = THREE.OneMinusSrcAlphaFactor;
+  material.blendSrcAlpha = THREE.OneFactor;
+  material.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
   material.name = 'stream water';
   // Expose reflectivity & smoothness so Refined SSR reflects off the sloped stream surface (A1 follow-up).
   material.userData.reflectivity = float(0.55);
@@ -471,13 +481,14 @@ export function buildStream(
     return vec3(p.x, p.y.add(disp), p.z);
   })();
 
-  material.colorNode = Fn(() => {
+  material.outputNode = Fn(() => {
     const fl = vFlow;
     const speed = fl.x;
     const rapids = fl.y;
     const bankFade = fl.z;
     const mouthMix = fl.w;
     const st = vUv;
+    const edgeMask = smoothstep(0.0, 0.34, bankFade).toVar();
 
     // Dual-scale isotropic flow-advected wave-particle gradients + scrolling fine water ripples.
     const pCoarse = sampleFlowParticles(st, speed, 0.95).toVar();
@@ -487,7 +498,7 @@ export function buildStream(
     const detScroll = vec2(st.x.mul(1.15), st.y.mul(1.15).sub(uTime.mul(speed).mul(0.85)));
     const detN = waterNormals.sample(detScroll).xy.mul(2).sub(1);
 
-    const slopeScale = float(0.26).add(rapids.mul(0.36)).mul(float(1).sub(mouthMix.mul(0.35)));
+    const slopeScale = float(0.24).add(rapids.mul(0.36)).mul(float(1).sub(mouthMix.mul(0.45)));
     const Nn = normalize(vec3(
       gC.x.mul(0.40).add(gF.x.mul(0.26)).add(detN.x.mul(0.30)).mul(slopeScale),
       float(1),
@@ -499,37 +510,61 @@ export function buildStream(
     const V = toEye.div(max(viewDist, 1e-4)).toVar();
     const NdotV = max(dot(Nn, V), 0.001).toVar();
 
-    // Clear shallow refractive creek water showing the pebbled bed clearly and clearing completely at the lake mouth.
-    // Use per-target viewportTexture (not global viewportSharedTexture) so WebGPU never shares one FramebufferTexture
-    // across distinct render targets or across resizes.
-    const refrUv = clamp(screenUV.add(Nn.xz.mul(0.015).mul(bankFade)), 0.002, 0.998);
-    const behind = viewportTexture(refrUv).rgb.toVar();
-    const creekDepth = float(0.14).add(bankFade.mul(0.46)).mul(float(1).sub(mouthMix.mul(0.82)));
-    const absorb = exp(creekDepth.negate().mul(vec3(1.10, 0.42, 0.28)));
-    const creekTint = mix(vec3(0.016, 0.068, 0.078), vec3(0.002, 0.009, 0.015), uNight);
-    const under = mix(creekTint, behind, absorb).toVar();
+    // Zero-copy shallow Beer-Lambert creek tint matched to crestWater's shallow cyan-teal, clearing smoothly at mouth.
+    const creekDepth = float(0.16).add(bankFade.mul(0.44)).mul(float(1).sub(mouthMix.mul(0.85))).toVar();
+    const absorb = exp(creekDepth.negate().mul(vec3(0.95, 0.38, 0.20)));
+    const bedTrans = exp(creekDepth.negate().mul(0.54)).toVar();
+    const creekTint = mix(vec3(0.025, 0.105, 0.122), vec3(0.004, 0.015, 0.024), uNight);
+    const bodyAdd = creekTint.mul(vec3(1).sub(absorb)).toVar();
 
-    // Fresnel dusk-sky reflection (tuned to match the lake's warm dusk sky tint) + crisp wavelet sun glints.
-    const fresnel = clamp(float(0.03).add(float(0.55).mul(pow(float(1).sub(NdotV), 4.2))), 0, 1).toVar();
-    const skyRefl = mix(uSkyCol.mul(0.32), uSkyCol.mul(0.72).add(uSunCol.mul(0.22)), clamp(Nn.y, 0, 1));
+    // Physically-matched HDR dusk/day sky reflection & Fresnel curve (matches crestWater's bright sky mirror so there
+    // is zero grey-to-blue seam at the pond junction) + crisp wavelet sun sparkle.
+    const R = reflect(V.negate(), Nn).toVar();
+    const sunUp = smoothstep(-0.04, 0.18, uSunDir.y).mul(float(1).sub(uNight));
+    const horiz = float(1).sub(clamp(R.y.mul(2.2), 0, 1)).toVar();
+    const sunAlign = max(dot(R, uSunDir), 0).toVar();
+    const zenithCol = uSkyCol.mul(1.65);
+    const horizonCol = uSkyCol.mul(2.75).add(uSunCol.mul(1.45).mul(sunUp));
+    const sunGlow = uSunCol.mul(pow(sunAlign, 8.0).mul(1.25).add(pow(sunAlign, 44.0).mul(2.1))).mul(sunUp);
+    const skyRefl = mix(zenithCol, horizonCol, pow(horiz, 1.4)).add(sunGlow).toVar();
+
+    const fresnel = clamp(float(0.04).add(float(0.96).mul(pow(float(1).sub(NdotV), 4.2))), 0, 1).toVar();
     const H = normalize(uSunDir.add(V));
     const NdotH = max(dot(Nn, H), 0);
-    const sunSpec = uSunCol.mul(pow(NdotH, 240.0).mul(4.2).add(pow(NdotH, 80.0).mul(0.16))).mul(smoothstep(-0.03, 0.08, uSunDir.y));
-    const reflStrength = clamp(fresnel.mul(bankFade).mul(float(1).sub(mouthMix.mul(0.45))), 0, 1);
-    const waterRgb = mix(under, skyRefl, reflStrength).add(sunSpec.mul(bankFade)).toVar();
+    const sunSpec = uSunCol.mul(pow(NdotH, 280.0).mul(5.0).add(pow(NdotH, 54.0).mul(0.28))).mul(smoothstep(-0.03, 0.08, uSunDir.y));
+    // As mouthMix rises, crestWater underneath takes over planar reflection & absorption, so fade stream refl smoothly.
+    const reflW = clamp(fresnel.mul(edgeMask).mul(float(1).sub(mouthMix.mul(0.75))), 0, 1).toVar();
+    // Subtle animated shallow caustics shimmering across the sunlit creek bed so caustics don't abruptly start at the pond.
+    const cw1 = fxNoise(vec2(st.x.mul(3.8), st.y.mul(3.8).sub(uTime.mul(speed).mul(1.6))));
+    const cw2 = fxNoise(vec2(st.x.mul(5.4).add(1.3), st.y.mul(5.4).sub(uTime.mul(speed).mul(2.1))));
+    const creekCaust = pow(float(1).sub(clamp(abs(cw1.sub(cw2)).mul(2.3), 0, 1)), 4.5)
+      .mul(uSunCol).mul(sunUp).mul(0.16).mul(edgeMask).mul(float(1).sub(mouthMix.mul(0.85)));
+    const waterAdd = bodyAdd.mul(float(1).sub(reflW)).add(skyRefl.mul(reflW)).add(creekCaust)
+      .add(sunSpec.mul(edgeMask).mul(float(1).sub(mouthMix.mul(0.45)))).toVar();
 
-    // Lacy whitewater rapids foam concentrated around boulders & steeper drops.
+    // Lacy whitewater rapids foam around boulders/drops + delicate outgoing current streaks fanning into the pond.
     const strain = pCoarse.a.mul(0.55).add(pFine.a.mul(0.55));
     const fNoise = fxNoise(vec2(st.x.mul(5.2), st.y.mul(5.2).sub(uTime.mul(speed).mul(2.5))));
     const rapidsEnergy = strain.mul(rapids.mul(1.05)).add(fNoise.mul(0.32)).add(max(vWaveH, 0).mul(3.2));
-    const foamMask = smoothstep(0.74, 1.18, rapidsEnergy)
-      .mul(smoothstep(0.24, 0.72, rapids))
-      .mul(bankFade);
-    const foamCol = mix(vec3(0.80, 0.86, 0.90).mul(uSunCol.mul(0.44).add(uSkyCol.mul(0.46))), vec3(0.07, 0.11, 0.15), uNight);
-    return mix(waterRgb, foamCol, clamp(foamMask.mul(0.76).mul(float(0.88).add(uWind.mul(0.12))), 0, 1));
-  })();
+    const rapidsFoam = smoothstep(0.72, 1.15, rapidsEnergy)
+      .mul(smoothstep(0.20, 0.68, rapids))
+      .mul(edgeMask);
+    // Subtle frothy outflow plume right where the creek meets the still pond (mouthMix 0.3..0.85).
+    const plumeEnv = smoothstep(0.25, 0.58, mouthMix).mul(float(1).sub(smoothstep(0.65, 0.96, mouthMix))).mul(edgeMask);
+    const plumeStreak = smoothstep(0.54, 0.84, fNoise.mul(0.65).add(strain.mul(0.45))).mul(plumeEnv).mul(0.42);
+    const foam = clamp(max(rapidsFoam.mul(0.78), plumeStreak).mul(float(0.88).add(uWind.mul(0.12))), 0, 1).toVar();
+    const foamNdotL = clamp(dot(Nn, uSunDir).mul(0.5).add(0.5), 0.25, 1.0);
+    const foamCol = mix(
+      vec3(0.92, 0.96, 0.98).mul(uSunCol.mul(foamNdotL.mul(0.68)).add(uSkyCol.mul(0.52)).add(vec3(0.14))),
+      vec3(0.09, 0.13, 0.18),
+      uNight,
+    );
 
-  material.opacityNode = Fn(() => smoothstep(0.0, 0.34, vFlow.z))();
+    const finalAdd = waterAdd.mul(float(1).sub(foam)).add(foamCol.mul(foam)).mul(edgeMask).toVar();
+    const bedVis = bedTrans.mul(float(1).sub(reflW)).mul(float(1).sub(foam));
+    const outAlpha = clamp(float(1).sub(bedVis), 0, 1).mul(edgeMask);
+    return vec4(finalAdd, outAlpha);
+  })();
 
   const mesh = new THREE.Mesh(geo, material);
   mesh.layers.set(TRANSMISSIVE);
@@ -557,7 +592,7 @@ export function buildStream(
       uSunDir.value.copy(sunDir);
       uSunCol.value.copy(sunColor);
       uNight.value = night;
-      uSkyCol.value.setRGB(0.30, 0.44, 0.65).multiplyScalar(1 - 0.85 * night);
+      uSkyCol.value.setRGB(0.45, 0.62, 0.85).multiplyScalar(1 - 0.85 * night);
     },
     dispose() {
       geo.dispose();

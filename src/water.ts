@@ -14,7 +14,7 @@
  *    depth, drawn additively (`oldArea / newArea`) into a 512² HalfFloat texture and projected onto the lake bed
  *    via `shaderfx`.
  *  - **Shading:** central-difference wave normals + Jacobian determinant crest foam, cascade-scaled dual-layer
- *    detail normals, `viewportSharedTexture` refraction + Beer-Lambert colour, sun-facing subsurface scatter glow,
+ *    detail normals, zero-copy premultiplied-alpha Beer-Lambert water absorption, sun-facing subsurface scatter glow,
  *    planar reflection (`reflector` at half res with `holdShadows` & mirror-target pruning), Schlick Fresnel, GGX
  *    sun specular, and **Show → water cascades** debug view.
  *
@@ -24,7 +24,7 @@ import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraPosition, clamp, cos, cross, dFdx, dFdy, dot, exp, float, floor, Fn, fract, If, length, max, min,
   mix, normalize, positionGeometry, positionLocal, positionWorld, pow, reflector, round, screenUV, select,
-  sin, smoothstep, texture, uniform, uv, varyingProperty, vec2, vec3, vec4, viewportTexture,
+  sin, smoothstep, texture, uniform, uv, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import { fx, fxNoise } from './shaderfx';
 import { tileFbm } from './tex';
@@ -538,6 +538,15 @@ export function buildCrestWater(
   material.transparent = true;
   material.depthWrite = true;
   material.fog = false;
+  // Hardware premultiplied-alpha blending (`src.rgb + dst.rgb * (1 - src.a)`) lets the live underwater lakebed,
+  // caustics, and submerged rocks show directly through shallow water with zero `viewportTexture` copy — eliminating
+  // mid-pass WebGPU framebuffer copies, pass splits, above-water refraction halos, and stale-frame ghosting.
+  material.blending = THREE.CustomBlending;
+  material.blendEquation = THREE.AddEquation;
+  material.blendSrc = THREE.OneFactor;
+  material.blendDst = THREE.OneMinusSrcAlphaFactor;
+  material.blendSrcAlpha = THREE.OneFactor;
+  material.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
 
   const waterNormals = texture(waterNormalsTex);
   const mirrorSampler = reflector({ resolutionScale: 0.5 });
@@ -616,22 +625,29 @@ export function buildCrestWater(
     const wz = uMeshCenter.y.add(xz.y).toVar();
     const cData = sampleRadialCascade(wx, wz).toVar();
     const wakeY = sampleWake(wx, wz).x;
+    // Calm lake swell gently inside the stream-mouth inlet so lake crests never clip the merging stream sheet.
+    const mouthCalm = smoothstep(8.0, 2.2, length(vec2(wx.sub(26.8), wz.sub(31.2))));
+    const calmScale = float(1).sub(mouthCalm.mul(0.75)).toVar();
+    const dispY = cData.y.mul(calmScale).add(wakeY);
 
     vWorldXZ.assign(vec2(wx, wz));
     vRing.assign(r);
     vMorph.assign(morph);
-    vScatter.assign(cData.w);
-    vWaveY.assign(cData.y.add(wakeY));
+    vScatter.assign(cData.w.mul(calmScale));
+    vWaveY.assign(dispY);
 
-    return vec3(xz.x.add(cData.x), cData.y.add(wakeY), xz.y.add(cData.z));
+    return vec3(xz.x.add(cData.x.mul(calmScale)), dispY, xz.y.add(cData.z.mul(calmScale)));
   })();
 
-  // Fragment shader: wave normals + Jacobian foam, cascade detail normals, Beer-Lambert refraction, scatter & reflections.
-  material.colorNode = Fn(() => {
+  // Fragment shader: wave normals + Jacobian foam, cascade detail normals, zero-copy Beer-Lambert absorption,
+  // subsurface scatter & planar mirror reflections composited via hardware premultiplied alpha.
+  material.outputNode = Fn(() => {
     const wx = vWorldXZ.x, wz = vWorldXZ.y;
     const r = vRing, morph = vMorph;
     const depth = sampleLakeDepth(wx, wz).toVar();
-    const shoreFade = smoothstep(0.0, 0.08, depth).toVar();
+    const mouthCalm = smoothstep(8.5, 2.4, length(vec2(wx.sub(26.8), wz.sub(31.2)))).toVar();
+    // Ease lake opacity in more gently inside the stream mouth so crestWater never draws a hard curved edge across the creek.
+    const shoreFade = smoothstep(0.0, mix(float(0.12), float(0.45), mouthCalm), depth).toVar();
 
     // Continuous radial finite-difference step `eps` & radial cascade lookup (zero per-ring square discontinuities!).
     const focusDist = length(vec2(wx.sub(uFocus.x), wz.sub(uFocus.y))).toVar();
@@ -686,24 +702,22 @@ export function buildCrestWater(
     const Nn = normalize(vec3(waveN.x.mul(1.25).add(det.x).add(rainRip.x), max(waveN.y, 0.35), waveN.z.mul(1.25).add(det.y).add(rainRip.y))).toVar();
     const NdotV = max(dot(Nn, V), 0.001).toVar();
 
-    // ---- Refraction + Beer-Lambert absorption (clear golden shallows → rich deep navy-teal)
-    // Use per-target viewportTexture so WebGPU isolates this target's screen copy across resizes and passes.
-    const refrStrength = smoothstep(0.0, 0.6, depth).mul(clamp(float(6).div(viewDist.add(3)), 0.12, 1.0)).mul(0.03);
-    const refrUv = clamp(screenUV.add(Nn.xz.mul(refrStrength)), 0.002, 0.998);
-    const sceneBehind = viewportTexture(refrUv).rgb.toVar();
+    // ---- Zero-copy Beer-Lambert absorption (clear golden shallows → rich deep navy-teal)
+    // Hardware premultiplied alpha composites `bedTrans` of the live scenePass lakebed directly behind the water.
     const opticalDepth = depth.div(max(NdotV, 0.35)).toVar();
     const absorb = exp(opticalDepth.negate().mul(vec3(0.95, 0.38, 0.20))).toVar();
-    const shallowTint = mix(vec3(0.022, 0.095, 0.11), vec3(0.004, 0.014, 0.022), uNight);
+    const bedTrans = exp(opticalDepth.negate().mul(0.56)).toVar();
+    const shallowTint = mix(vec3(0.025, 0.105, 0.122), vec3(0.004, 0.015, 0.024), uNight);
     const deepTint = mix(vec3(0.005, 0.028, 0.055), vec3(0.002, 0.006, 0.014), uNight);
     const waterBody = mix(deepTint, shallowTint, exp(opticalDepth.negate().mul(0.45)));
-    const refrCol = mix(waterBody, sceneBehind, absorb).toVar();
+    const bodyAdd = waterBody.mul(vec3(1).sub(absorb)).toVar();
 
     // ---- Wavelength-normalised subsurface scatter glow on backlit wave crests (Crest 2019 / Sea of Thieves)
     const backLit = pow(max(dot(V, uSunDir.negate().add(Nn.mul(0.35)).normalize()), 0), 3.5);
     const sunUp = smoothstep(-0.05, 0.25, uSunDir.y).mul(float(1).sub(uNight));
     const scatterAmt = clamp(vScatter.add(max(vWaveY, 0).mul(2.8)), 0, 1).mul(backLit.mul(0.75).add(0.25)).mul(sunUp);
     const scatterCol = vec3(0.03, 0.26, 0.25).mul(uSunCol).mul(scatterAmt).mul(1.0);
-    const underWater = refrCol.add(scatterCol).toVar();
+    const underAdd = bodyAdd.add(scatterCol).toVar();
 
     // ---- Planar mirror reflection (shimmering across the whole lake) + Schlick Fresnel + crisp sun sparkle
     const mirrorDistort = Nn.xz.mul(float(0.042).add(float(0.32).div(viewDist.add(3))));
@@ -717,8 +731,9 @@ export function buildCrestWater(
 
     const fresnel = clamp(float(0.04).add(float(0.96).mul(pow(float(1).sub(NdotV), 4.2))), 0, 1).toVar();
     // Fade reflection & specular cleanly at the beach edge so terrain-water contact never catches a bright rim.
-    const reflFade = smoothstep(0.04, 0.35, depth);
-    const waterRgb = mix(underWater, mirrorCol, clamp(fresnel.mul(reflFade), 0, 1)).add(sunSpec.mul(reflFade)).toVar();
+    const reflFade = smoothstep(0.04, 0.35, depth).toVar();
+    const reflW = clamp(fresnel.mul(reflFade), 0, 1).toVar();
+    const waterAdd = underAdd.mul(float(1).sub(reflW)).add(mirrorCol.mul(reflW)).add(sunSpec.mul(reflFade)).toVar();
 
     // ---- Crisp cellular shoreline surf, wave-crest whitecaps & boat wake froth
     // Advect cellular lace & micro-bubble froth subtly along the wind + wave displacement so foam rides the water.
@@ -735,7 +750,8 @@ export function buildCrestWater(
     const shoreDistFade = float(1).sub(smoothstep(24.0, 56.0, viewDist));
     const wDepth = depth.add(breakup.sub(0.5).mul(0.16)).add(vWaveY.mul(0.55)).toVar();
     const shorePatch = smoothstep(0.18, 0.72, breakup.mul(0.85).add(cellLace.mul(0.25)));
-    const swashEnvelope = smoothstep(0.60, 0.03, depth).mul(shoreFade).mul(shoreDistFade).mul(shorePatch).toVar();
+    const swashEnvelope = smoothstep(0.60, 0.03, depth).mul(shoreFade).mul(shoreDistFade).mul(shorePatch)
+      .mul(float(1).sub(mouthCalm.mul(0.85))).toVar();
     const swashWave = (phaseOff: number) => {
       // Sawtooth-shaped lapping wave rolling toward depth = 0: sharp frothy leading edge, fading lacy trail behind.
       const ph = fract(wDepth.mul(1.85).add(uTime.mul(0.24)).add(phaseOff)).toVar();
@@ -748,6 +764,7 @@ export function buildCrestWater(
     const swash = max(swashWave(0.0), swashWave(0.5).mul(0.78)).mul(swashEnvelope).toVar();
     // Persistent clinging shoreline & cliff-edge froth right at the wet sand / rock contact (depth < 0.20 m).
     const edgeFroth = smoothstep(0.20, 0.015, depth).mul(shoreFade).mul(shoreDistFade)
+      .mul(float(1).sub(mouthCalm.mul(0.75)))
       .mul(smoothstep(0.26, 0.72, cellLace.mul(0.65).add(cellMicro.mul(0.65)).add(breakup.mul(0.22))))
       .mul(0.82);
     const shoreFoam = max(swash.mul(0.92), edgeFroth).toVar();
@@ -769,7 +786,9 @@ export function buildCrestWater(
     const foamLit = uSunCol.mul(foamNdotL.mul(0.68)).add(uSkyCol.mul(0.52)).add(vec3(0.14));
     const foamCol = mix(vec3(0.92, 0.96, 0.98).mul(foamLit), vec3(0.09, 0.13, 0.18), uNight)
       .add(uSunCol.mul(pow(NdotH, 90.0).mul(cellMicro).mul(0.45)).mul(smoothstep(-0.03, 0.08, uSunDir.y)));
-    const finalCol = mix(waterRgb, foamCol, foam).toVar();
+    const finalAdd = waterAdd.mul(float(1).sub(foam)).add(foamCol.mul(foam)).mul(shoreFade).toVar();
+    const bedVis = bedTrans.mul(float(1).sub(reflW)).mul(float(1).sub(foam));
+    const outAlpha = clamp(float(1).sub(bedVis), 0, 1).mul(shoreFade).toVar();
 
     // ---- Show → water cascades debug overlay (Crest-style colour bands + morph seam + grid lines)
     If(uDebugCascades.greaterThan(0.5), () => {
@@ -785,15 +804,11 @@ export function buildCrestWater(
       const gz = abs(wz.div(gStep).sub(floor(wz.div(gStep).add(0.5))));
       const grid = smoothstep(0.06, 0.0, min(gx, gz)).mul(0.35);
       // Highlight wave crests brighter.
-      finalCol.assign(mix(finalCol.mul(0.35), bandCol, 0.72).add(vec3(grid)).add(vec3(max(vWaveY, 0).mul(3.0))));
+      finalAdd.assign(mix(finalAdd.mul(0.35), bandCol, 0.72).add(vec3(grid)).add(vec3(max(vWaveY, 0).mul(3.0))).mul(shoreFade));
+      outAlpha.assign(shoreFade);
     });
 
-    return finalCol;
-  })();
-
-  material.opacityNode = Fn(() => {
-    const depth = sampleLakeDepth(vWorldXZ.x, vWorldXZ.y);
-    return smoothstep(0.0, 0.14, depth);
+    return vec4(finalAdd, outAlpha);
   })();
 
   const mesh = new THREE.Mesh(clipGeo, material);
@@ -858,7 +873,7 @@ export function buildCrestWater(
                   const w1 = fxNoise(positionWorld.xz.mul(1.7).add(vec2(uTime.mul(0.32), uTime.mul(-0.20))));
                   const w2 = fxNoise(positionWorld.xz.mul(2.5).sub(vec2(uTime.mul(0.24), uTime.mul(0.29))));
                   const web = pow(float(1).sub(clamp(abs(w1.sub(w2)).mul(2.2), 0, 1)), 5.0);
-                  const fade = smoothstep(0.06, 0.35, subDepth).mul(smoothstep(2.1, 0.45, subDepth));
+                  const fade = smoothstep(0.10, 0.52, subDepth).mul(smoothstep(2.1, 0.45, subDepth));
                   out.addAssign(caust.mul(0.35).add(uSunCol.mul(web).mul(0.11)).mul(fade).mul(uCausticsIntensity));
                 });
               });
