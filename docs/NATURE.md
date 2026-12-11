@@ -2,7 +2,9 @@
 
 Water, foliage, clouds, surface detail and lighting for Render Lab: the things that make an outdoor scene read as real, and fixes to what is already there. Unlike the [RDR2 plan](RDR2.md), this one has no single source. Each item names the talks it draws on. Most are SIGGRAPH *Advances in Real-Time Rendering* talks summarised in [docs/papers](papers/README.md), linked like this: [Crest].
 
-Render Lab is moving from three.js's `WebGLRenderer` (WebGL 2) to `WebGPURenderer` + TSL ([WEBGPU.md](WEBGPU.md)). Feasibility follows the paper summaries: items not marked are **direct** ports (GLSL today, TSL after the port), *adapted* means a WebGL 2 workaround (render-target ping-pong, CPU work, transform feedback), and 🧮 means the item needs WebGPU compute for the full version or gets much simpler with it. Once the port lands, 🧮 items become the natural route and the *adapted* workarounds only matter for the WebGL fallback (see [WebGPU](#webgpu)).
+Render Lab now runs on three.js's `WebGPURenderer` + TSL (v0.6.0, with built-in WebGL 2 fallback; see [WEBGPU.md](WEBGPU.md)). Feasibility follows the paper summaries: items not marked are **direct** TSL implementations, *adapted* means a WebGL 2 fallback workaround (render-target ping-pong, CPU work), and 🧮 means the item uses WebGPU compute for the full version or gets much simpler with it (see [WebGPU](#webgpu)).
+
+> **Before implementing any batch:** read the [WebGPU / TSL performance guardrails](PLAN.md#webgpu--tsl-performance-guardrails) in `docs/PLAN.md` (draw-call budgets, `holdShadows()` on secondary cameras, `MeshBasicNodeMaterial.lights = false` on depth overrides, half-res ray-marches, `If` vs `select()`, post-chain hygiene, and `?diag` / `?bench` verification).
 
 ## Where Render Lab stands
 

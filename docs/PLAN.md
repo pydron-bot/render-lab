@@ -8,6 +8,32 @@ Index of Render Lab's feature plans. Each plan lists its source, what is done (w
 | [WebGPU](WEBGPU.md) | Port to `WebGPURenderer` + TSL (WebGL 2 fallback built in) | ✅ Done (v0.6.0) — all 5 stages shipped, legacy GLSL removed, benchmark mode & perf pass included |
 | [Nature](NATURE.md) | 29 SIGGRAPH talks summarised in [papers](papers/README.md), plus HZD, Ghost of Tsushima, Crytek | 0 foundations done (v0.5.0); ready to resume in TSL at Batch A: A water + boat + SSR fix, B foliage + smooth LOD, C volumetric clouds, D surface detail, E atmosphere and lights, F indirect light, G materials, H performance |
 
+## WebGPU / TSL performance guardrails
+
+Lessons from the v0.6.0 port and real-GPU profiling (before tuning, Ultra was CPU-bound at 39 fps / 23.5 ms CPU / ~903 draws; after fixing these traps, 60 fps locked / 10.4 ms CPU / 219 draws / 6.6 ms GPU). Follow these rules on every new batch:
+
+1. **Treat draw calls as a hard budget.** `WebGPURenderer` carries higher per-draw JS cost (~20–35 µs/draw in lit passes) than `WebGLRenderer`, and every layer-0 mesh is multiplied across 5–7 passes (scene, pre-pass, water mirror, volumetric sun map, CSM cascades, probe).
+   - Merge static meshes sharing a material (`mergeGeometries`).
+   - Keep `InstancedMesh` chunking coarse (e.g. grass uses 24 m chunks → ~18–20 meshes, not 8 m → ~150).
+   - Hide secondary-pass clutter (grass, particles, sprites, small props) in `world.notInMirror`, `VolShadow` (`volHide`), and `probe` (`hide`).
+2. **Hold shadows on every secondary camera — and watch `MeshBasicNodeMaterial`.**
+   - Three's `ShadowNode.updateBefore` caches per `(camera, frameId)`. Any render using a different camera (`prePass`, `WaterMesh` mirror, `VolShadow`, `probe`, or any new reflection/caustics pass) will re-render every live shadow map unless wrapped in `holdShadows(scene)` from `src/world.ts`.
+   - **Three r186 trap:** `MeshBasicNodeMaterial` sets `this.lights = true` by default, which attaches `lightsNode` and triggers live shadow passes even when used as a depth-only `overrideMaterial`. Always set `mat.lights = false` on depth/override materials **and** wrap the pass in `holdShadows(scene)`.
+   - Reuse `holdShadows(scene)` instead of calling `scene.traverse()` every frame.
+3. **Use half-res for ray-marches, pre-bake static maps, and guard expensive branches properly.**
+   - Screen-space/ray-marched effects (`SSRNode`, `GTAONode`, volumetrics, clouds, GI) should run at `resolutionScale = 0.5` (or lower) with bilateral/depth-aware upsampling or denoising.
+   - Preserve early-outs (e.g. `SSRNode` discards when `metalness <= 0.0` — never put a non-zero floor on dry surfaces).
+   - **Never use `select()` to skip expensive TSL work** — WGSL/GLSL evaluates both arguments. Use `If(...)` for feature toggles and distance cutoffs, and keep implicit-derivative `texture()` calls outside non-uniform `If` blocks (or use `.level(0)` / `.grad(gx, gy)`) to satisfy WGSL static uniformity.
+   - Pre-bake static multi-tap lookups into a 2D map once at startup (like `src/topdown.ts`: 29 taps → 1 tap/pixel) and dispose temporary bake targets asynchronously (`setTimeout`) after the GPU submit finishes so WebGPU doesn't report a destroyed texture in use.
+4. **Keep the post pipeline lean and leak-free.**
+   - Never call `rebuildPost()` on `resize()` or dynamic resolution steps (`PassNode` and display nodes auto-resize via `getDrawingBufferSize()`); batch multi-setting updates (`applyAll`) into a single rebuild.
+   - Avoid duplicate full-res copies (`convertToTexture`) and never feed an un-baked multi-step TSL expression into two consumers (e.g. `bloom(color)` + `color.add(bloom)` would run fog + god rays twice). If a `TempNode` skips a copy by reading an upstream `PassTextureNode` directly, sample that `PassTextureNode` inside its first `quad.render()` in `updateBefore()` so three runs the upstream pass first.
+   - Keep `prePass` on an unlit depth-only `overrideMaterial` whenever neither normals nor SSR are needed.
+   - Register every render target, material and node created in `buildPost()` with `own(...)` so `dispose()` and `dropRenderObjects()` free them cleanly; keep `src/gpu-leaks.ts` imported.
+5. **Verify every batch with Diagnostics and Benchmark mode.**
+   - Check `?diag` on real hardware (CPU vs GPU split, per-pass draw counts, and `pipelines (+0)` steady state — watch for surprise shadow passes or unintended `RTTNode` copies).
+   - Run `?bench` (desktop, `?bench=Phone` on mobile, `?backend=webgl&bench` for fallback parity) and use **Save baseline** before/after to track `Δ fps`, `Δ cpu`, `Δ gpu`, and `Δ draws`.
+
 ## Adding a plan
 
 Make `docs/<NAME>.md` with a source link, a table of techniques against Render Lab's status (✅ shipped with version, ⏳ planned, 💡 candidate), batches, and what is not worth porting. Then add a row here.
