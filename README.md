@@ -1,5 +1,7 @@
 # Render Lab
 
+**Live:** https://deeek.org/render-lab/ (every push to `main` deploys via GitHub Actions).
+
 An interactive three.js showcase of the real-time rendering techniques games use (shadows, AO, reflections, fog, volumetrics, LOD, instancing, anti-aliasing, post-processing and more). Every technique can be toggled in the settings panel, and each comes with an ⓘ explaining what it is, where games use it and what it costs.
 
 ## Run
