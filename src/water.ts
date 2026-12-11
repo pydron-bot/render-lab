@@ -22,9 +22,9 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  abs, attribute, cameraPosition, clamp, cos, cross, dFdx, dFdy, dot, exp, float, floor, Fn, fract, If, length, max, min,
-  mix, normalize, positionGeometry, positionLocal, positionWorld, pow, reflector, round, screenUV, select,
-  sin, smoothstep, texture, uniform, uv, varyingProperty, vec2, vec3, vec4,
+  abs, attribute, cameraPosition, clamp, cos, cross, dFdx, dFdy, dot, exp, float, floor, Fn, fract, frontFacing, If,
+  length, max, min, mix, normalize, positionGeometry, positionLocal, positionWorld, pow, reflector, round, screenUV,
+  select, sin, smoothstep, texture, uniform, uv, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import { fx, fxNoise } from './shaderfx';
 import { tileFbm } from './tex';
@@ -337,6 +337,7 @@ export function buildCrestWater(
   waterNormalsTex: THREE.Texture,
   notInMirror: THREE.Object3D[],
   wake?: WakeField,
+  inMirrorOnly: THREE.Object3D[] = [],
 ): CrestWater {
   const depthTex = bakeLakeDepth();
   const depthNode = texture(depthTex);
@@ -538,6 +539,8 @@ export function buildCrestWater(
   material.transparent = true;
   material.depthWrite = true;
   material.fog = false;
+  // DoubleSide so diving beneath the lake renders Snell's window + total internal reflection on the wave underside.
+  material.side = THREE.DoubleSide;
   // Hardware premultiplied-alpha blending (`src.rgb + dst.rgb * (1 - src.a)`) lets the live underwater lakebed,
   // caustics, and submerged rocks show directly through shallow water with zero `viewportTexture` copy — eliminating
   // mid-pass WebGPU framebuffer copies, pass splits, above-water refraction halos, and stale-frame ghosting.
@@ -790,6 +793,31 @@ export function buildCrestWater(
     const bedVis = bedTrans.mul(float(1).sub(reflW)).mul(float(1).sub(foam));
     const outAlpha = clamp(float(1).sub(bedVis), 0, 1).mul(shoreFade).toVar();
 
+    // ---- Underside of water surface (viewed from submerged camera): Snell's window + Total Internal Reflection!
+    // Water IOR ≈ 1.333 → critical angle θ_c ≈ 48.6° (cos θ_c ≈ 0.661). Looking steeply upward opens a bright
+    // refracting window to the sky & sun; grazing angles reflect the deep turquoise lakebed via TIR.
+    If(frontFacing.not(), () => {
+      const NnUnder = Nn.negate();
+      const cosU = max(dot(NnUnder, V), 0.001).toVar();
+      const tir = smoothstep(0.73, 0.55, cosU).toVar();
+      const sunUpU = smoothstep(-0.04, 0.16, uSunDir.y).mul(float(1).sub(uNight));
+      // Refracted sky/sun caustic shimmer right across Snell's window.
+      const winSun = pow(max(dot(V.negate().add(Nn.mul(0.28)).normalize(), uSunDir), 0), 28.0).mul(2.4)
+        .add(pow(max(dot(V.negate().add(Nn.mul(0.22)).normalize(), uSunDir), 0), 5.0).mul(0.32));
+      const windowGlow = uSunCol.mul(winSun).mul(sunUpU)
+        .add(uSkyCol.mul(0.16).mul(float(1).sub(uNight)))
+        .add(foamCol.mul(foam.mul(0.35)));
+      // Total Internal Reflection: liquid silver-turquoise wave underside reflecting deep water + sunlit ripples.
+      const rippleRim = pow(float(1).sub(cosU), 1.6);
+      const tirBase = mix(deepTint.mul(1.9), shallowTint.mul(2.4), rippleRim)
+        .add(uSkyCol.mul(0.14).mul(float(1).sub(uNight)).mul(rippleRim))
+        .add(uSunCol.mul(pow(max(dot(NnUnder, H), 0), 36.0).mul(0.55).mul(sunUpU)));
+      const underCol = mix(windowGlow, tirBase, tir).mul(shoreFade);
+      const underAlpha = mix(float(0.14).add(foam.mul(0.35)), float(0.86), tir).mul(shoreFade);
+      finalAdd.assign(underCol);
+      outAlpha.assign(underAlpha);
+    });
+
     // ---- Show → water cascades debug overlay (Crest-style colour bands + morph seam + grid lines)
     If(uDebugCascades.greaterThan(0.5), () => {
       const c0 = vec3(0.95, 0.32, 0.22); // 16 m
@@ -823,16 +851,20 @@ export function buildCrestWater(
   mirrorSampler.target.position.y = 0.18;
   mesh.add(mirrorSampler.target);
 
-  // Hold live shadows and hide non-mirror objects (grass, transmissive meshes, sprites, flare) during mirror draw.
+  // Hold live shadows, hide non-mirror objects (grass, transmissive meshes, sprites, flare), and reveal
+  // mirror-only objects (e.g. volumetric cloud reflection dome) strictly during the planar mirror draw.
   const shown: boolean[] = [];
+  const mirrorPrev: boolean[] = [];
   let restoreMirrorShadows: (() => void) | null = null;
   mesh.onBeforeRender = () => {
     notInMirror.forEach((m, i) => { shown[i] = m.visible; m.visible = false; });
+    inMirrorOnly.forEach((m, i) => { mirrorPrev[i] = m.visible; m.visible = true; });
     restoreMirrorShadows = holdShadows(scene);
   };
   mesh.onAfterRender = () => {
     restoreMirrorShadows?.();
     restoreMirrorShadows = null;
+    inMirrorOnly.forEach((m, i) => { m.visible = mirrorPrev[i]; });
     notInMirror.forEach((m, i) => { m.visible = shown[i]; });
   };
 

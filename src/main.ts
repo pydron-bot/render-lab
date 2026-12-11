@@ -6,7 +6,8 @@ import './gpu-leaks';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
 import { DEFAULTS, PRESETS, type Settings } from './features';
-import { buildWorld, heightAt, NO_DEPTH, TRANSMISSIVE, PLAZA_HALF, PLAZA_TOP } from './world';
+import { buildWorld, heightAt, LAKE, NO_DEPTH, TRANSMISSIVE, PLAZA_HALF, PLAZA_TOP, WATER_Y } from './world';
+import { evalWaterHeight } from './water';
 import { buildForest, type Season } from './trees';
 import { buildGrass } from './grass';
 import { buildProbe } from './probe';
@@ -99,6 +100,7 @@ for (const [mesh, a, b] of world.dual) if (mesh.name === 'terrain') {
 }
 wao.addTo(world.plazaMat);
 wao.addTo(grass.material);
+world.clouds.addShadowsTo(grass.material);
 let waoBaked = false;
 const fxPanel = buildFxPanel(renderer, scene, camera);
 // The reflection probe leaves out the small and see-through things (as RDR2's does).
@@ -128,6 +130,7 @@ function resize(fromWindow = false): void {
   const nodes = post.nodes;
   (nodes.ssr as { history?: { reset(): void } } | null)?.history?.reset();
   (nodes.vol as { history?: { reset(): void } } | null)?.history?.reset();
+  (nodes.clouds as { reset?: () => void } | null)?.reset?.();
   // On browser window resizes (not dynRes steps), debounce-rebuild the post chain so WebGPU TRAANode's internal
   // history/depth copies and prePass/scenePass targets never get stuck out of sync after a resize.
   if (fromWindow) {
@@ -138,7 +141,7 @@ function resize(fromWindow = false): void {
 
 function rebuildPost(): void {
   post?.dispose();
-  post = buildPost(renderer, scene, camera, s, [grass.group], wao.fallback);
+  post = buildPost(renderer, scene, camera, s, [grass.group], wao.fallback, world.clouds);
 }
 
 // ---- shadows
@@ -193,6 +196,7 @@ const TONE: Record<string, THREE.ToneMapping> = {
 };
 const maxAniso = renderer.getMaxAnisotropy();
 
+let wasCloudFly = false;
 /** Push one setting into the scene. */
 function apply(key: string): void {
   const v = s[key];
@@ -247,8 +251,39 @@ function apply(key: string): void {
       world.flatSky.visible = !v;
       break;
     case 'clouds':
-      world.sky.cloudCoverage.value = v ? 0.38 : 0;
+      // Migrate older saved boolean settings (`true` → `'volumetric'`, `false` → `'off'`).
+      if (typeof v === 'boolean') s.clouds = v ? 'volumetric' : 'off';
+      world.sky.cloudCoverage.value = s.clouds === 'flat' ? Number(s.cloudCoverage ?? 0.48) * 0.8 : 0;
       lastEnvSun.set(9, 9, 9);
+      break;
+    case 'cloudCoverage':
+      if (s.clouds === 'flat') world.sky.cloudCoverage.value = Number(v) * 0.8;
+      (post?.nodes.clouds as { reset?: () => void } | null)?.reset?.();
+      break;
+    case 'cloudType':
+    case 'cloudPhase':
+    case 'cloudNoise':
+      (post?.nodes.clouds as { reset?: () => void } | null)?.reset?.();
+      break;
+    case 'cloudFly':
+      if (v && !wasCloudFly) {
+        wasCloudFly = true;
+        if (s.clouds !== 'volumetric') {
+          s.clouds = 'volumetric';
+          world.sky.cloudCoverage.value = 0;
+          if (post) rebuildPost();
+        }
+        camera.position.set(0, 1980, -320);
+        controls.target.set(220, 1940, 480);
+        controls.update();
+        (post?.nodes.clouds as { reset?: () => void } | null)?.reset?.();
+      } else if (!v && wasCloudFly) {
+        wasCloudFly = false;
+        camera.position.copy(HOME_CAM);
+        controls.target.copy(HOME_TARGET);
+        controls.update();
+        (post?.nodes.clouds as { reset?: () => void } | null)?.reset?.();
+      }
       break;
     case 'normalMaps':
       for (const [m, t] of world.normalMapped) { m.normalMap = v ? t : null; m.needsUpdate = true; }
@@ -442,9 +477,11 @@ addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'g') { world.wind.triggerGust(controls.target.x, controls.target.z); return; }
   if (k === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (s.cloudFly) { s.cloudFly = false; wasCloudFly = false; ui.refresh(); save(); }
     camera.position.copy(HOME_CAM);
     controls.target.copy(HOME_TARGET);
     controls.update();
+    (post?.nodes.clouds as { reset?: () => void } | null)?.reset?.();
     return;
   }
   if (FLY_KEYS.has(k)) {
@@ -524,6 +561,12 @@ function frame(): void {
   if (bench?.running) {
     bench.tick(now);
   } else {
+    if (s.cloudFly && moveKeys.size === 0) {
+      // C6: gentle scenic cruise through the sunlit volumetric cloud deck (~1.9–2.1 km altitude).
+      const ang = time * 0.045;
+      camera.position.set(Math.cos(ang) * 420, 1980 + Math.sin(time * 0.12) * 85, Math.sin(ang) * 420);
+      controls.target.set(Math.cos(ang + 0.55) * 640, 1960 + Math.cos(time * 0.09) * 70, Math.sin(ang + 0.55) * 640);
+    }
     if (moveKeys.size > 0 && s.boat !== 'WASD steer') {
       const fwdIn = (moveKeys.has('w') || moveKeys.has('arrowup') ? 1 : 0) - (moveKeys.has('s') || moveKeys.has('arrowdown') ? 1 : 0);
       const strafeIn = (moveKeys.has('d') || moveKeys.has('arrowright') ? 1 : 0) - (moveKeys.has('a') || moveKeys.has('arrowleft') ? 1 : 0);
@@ -551,11 +594,11 @@ function frame(): void {
           flyDelta.normalize().multiplyScalar(speed * dt);
           camera.position.add(flyDelta);
           controls.target.add(flyDelta);
-          // Clamp softly within the 1.4 km world extent so you can fly anywhere over hills, lake, stream & highway.
+          // Clamp softly within the 1.4 km world extent (up to 3.6 km so you can fly right through the cloud deck).
           const LIM = 640;
           camera.position.x = Math.max(-LIM, Math.min(LIM, camera.position.x));
           camera.position.z = Math.max(-LIM, Math.min(LIM, camera.position.z));
-          camera.position.y = Math.min(450, camera.position.y);
+          camera.position.y = Math.min(3600, camera.position.y);
         }
       }
     }
@@ -611,7 +654,25 @@ function frame(): void {
   gpu.begin('pre');
   world.boat.updateWake(renderer);
   world.crestWater.update(renderer, camera, time, Number(s.wind), Number(s.rain), world.sunDir, world.sun.color, world.night);
-  post!.update({ dt, time, sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, rain: Number(s.rain), focus: camera.position.distanceTo(controls.target) });
+  world.clouds.update(renderer, camera, time, Number(s.wind), Number(s.rain), world.sunDir, world.sun.color, world.night, {
+    volumetric: s.clouds === 'volumetric' || s.view === 'cloud cost',
+    coverage: Number(s.cloudCoverage ?? 0.48),
+    type: Number(s.cloudType ?? 0.62),
+    phase: String(s.cloudPhase ?? 'Horizon (Nubis)'),
+    noise: String(s.cloudNoise ?? 'Alligator (Nubis³)'),
+    shadows: !!s.cloudShadows,
+  });
+  // Detect live camera submersion beneath the lake's animated wave surface for the underwater view shader.
+  const camGround = heightAt(camera.position.x, camera.position.z);
+  const inLakeBasin = camGround < WATER_Y + 0.05 && Math.hypot(camera.position.x - LAKE.x, (camera.position.z - LAKE.z) * 0.8) < LAKE.r + 8;
+  const surfY = s.water === 'waves (Crest)' ? evalWaterHeight(camera.position.x, camera.position.z, time, Number(s.wind)) : WATER_Y;
+  const subDepth = inLakeBasin ? surfY - camera.position.y : -1;
+  const tSub = Math.max(0, Math.min(1, (subDepth + 0.08) / 0.22));
+  const underwater = tSub * tSub * (3 - 2 * tSub);
+  post!.update({
+    dt, time, sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, rain: Number(s.rain),
+    focus: camera.position.distanceTo(controls.target), underwater, underwaterDepth: Math.max(0, subDepth),
+  });
 
   // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).
   if (s.ibl && String(s.probe).startsWith('scene, live') && !envDirty) probe.step(renderer, camera.position);

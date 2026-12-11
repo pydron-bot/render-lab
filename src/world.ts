@@ -16,6 +16,7 @@ import { buildBoat, type Boat } from './boat';
 import { buildStream, type Stream } from './stream';
 import { buildWind, type WindField } from './wind';
 import { buildHeroClusters, type HeroClusters } from './clusters';
+import { buildCloudSystem, type CloudSystem } from './clouds';
 import { LensflareElement, LensflareMesh } from 'three/examples/jsm/objects/LensflareMesh.js';
 import { makeCobble, makeDetail, makeGlow, makeRing, makeWaterNormals, tileFbm } from './tex';
 
@@ -200,6 +201,7 @@ export interface World {
   stream: Stream;
   wind: WindField;
   clusters: HeroClusters;
+  clouds: CloudSystem;
   water: WaterMesh;
   cheapWater: THREE.Mesh;
   /** Materials that cascaded shadows can take over (no custom vertex work of their own). */
@@ -352,14 +354,18 @@ export function buildWorld(): World {
   textures.push(wn);
   // Objects hidden while any water planar reflection renders (filled below as those meshes are built).
   const notInMirror: THREE.Object3D[] = [];
-  // Unified wind field (B3) shared by grass, trees & particles + hero cluster-LOD granite cliff outcrop (B8).
+  // Unified wind field (B3) shared by grass, trees & particles + hero cluster-LOD granite cliff outcrop (B8)
+  // + volumetric cloud system (C1–C7: 3D/2D volumes, 256² cloud shadow map, mirror/probe reflection dome).
   const wind = buildWind();
   const clusters = buildHeroClusters(scene, csmMaterials);
+  const clouds = buildCloudSystem(scene);
+  clouds.addShadowsTo(terrainMat);
+  clouds.addShadowsTo(terrainLegacy);
   // Rowing boat (A3): 4-point buoyancy, hull water mask, 256² ping-pong wave-equation wake.
   const boat = buildBoat(scene, csmMaterials);
   notInMirror.push(boat.hullMask);
   // Multi-resolution Crest lake water (A2) + boat wake (A3) + rain ripples (A4) + geometric caustics.
-  const crestWater = buildCrestWater(scene, wn, notInMirror, boat.wake);
+  const crestWater = buildCrestWater(scene, wn, notInMirror, boat.wake, [clouds.reflectionDome]);
   scene.add(crestWater.mesh);
   crestWater.addCausticsTo(terrainMat);
   crestWater.addCausticsTo(terrainLegacy);
@@ -397,6 +403,7 @@ export function buildWorld(): World {
   const plazaMat = new THREE.MeshPhysicalNodeMaterial({ map: cob.albedo, normalMap: cob.normal, roughness: 0.78 });
   normalMapped.push([plazaMat, cob.normal]);
   plazaMat.name = 'plaza';
+  clouds.addShadowsTo(plazaMat);
   // Parallax occlusion: step down through the height field along the view ray (tangent space: u = +x, v = -z, up = +y).
   const hpr = cob.hpr;
   const pomUv = Fn(() => {
@@ -759,7 +766,7 @@ export function buildWorld(): World {
   const dayLight = new THREE.Color(), sunCol = new THREE.Color(), horizonDay = new THREE.Color(0.7, 0.8, 0.95);
 
   const w: World = {
-    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
+    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, clouds, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
     normalMapped, textures,
     showcase: { knot, knotMat, glass, cushion, bubble, bubbleMesh },
     lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor, notInMirror,

@@ -23,11 +23,12 @@ import { smaa } from 'three/examples/jsm/tsl/display/SMAANode.js';
 import { fxaa } from 'three/examples/jsm/tsl/display/FXAANode.js';
 import type { Settings } from './features';
 import { EnergyBloomNode } from './bloom';
-import { holdShadows, NO_DEPTH, TRANSMISSIVE } from './world';
+import { holdShadows, NO_DEPTH, TRANSMISSIVE, WATER_Y } from './world';
 import { advanceBlueNoise } from './bluenoise';
 import { dfgApprox, RefinedSSRNode, type SSRDebug } from './ssr';
 import type { TopDownFallback } from './topdown';
 import { VolShadow, VolumetricLightNode, volumetricFull, type VolUniforms } from './volumetric';
+import { CLOUD_BASE, VolumetricCloudsNode, type CloudSystem } from './clouds';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -42,6 +43,10 @@ export interface PostFrame {
   rain: number;
   /** Distance the depth of field focuses at (the orbit target's). */
   focus: number;
+  /** 0 above water … 1 fully submerged beneath the lake surface. */
+  underwater?: number;
+  /** Camera submersion depth beneath the live wave surface, m (0 when above water). */
+  underwaterDepth?: number;
 }
 
 export interface Post {
@@ -55,7 +60,7 @@ export interface Post {
 }
 
 /** The settings that change which passes are in the chain (anything else is a uniform). */
-export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'ssrQuality', 'dof', 'bloom', 'fog', 'volumetric', 'volQuality', 'godrays', 'motionBlur', 'grade', 'lens', 'view'];
+export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'ssrQuality', 'dof', 'bloom', 'clouds', 'fog', 'volumetric', 'volQuality', 'godrays', 'motionBlur', 'grade', 'lens', 'view'];
 
 const GRADES: Record<string, { lift: number[]; gamma: number[]; gain: number[]; sat: number; contrast: number }> = {
   off: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 1, contrast: 1 },
@@ -156,8 +161,8 @@ class BilateralAoNode extends THREE.TempNode {
   setup(builder: THREE.NodeBuilder): N {
     const shared = context((builder as N).getSharedContext());
     const makePass = (srcTex: N, dx: number, dy: number) => Fn(() => {
-      const p0 = uv().toVar();
-      const d0 = this.depthTex.sample(p0).level(float(0)).r.toVar();
+      const p0 = screenUV.toVar();
+      const d0 = this.depthTex.sample(p0).r.toVar();
       const c0 = srcTex.sample(p0).level(float(0)).r.toVar();
       const n0 = this.normalTex.sample(p0).level(float(0)).rgb.toVar();
       const z0 = getViewPosition(p0, select(d0.greaterThanEqual(1), float(0.9999), d0), this.uProjInv).z.toVar();
@@ -167,7 +172,7 @@ class BilateralAoNode extends THREE.TempNode {
       for (const [k, gw] of [[-2, 0.12], [-1, 0.24], [1, 0.24], [2, 0.12]] as const) {
         const p = clamp(p0.add(stepUv.mul(k)), 0.001, 0.999);
         const s = srcTex.sample(p).level(float(0)).r;
-        const d = this.depthTex.sample(p).level(float(0)).r;
+        const d = this.depthTex.sample(p).r;
         const n = this.normalTex.sample(p).level(float(0)).rgb;
         const z = getViewPosition(p, select(d.greaterThanEqual(1), float(0.9999), d), this.uProjInv).z;
         const dz = abs(z.sub(z0)).div(max(z0.negate().mul(0.06), 0.12));
@@ -186,7 +191,7 @@ class BilateralAoNode extends THREE.TempNode {
     this.matV.contextNode = shared;
     this.matV.fragmentNode = makePass(texture(this.rtH.texture), 0, 1)();
     this.matV.needsUpdate = true;
-    return texture(this.rtV.texture, uv());
+    return texture(this.rtV.texture, screenUV);
   }
 
   dispose(): void {
@@ -250,14 +255,14 @@ class GodRaysNode extends THREE.TempNode {
     this.mat.contextNode = shared;
     this.mat.fragmentNode = Fn(() => {
       const steps = 24;
-      const delta = this.uSunUv.sub(uv()).div(steps).toVar();
-      const p = uv().add(delta.mul(hash(uv().mul(1000)))).toVar();
+      const delta = this.uSunUv.sub(screenUV).div(steps).toVar();
+      const p = screenUV.add(delta.mul(hash(screenUV.mul(1000)))).toVar();
       const acc = float(0).toVar(), w = float(1).toVar();
       Loop(steps, () => {
         p.addAssign(delta);
         const off = p.sub(this.uSunUv).mul(vec2(this.uAspect, 1));
         const disc = exp(dot(off, off).mul(-28));
-        acc.addAssign(step(0.99999, this.depthTex.sample(clamp(p, 0, 1)).level(float(0)).r).mul(disc).mul(w));
+        acc.addAssign(step(0.99999, this.depthTex.sample(clamp(p, 0, 1)).r).mul(disc).mul(w));
         w.mulAssign(0.96);
       });
       const v = clamp(acc.div(steps), 0, 1);
@@ -301,23 +306,25 @@ class SurfaceSsrNode extends THREE.Node {
 
 export function buildPost(
   renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings,
-  volHide: THREE.Object3D[] = [], topFallback: TopDownFallback | null = null,
+  volHide: THREE.Object3D[] = [], topFallback: TopDownFallback | null = null, clouds: CloudSystem | null = null,
 ): Post {
   // Show → shader features is an overlay panel, world occlusion / water cascades / clusters / LOD error are drawn by
   // the materials themselves, and history length replaces the finished image at the end.
   const view = ['shader features', 'history length', 'world occlusion', 'water cascades', 'clusters', 'LOD error'].includes(String(s.view)) ? 'final' : String(s.view);
   // Show → SSR hits / SSR steps: the refined trace's debug output, whatever the SSR settings.
   const ssrDebug: SSRDebug = view === 'SSR hits' ? 'hits' : view === 'SSR steps' ? 'steps' : 'off';
+  const cloudCostView = view === 'cloud cost';
   const final = view === 'final';
   const taaOn = s.aa === 'TAA';
   const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
   const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
-  const aoOn = (!!s.ao && ssrDebug === 'off') || view === 'AO only';
+  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView) || view === 'AO only';
   const motionOn = !!s.motionBlur && final;
   const needNormal = aoOn || ssrOn || view === 'normals';
   const needVelocity = taaOn || motionOn;
   const volOn = !!s.volumetric && final;
   const volHistory = volOn && s.volQuality !== 'full res, every frame';
+  const cloudsOn = !!clouds && ((s.clouds === 'volumetric' && final) || cloudCostView);
 
   const cap = s.bloom === 'energy-conserving' ? 60 : 3;
   // Everything this chain creates that holds GPU resources (render targets, materials), disposed with it: a
@@ -332,7 +339,7 @@ export function buildPost(
   // layer (sky, water, impostor cards, stars, dust, distant lights, flare), as v0.5.0's depth pre-pass did. In the
   // scene pass the dust motes and stars would write their depth and normals over what is behind them, and GTAO
   // turned every mote into a black block.
-  const needDepth = needNormal || (final && (!!s.fog || volOn || !!s.godrays || !!s.dof)) || view === 'depth' || view === 'quad utilisation';
+  const needDepth = needNormal || final || cloudCostView || view === 'depth' || view === 'quad utilisation';
   let prePass: ReturnType<typeof pass> | null = null;
   if (needDepth) {
     prePass = own(pass(scene, camera));
@@ -379,6 +386,7 @@ export function buildPost(
   const uMotion = uniform(1), uTime = uniform(0), uFocus = uniform(20);
   const uNear = uniform(camera.near);
   const uVolMat = uniform(new THREE.Matrix4()), uVolStrength = uniform(0);
+  const uUnderWater = uniform(0), uUnderDepth = uniform(0), uUnderNight = uniform(0);
   const vu: VolUniforms = { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos, sunDir: uSunDir, sunCol: uSunCol, density: uDensity, volMat: uVolMat, strength: uVolStrength };
 
   // ---- screen-space reflections, refined (ssr.ts): Hi-Z closest-depth trace at half res, roughness-driven ray
@@ -463,6 +471,21 @@ export function buildPost(
 
   color = finite(color, cap);
 
+  // ---- volumetric clouds (Batch C): quarter-res checkerboard march + half-res temporal reprojection,
+  // composited cleanly onto sky pixels (or in front of scenery when flying inside the cloud deck) before fog & god rays.
+  let cloudsNode: VolumetricCloudsNode | null = null;
+  if (cloudsOn) {
+    cloudsNode = own(new VolumetricCloudsNode(clouds!, depthOf(), { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos }, cloudCostView));
+    const c = color, cl = cloudsNode as N;
+    color = cloudCostView ? vec4(cl.rgb, 1) : Fn(() => {
+      const d = depthOf().r;
+      const showCloud = d.greaterThanEqual(0.9995).or(uCamPos.y.greaterThan(CLOUD_BASE - 120.0));
+      const cv = cl.toVar();
+      const comp = c.rgb.mul(cv.a).add(cv.rgb);
+      return select(showCloud, vec4(comp, c.a), c);
+    })();
+  }
+
   // ---- volumetric light: the air's shadow map is drawn in update(); the march is per pixel or half-res + history.
   const volShadow = volOn ? own(new VolShadow(renderer)) : null;
   const volNode = volHistory ? own(new VolumetricLightNode(vu, volShadow!.depth, depthOf())) : null;
@@ -505,7 +528,9 @@ export function buildPost(
       const f = float(1).sub(exp(amount.negate()));
       const mu: N = max(dot(dir, uSunDir), 0);
       const fc = (uFogCol as N).add((uSunCol as N).mul(pow(mu, 8).mul(0.25).add(pow(mu, 48).mul(0.9))));
-      return select(d.greaterThanEqual(1), c, vec4(mix(c.rgb, fc, f), c.a));
+      // Suppress dry-air height fog while submerged so the underwater Beer-Lambert medium takes over cleanly.
+      const dryF = f.mul(float(1).sub(uUnderWater));
+      return select(d.greaterThanEqual(1), c, vec4(mix(c.rgb, fc, dryF), c.a));
     })();
   }
 
@@ -516,6 +541,89 @@ export function buildPost(
     color = Fn(() => {
       const add = select(uGodStrength.greaterThan(0.001), uGodCol.mul(rays.r).mul(uGodStrength), vec3(0));
       return vec4(c.rgb.add(add), c.a);
+    })();
+  }
+
+  // ---- underwater view shader: Beer-Lambert depth absorption, turquoise-navy water fog respecting Snell's window,
+  // animated underwater sun shafts, floating plankton shimmer, and waterline meniscus (0 cost when above water).
+  if (final) {
+    const c = color;
+    color = Fn(() => {
+      const out = c.toVar();
+      If(uUnderWater.greaterThan(0.001), () => {
+        const uw = uUnderWater.toVar();
+        const d = depthOf().r.toVar();
+        const isSky = d.greaterThanEqual(0.9995);
+        const vp = getViewPosition(screenUV, select(isSky, float(0.9999), d), uProjInv).toVar();
+        const wp = uCamWorld.mul(vec4(vp, 1)).xyz;
+        const ray = wp.sub(uCamPos);
+        const rawDist = length(ray).toVar();
+        const dir = ray.div(max(rawDist, 1e-4)).toVar();
+        // For sky pixels seen through Snell's window, clamp optical path to the water column thickness to the surface.
+        const distToSurf = max(float(WATER_Y).sub(uCamPos.y).div(max(dir.y, 0.14)), float(0.5));
+        const dist = select(isSky, min(distToSurf, float(26.0)), rawDist).toVar();
+
+        // Physically-based Beer-Lambert underwater absorption: red vanishes in ~4–5 m, green ~14 m, cyan-blue furthest.
+        const atten = exp(dist.negate().mul(vec3(0.22, 0.072, 0.048))).toVar();
+        const sunUp = smoothstep(-0.04, 0.18, uSunDir.y).mul(float(1).sub(uUnderNight)).toVar();
+        const depthDim = exp(uUnderDepth.negate().mul(0.18)).toVar();
+        const sunAlign = max(dot(dir, uSunDir), 0).toVar();
+
+        // Rich sunlit cyan-turquoise near the surface deepening to dark pelagic navy with depth & night.
+        const shallowFog = vec3(0.032, 0.23, 0.27).mul(depthDim).mul(float(0.32).add(sunUp.mul(0.75)));
+        const deepFog = vec3(0.006, 0.044, 0.078).mul(float(0.24).add(sunUp.mul(0.76)));
+        const waterFog = mix(deepFog, shallowFog, clamp(dir.y.mul(0.5).add(0.5), 0, 1))
+          .add((uSunCol as N).mul(vec3(0.16, 0.42, 0.40)).mul(pow(sunAlign, 5.0).mul(0.55).add(pow(sunAlign, 24.0).mul(0.45))).mul(sunUp).mul(depthDim))
+          .toVar();
+
+        // Respect Snell's window when looking steeply upward: clear refracted view of sky/clouds, deep fog toward horizon.
+        const fogAmount = select(
+          isSky,
+          clamp(smoothstep(0.76, 0.36, dir.y).mul(0.84).add(float(1).sub(exp(dist.negate().mul(0.085))).mul(0.32)), 0, 0.94),
+          float(1).sub(exp(dist.negate().mul(0.075))),
+        );
+        const absorbed = out.rgb.mul(mix(vec3(1), atten, uw));
+        const fogged = mix(absorbed, waterFog, fogAmount.mul(uw)).toVar();
+
+        // Silky animated underwater volumetric sun shafts (crepuscular curtains slanting down from surface waves).
+        // Project view direction perpendicular to the sun vector so shafts read as continuous diagonal light beams.
+        const rayPerp = dir.sub(uSunDir.mul(dot(dir, uSunDir))).toVar();
+        const az = rayPerp.x.mul(9.5).add(rayPerp.z.mul(6.5));
+        const b1 = sin(az.add(uTime.mul(0.85))).mul(0.5).add(0.5);
+        const b2 = sin(az.mul(1.73).sub(uTime.mul(1.15)).add(1.4)).mul(0.5).add(0.5);
+        const b3 = sin(az.mul(2.81).add(uTime.mul(0.62)).add(2.7)).mul(0.5).add(0.5);
+        const shaftPattern = pow(b1.mul(0.50).add(b2.mul(0.32)).add(b3.mul(0.18)), 3.0);
+        const shaftDist = smoothstep(0.5, 6.5, dist).mul(float(1).sub(smoothstep(20.0, 52.0, dist)));
+        const shaftAngle = pow(clamp(dir.y.mul(0.5).add(0.58), 0, 1), 1.4).mul(float(0.28).add(pow(sunAlign, 2.5).mul(1.05)));
+        const shafts = (uSunCol as N).mul(vec3(0.32, 0.85, 0.92)).mul(shaftPattern).mul(shaftDist).mul(shaftAngle).mul(sunUp).mul(depthDim).mul(0.65);
+        fogged.addAssign(shafts.mul(uw));
+
+        // Delicate round suspended plankton & micro-bubble bokeh drifting slowly upward (smooth circular SDF per cell).
+        const bubbleLayer = (scale: number, speed: number, seed: number) => {
+          const g = screenUV.mul(vec2(uAspect.mul(scale), float(scale))).add(vec2(sin(uTime.mul(0.3 + seed * 0.1).add(seed)).mul(0.35), uTime.mul(speed)));
+          const id = g.floor();
+          const f = g.fract();
+          const cx = float(0.22).add(hash(id.add(seed)).mul(0.56));
+          const cy = float(0.22).add(hash(id.add(seed + 19.3)).mul(0.56));
+          const r = length(f.sub(vec2(cx, cy)));
+          const alive = step(0.72, hash(id.add(seed + 41.7)));
+          return smoothstep(0.11, 0.02, r).mul(alive);
+        };
+        const motes = bubbleLayer(16.0, 0.14, 1.7).mul(0.65).add(bubbleLayer(28.0, 0.22, 5.3).mul(0.45));
+        fogged.addAssign(vec3(0.52, 0.92, 0.96).mul(motes).mul(float(0.10).add(sunUp.mul(0.22))).mul(uw));
+
+        // Subtle aquatic rim darkening + crisp cyan-white meniscus band right as the lens crosses the water surface.
+        const cc = screenUV.sub(0.5);
+        const rim = smoothstep(0.24, 0.84, length(cc.mul(vec2(uAspect, 1))));
+        fogged.mulAssign(float(1).sub(rim.mul(0.28).mul(uw)));
+        const crossing = uw.mul(float(1).sub(uw)).mul(4.0);
+        const meniscusWave = sin(screenUV.x.mul(18.0).add(uTime.mul(4.5))).mul(0.025);
+        const meniscusLine = exp(pow(screenUV.y.sub(0.5).add(meniscusWave).mul(14.0), 2.0).negate());
+        fogged.addAssign(vec3(0.55, 0.90, 0.98).mul(meniscusLine).mul(crossing).mul(0.65));
+
+        out.assign(vec4(fogged, out.a));
+      });
+      return out;
     })();
   }
 
@@ -574,9 +682,15 @@ export function buildPost(
       const cc = screenUV.sub(0.5).toVar();
       let c: N;
       if (src) {
-        // Chromatic aberration: red and blue pulled apart toward the edges.
-        const off = cc.mul(dot(cc, cc)).mul(0.018);
-        c = vec3(src.sample(screenUV.sub(off)).r, src.sample(screenUV).g, src.sample(screenUV.add(off)).b).toVar();
+        // Gentle underwater wave-refraction wobble when submerged (0 overhead when above water).
+        const uWobble = vec2(
+          sin(screenUV.y.mul(16.0).add(uTime.mul(2.8))),
+          sin(screenUV.x.mul(13.0).sub(uTime.mul(2.3))),
+        ).mul(0.0035).mul(uUnderWater);
+        const baseUv = clamp(screenUV.add(uWobble), 0.002, 0.998);
+        // Chromatic aberration: red and blue pulled apart toward the edges (slightly stronger through water).
+        const off = cc.mul(dot(cc, cc)).mul(float(0.018).add(uUnderWater.mul(0.014)));
+        c = vec3(src.sample(clamp(baseUv.sub(off), 0.002, 0.998)).r, src.sample(baseUv).g, src.sample(clamp(baseUv.add(off), 0.002, 0.998)).b).toVar();
       } else c = c0.rgb.toVar();
       c.assign(c.mul(v3(grade.gain)).add(v3(grade.lift).mul(float(1).sub(c))));
       c.assign(pow(max(c, vec3(0)), float(1).div(v3(grade.gamma))));
@@ -615,7 +729,7 @@ export function buildPost(
   return {
     pipeline,
     scenePass,
-    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, renderOutput, vec4, vec3, float }; },
+    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, clouds: cloudsNode, renderOutput, vec4, vec3, float }; },
     update(f) {
       uProjInv.value.copy(camera.projectionMatrixInverse);
       uCamWorld.value.copy(camera.matrixWorld);
@@ -641,19 +755,24 @@ export function buildPost(
         if (sunUp) volShadow.render(renderer, scene, ahead, f.sunDir, uVolMat.value, volHide);
         uVolStrength.value = sunUp ? 1 : 0;
       }
-      if (volShadow || ssrRefinedNode) advanceBlueNoise();
+      if (volShadow || ssrRefinedNode || cloudsNode) advanceBlueNoise();
       // Last frame's camera, for reprojecting the history.
       viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       if (volNode) volNode.history.prevViewProj.value.copy(first ? viewProj : lastViewProj);
       if (ssrRefinedNode?.history) ssrRefinedNode.history.prevViewProj.value.copy(first ? viewProj : lastViewProj);
+      if (cloudsNode) cloudsNode.prevViewProj.value.copy(first ? viewProj : lastViewProj);
       lastViewProj.copy(viewProj);
       first = false;
-      // God rays: the sun's position on screen (UVs run down), faded as it leaves the screen or sets.
+      const uw = f.underwater ?? 0;
+      uUnderWater.value = uw;
+      uUnderDepth.value = f.underwaterDepth ?? 0;
+      uUnderNight.value = f.night;
+      // God rays: the sun's position on screen (UVs run down), faded as it leaves the screen, sets, or submerges.
       sunNdc.copy(camera.position).addScaledVector(f.sunDir, 4000).project(camera);
       const inFront = f.sunDir.dot(camera.getWorldDirection(fwd)) > 0;
       uSunUv.value.set(sunNdc.x * 0.5 + 0.5, 0.5 - sunNdc.y * 0.5);
       const onScreen = smooth(1.6, 1.0, Math.max(Math.abs(sunNdc.x), Math.abs(sunNdc.y)));
-      uGodStrength.value = inFront ? 0.55 * onScreen * smooth(-0.03, 0.06, el) * day : 0;
+      uGodStrength.value = inFront ? 0.55 * onScreen * smooth(-0.03, 0.06, el) * day * (1 - uw) : 0;
       uGodCol.value.copy(f.sunColor).multiplyScalar(0.9);
       // Motion blur as long as a 60 fps camera's shutter, whatever the frame rate.
       uMotion.value = Math.min(1.5, 0.75 / 60 / Math.max(f.dt, 1 / 240));

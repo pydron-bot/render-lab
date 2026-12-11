@@ -112,7 +112,14 @@ Shipped in TSL (`v0.10.0`):
 8. *Adapted:* **Hero mesh with cluster LOD.** A dense rock or cliff split at startup into 128-triangle clusters with a simplification hierarchy and locked group borders. Each frame the CPU picks clusters with the parent-error / own-error test and draws them with `WEBGL_multi_draw`; coarsest level shown first and refined over frames. **Show: clusters** colours each cluster. A small-scale answer to "Nanite: not planned". [NanoMesh], [Mesh shading]
    - Build it as Nanite does, in a worker at startup. Group clusters by shared edges, merge, simplify to 50% with the group's outer border locked, and split back into 128-triangle clusters. Groups alternate each level, so the result is a DAG and no edge stays locked. `meshoptimizer` (npm, WASM) provides the meshlet builder, the border-locking simplifier with error output and a cluster partitioner, so METIS isn't needed. Normalise each group to a constant average triangle area before simplifying (scale-invariant error) and keep errors monotonic so the test `parentError > t && error ≤ t` gives a single cut. The cut is CPU + `WEBGL_multi_draw` in WebGL, or a compute pass writing an indirect list after the port (🧮). **Show: LOD error** (projected px). [Nanite]
 
-## Batch C: volumetric clouds
+## Batch C: volumetric clouds ✅ v0.11.0
+
+Shipped in TSL (`v0.11.0`, `src/clouds.ts`):
+- ✅ **C1:** `64³` RGBA8 Perlin-Worley + Nubis³ Alligator base shape volume, `32³` RGBA8 fine detail erosion volume, and `256²` tileable Horizon weather map baked at startup with `remap` erosion, cloud-type height gradients, anvil inflation, and wind-driven altitude skew (**Cloud coverage**, **Cloud type**, **Cloud detail noise: Alligator (Nubis³) / Perlin-Worley**).
+- ✅ **C2 + C7:** curved-Earth spherical-shell (`1.4–3.8 km`) adaptive ray-marcher with empty-space skipping, conservative scene-depth & below-horizon culling, blue-noise start jitter, 5-tap rising-stride sun light cone, aerial perspective, storm lightning flashes under heavy rain/coverage, and **Cloud scattering phase: Horizon (Nubis) / RDR2 / Ghost**.
+- ✅ **C3:** quarter-resolution (`W/4×H/4`) checkerboard march resolved into a half-res (`W/2×H/2`) ping-pong temporal reprojection history with `3×3` neighbourhood clamping (**Cloud layer: off / flat / volumetric**).
+- ✅ **C4 + C5:** `256²` top-down cloud transmittance shadow map (`±450 m`, ~15 Hz) projected onto terrain, plaza, and grass via `shaderfx` (**Cloud shadows on ground**), plus a lightweight 8-step `reflectionDome` shown strictly in water mirror & IBL probe captures.
+- ✅ **C6:** **Cloud fly-through** toggle cruising inside the sunlit `~2 km` cloud deck with near-plane fade, manual free-fly ceiling raised to `3.6 km`, and **Show → cloud cost** step heat map.
 
 Order follows Nubis³: build the volumes, march simply, add reprojection, then the lighting and speed-ups.
 

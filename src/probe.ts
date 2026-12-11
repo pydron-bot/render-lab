@@ -78,9 +78,11 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
     const crest = world.crestWater.mesh.visible;
     const water = world.water.visible;
     const cheap = world.cheapWater.visible;
+    const cloudDomePrev = world.clouds.reflectionDome.visible;
     world.crestWater.mesh.visible = false;
     world.water.visible = false;
     world.cheapWater.visible = true;
+    world.clouds.reflectionDome.visible = true;
     // As in the sky capture: no sun disc and a weaker halo (the sun's light comes from the directional light).
     const disc = su.showSunDisc.value, mie = su.mieCoefficient.value;
     su.showSunDisc.value = 0;
@@ -109,6 +111,7 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
     world.crestWater.mesh.visible = crest;
     world.water.visible = water;
     world.cheapWater.visible = cheap;
+    world.clouds.reflectionDome.visible = cloudDomePrev;
     hide.forEach((o, i) => { o.visible = vis[i]; });
   }
 
