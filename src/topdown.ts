@@ -22,13 +22,25 @@ export const TOPDOWN = 3;
 const TOPDOWN_GROUND = 4;
 
 const SPAN = 520; // m covered, centred on the plaza
-const RES = 2048; // ~0.25 m texels
+const RES = 2048; // ~0.25 m texels for occlusion bake
+const FALLBACK_RES = 512; // ~1 m texels for SSR off-screen height + colour fallback
 const CAM_Y = 300, NEAR = 1, FAR = 400;
+
+export interface TopDownFallback {
+  /** 512² HalfFloat texture: rgb = top-down lit colour, a = world top-surface height (m, -1000 outside). */
+  texture: THREE.Texture;
+  /** World-space span covered (m), centred at (0, 0). */
+  span: number;
+}
 
 export interface WorldOcclusion {
   uniforms: { uWaoOn: { value: number }; uWaoDebug: { value: number } };
-  /** Draw the height map and pre-bake the 2D occlusion texture (the world is static, so once). */
+  /** Baked top-down colour + height map for SSR's off-screen fallback chain. */
+  fallback: TopDownFallback;
+  /** Draw the height map and pre-bake the 2D occlusion + SSR fallback textures (the world is static, so once). */
   bake(renderer: THREE.WebGPURenderer, scene: THREE.Scene, hide: THREE.Object3D[], groundMeshes: THREE.Object3D[]): void;
+  /** Refresh the top-down fallback's lit colour when time of day / lighting changes (same cadence as IBL capture). */
+  refreshFallback(renderer: THREE.WebGPURenderer, scene: THREE.Scene, hide: THREE.Object3D[]): void;
   /** Make a lit node material read the pre-baked occlusion map. */
   addTo(material: THREE.NodeMaterial): void;
 }
@@ -63,10 +75,43 @@ export function buildWorldOcclusion(): WorldOcclusion {
   waoRT.texture.generateMipmaps = false;
   waoRT.texture.name = 'world occlusion';
 
+  // Compact 512² targets for SSR's top-down height-map fallback: height is kept once (1 MB), colour is refreshed only
+  // when lighting changes (same cadence as captureEnv), and both pack into `fallbackRT` (rgb = colour, a = height).
+  const topColorRT = new THREE.RenderTarget(FALLBACK_RES, FALLBACK_RES, { type: THREE.HalfFloatType });
+  topColorRT.texture.minFilter = topColorRT.texture.magFilter = THREE.LinearFilter;
+  topColorRT.texture.generateMipmaps = false;
+  topColorRT.texture.name = 'top-down: colour';
+
+  const heightSmallRT = new THREE.RenderTarget(FALLBACK_RES, FALLBACK_RES, { type: THREE.HalfFloatType, depthBuffer: false });
+  heightSmallRT.texture.minFilter = heightSmallRT.texture.magFilter = THREE.LinearFilter;
+  heightSmallRT.texture.generateMipmaps = false;
+  heightSmallRT.texture.name = 'top-down: height (512)';
+
+  const fallbackRT = new THREE.RenderTarget(FALLBACK_RES, FALLBACK_RES, { type: THREE.HalfFloatType, depthBuffer: false });
+  fallbackRT.texture.minFilter = fallbackRT.texture.magFilter = THREE.LinearFilter;
+  fallbackRT.texture.generateMipmaps = false;
+  fallbackRT.texture.name = 'top-down: SSR fallback';
+
   const depthToY = (d: THREE.Node<'float'>) => select(d.greaterThanEqual(1), float(-1000), float(CAM_Y - NEAR).sub(d.mul(FAR - NEAR)));
   const convertMat = new THREE.NodeMaterial();
   convertMat.fragmentNode = vec4(depthToY(texture(topDepthTex, uv()).x), 0, 0, 1);
   const convert = new THREE.QuadMesh(convertMat);
+
+  // Downsample 2048² heightRT once into 512² heightSmallRT so the large heightRT can still be freed after startup.
+  const copyHeightMat = new THREE.NodeMaterial();
+  copyHeightMat.fragmentNode = vec4(texture(heightRT.texture, uv()).r, 0, 0, 1);
+  const copyHeight = new THREE.QuadMesh(copyHeightMat);
+
+  // Pack finite-clamped top-down lit colour (.rgb) and world height (.a) into fallbackRT.
+  const packMat = new THREE.NodeMaterial();
+  packMat.fragmentNode = Fn(() => {
+    const c = texture(topColorRT.texture, uv()).rgb;
+    const t = c.r.add(c.g).add(c.b);
+    const safeC = select(t.greaterThanEqual(0).and(t.lessThan(1.0e30)), clamp(c, 0, 6.0), vec3(0));
+    const h = texture(heightSmallRT.texture, uv()).r;
+    return vec4(safeC, h);
+  })();
+  const packQuad = new THREE.QuadMesh(packMat);
 
   // Pre-bake pass: evaluates the exact 29-tap cover + horizon occlusion once per texel using the ground height at uv().
   const heights = heightRT.texture;
@@ -103,9 +148,34 @@ export function buildWorldOcclusion(): WorldOcclusion {
 
   const depthOnly = new THREE.MeshBasicNodeMaterial({ colorWrite: false });
   depthOnly.lights = false; // prevent MeshBasicNodeMaterial from triggering shadow passes during bake
+  const prevClearCol = new THREE.Color();
+  let heightReady = false;
+
+  function renderFallbackColor(renderer: THREE.WebGPURenderer, scene: THREE.Scene, hide: THREE.Object3D[]): void {
+    const vis = hide.map((o) => o.visible);
+    for (const o of hide) o.visible = false;
+    const restoreShadows = holdShadows(scene);
+    const prevTarget = renderer.getRenderTarget();
+    const prevAlpha = renderer.getClearAlpha();
+    renderer.getClearColor(prevClearCol);
+    try {
+      renderer.setRenderTarget(topColorRT);
+      renderer.setClearColor(0x000000, 0);
+      renderer.clear();
+      renderer.render(scene, cam);
+      renderer.setRenderTarget(fallbackRT);
+      packQuad.render(renderer);
+    } finally {
+      renderer.setClearColor(prevClearCol, prevAlpha);
+      renderer.setRenderTarget(prevTarget);
+      restoreShadows();
+      hide.forEach((o, i) => { o.visible = vis[i]; });
+    }
+  }
 
   return {
     uniforms: { uWaoOn, uWaoDebug },
+    fallback: { texture: fallbackRT.texture, span: SPAN },
     bake(renderer, scene, hide, groundMeshes) {
       const vis = hide.map((o) => o.visible);
       for (const o of hide) o.visible = false;
@@ -123,8 +193,11 @@ export function buildWorldOcclusion(): WorldOcclusion {
         scene.overrideMaterial = prevOverride;
         renderer.setRenderTarget(heightRT);
         convert.render(renderer);
+        renderer.setRenderTarget(heightSmallRT);
+        copyHeight.render(renderer);
         renderer.setRenderTarget(waoRT);
         bakeQuad.render(renderer);
+        heightReady = true;
       } finally {
         scene.overrideMaterial = prevOverride;
         renderer.setRenderTarget(prevTarget);
@@ -132,7 +205,8 @@ export function buildWorldOcclusion(): WorldOcclusion {
         for (const g of groundMeshes) g.layers.disable(TOPDOWN_GROUND);
         hide.forEach((o, i) => { o.visible = vis[i]; });
       }
-      // Free the temporary bake targets once the GPU submit has finished (~40 MB VRAM).
+      renderFallbackColor(renderer, scene, hide);
+      // Free the temporary 2048² bake targets once the GPU submit has finished (~40 MB VRAM).
       window.setTimeout(() => {
         topDepthTex.dispose();
         topRT.dispose();
@@ -141,8 +215,13 @@ export function buildWorldOcclusion(): WorldOcclusion {
         heightRT.dispose();
         depthOnly.dispose();
         convertMat.dispose();
+        copyHeightMat.dispose();
         bakeMat.dispose();
       }, 1500);
+    },
+    refreshFallback(renderer, scene, hide) {
+      if (!heightReady) return;
+      renderFallbackColor(renderer, scene, hide);
     },
     addTo(material) {
       // Single bilinear lookup into the pre-baked occlusion map, skipped entirely when worldAo is toggled off.

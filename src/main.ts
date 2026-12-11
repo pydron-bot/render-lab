@@ -120,7 +120,7 @@ function resize(): void {
 
 function rebuildPost(): void {
   post?.dispose();
-  post = buildPost(renderer, scene, camera, s, [grass.group]);
+  post = buildPost(renderer, scene, camera, s, [grass.group], wao.fallback);
 }
 
 // ---- shadows
@@ -499,16 +499,19 @@ function frame(): void {
   gpu.begin('main');
   post!.render();
   gpu.end();
-  // Reflections: recaptured when the sun has moved about a degree, or a setting changed. Done after the frame so the
-  // shadow maps it drew are there for a probe to see.
-  if (s.ibl && (envDirty || world.sunDir.distanceTo(lastEnvSun) > 0.017)) {
+  // Reflections & top-down SSR fallback colour: recaptured when the sun has moved about a degree, or a setting changed.
+  // Done after the frame so the shadow maps it drew are there for a probe to see.
+  if (envDirty || world.sunDir.distanceTo(lastEnvSun) > 0.017) {
     envDirty = false;
     lastEnvSun.copy(world.sunDir);
-    const mode = String(s.probe);
     gpu.begin('env');
-    if (mode.startsWith('scene, baked')) probe.bake(renderer, probe.home);
-    else if (mode.startsWith('scene, live')) probe.bake(renderer, camera.position);
-    else world.captureEnv(renderer);
+    if (s.ibl) {
+      const mode = String(s.probe);
+      if (mode.startsWith('scene, baked')) probe.bake(renderer, probe.home);
+      else if (mode.startsWith('scene, live')) probe.bake(renderer, camera.position);
+      else world.captureEnv(renderer);
+    }
+    wao.refreshFallback(renderer, scene, [grass.group, world.particles, mud.wheel]);
     gpu.end();
   }
 

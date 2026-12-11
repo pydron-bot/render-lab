@@ -4,6 +4,14 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.7.1 — 2026-12-11
+Nature plan Batch A1 complete: full hierarchical SSR, fallback chain, roughness & VRRT.
+- **Hierarchical min-depth march (`src/hiz.ts`):** builds a 5-level half-float linear `(minZ, maxZ)` depth pyramid (`1/2 → 1/32` of screen, zero texture-feedback hazards) and walks it with a stackless closest-HZB traversal — leaping empty space in large strides while descending to mip 0 so thin occluders (lamp poles, pillars, bench legs) aren't skipped, followed by 5 binary-search + 1 secant refinement step on full-res depth.
+- **Per-pixel roughness, cone jitter & variable ray count:** packs `(reflectivity, effectiveRoughness)` into the pre-pass MRT (`SurfaceSsrNode`, zero extra targets). Surfaces rougher than `0.55` skip tracing; glossy surfaces shrink ray length with roughness, jitter inside a GGX roughness cone, and trace 2 rays when disoccluded (`historyCount < 3`) dropping to 1 ray once converged (CoD VRRT). Added reflectivity on the PBR chart's metallic spheres so the roughness progression is directly visible.
+- **Top-down height-map fallback (`src/topdown.ts`):** keeps a compact `512×512` baked `(litColor.rgb, worldHeight)` map (refreshed only when lighting changes, 0 per-frame cost). Unoccluded screen-space misses resume in world space from their last visible sample to reflect off-screen hills, trees and colonnade; hidden rays still fail dark.
+- **DFG demodulation, luminance compression & firefly clamp:** clamps per-sample fireflies, compresses HDR luminance (`L^0.625`) before temporal accumulation and decompresses (`L^1.6`) after depth-aware upsampling, then modulates at full resolution by analytic `DFGApprox`.
+- **Show → SSR hits** now colour-codes every source: hit UV = screen hit, cyan = top-down height-map fallback, deep blue = probe/sky miss, purple = roughness early-out, black = non-reflective.
+
 ## 0.7.0 — 2026-12-11
 Nature plan Batch A, part 1: the SSR banding fix (A1, core).
 - **SSR quality: refined / three.js** (Camera & post-processing). "Refined", the new default, is Render Lab's own trace (`src/ssr.ts`) in place of three's `SSRNode`, which marches one pixel per step and takes the first sample behind the depth buffer, so reflections across the wet plaza broke into sliding stair-step bands. The refined trace:

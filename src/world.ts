@@ -399,6 +399,7 @@ export function buildWorld(): World {
         ? new THREE.MeshStandardNodeMaterial({ color: 0xffc46b, metalness: 1, roughness: rough })
         : new THREE.MeshStandardNodeMaterial({ color: 0xb02a22, metalness: 0, roughness: rough });
       const legacy = skyLit(new THREE.MeshPhongNodeMaterial({ color: m.color, shininess: Math.max(2, 120 * (1 - rough) ** 2), specular: row === 0 ? 0xffc46b : 0x333333 }));
+      if (row === 0) m.userData.reflectivity = legacy.userData.reflectivity = float(0.85);
       const s = new THREE.Mesh(sphere, m);
       s.position.set(-9.2 + i * 0.88, PLAZA_TOP + 0.84, -1.45 + row * 0.9);
       s.castShadow = s.receiveShadow = true;

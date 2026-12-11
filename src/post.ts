@@ -11,7 +11,7 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  abs, clamp, convertToTexture, dot, exp, Fn, float, fract, getViewPosition, If, length, log2, Loop, max, mix, mrt, normalView,
+  abs, clamp, convertToTexture, dot, exp, Fn, float, fract, getViewPosition, If, length, log2, Loop, max, min, mix, mrt, normalView,
   output, pass, pow, renderOutput, screenUV, select, sin, smoothstep, step, uniform, vec2, vec3, vec4, velocity,
 } from 'three/tsl';
 import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
@@ -26,7 +26,8 @@ import type { Settings } from './features';
 import { EnergyBloomNode } from './bloom';
 import { holdShadows, NO_DEPTH } from './world';
 import { advanceBlueNoise } from './bluenoise';
-import { RefinedSSRNode, type SSRDebug } from './ssr';
+import { dfgApprox, RefinedSSRNode, type SSRDebug } from './ssr';
+import type { TopDownFallback } from './topdown';
 import { VolShadow, VolumetricLightNode, volumetricFull, type VolUniforms } from './volumetric';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
@@ -91,17 +92,33 @@ function finite(c: N, cap: number): N {
   return vec4(select(m.greaterThan(cap), rgb.mul(float(cap).div(m)), rgb) as N, 1);
 }
 
-/** A material's SSR reflectivity (its `userData.reflectivity` node, or none), for the scene pass's MRT. */
-class ReflectivityNode extends THREE.Node {
-  static get type(): string { return 'ReflectivityNode'; }
-  constructor() { super('float'); }
+/** A material's SSR surface properties (`.r` = reflectivity, `.g` = effective roughness), for the pre-pass MRT. */
+class SurfaceSsrNode extends THREE.Node {
+  static get type(): string { return 'SurfaceSsrNode'; }
+  constructor() { super('vec4'); }
   setup(builder: THREE.NodeBuilder): N {
-    const r = (builder.material as THREE.Material | null)?.userData?.reflectivity as N | undefined;
-    return r ?? float(0);
+    const mat = builder.material as (THREE.Material & {
+      roughness?: number; roughnessNode?: N; clearcoat?: number; clearcoatRoughness?: number;
+    }) | null;
+    const refl = (mat?.userData?.reflectivity as N | undefined) ?? float(0);
+    let rough: N;
+    if (mat && typeof mat.clearcoat === 'number' && mat.clearcoat > 0.5) {
+      rough = float(mat.clearcoatRoughness ?? 0.04);
+    } else if (mat?.roughnessNode) {
+      rough = float(mat.roughnessNode);
+    } else if (mat && typeof mat.roughness === 'number') {
+      rough = float(mat.roughness);
+    } else {
+      rough = float(1);
+    }
+    return vec4(refl, clamp(rough, 0.02, 1), 0, 1);
   }
 }
 
-export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings, volHide: THREE.Object3D[] = []): Post {
+export function buildPost(
+  renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings,
+  volHide: THREE.Object3D[] = [], topFallback: TopDownFallback | null = null,
+): Post {
   // Show → shader features is an overlay panel on the normal image, world occlusion is drawn by the materials, and
   // history length replaces the finished image at the end (or shows it, when no history is running).
   const view = ['shader features', 'history length', 'world occlusion'].includes(String(s.view)) ? 'final' : String(s.view);
@@ -149,7 +166,7 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
     prePass.setLayers(layers);
     if (needNormal || ssrOn) {
       const pre: Record<string, N> = { output: vec4(normalView, 1) };
-      if (ssrOn) pre.reflectivity = new ReflectivityNode();
+      if (ssrOn) pre.reflectivity = new SurfaceSsrNode();
       prePass.setMRT(mrt(pre));
     } else {
       // When neither GTAO, SSR nor normals view is active, skip normal shading (POM, mud slopes) in the pre-pass.
@@ -175,22 +192,25 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   const uVolMat = uniform(new THREE.Matrix4()), uVolStrength = uniform(0);
   const vu: VolUniforms = { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos, sunDir: uSunDir, sunCol: uSunCol, density: uDensity, volMat: uVolMat, strength: uVolStrength };
 
-  // ---- screen-space reflections, refined (ssr.ts): our own trace, half res + history, premultiplied by its
-  // confidence. The frame is blended toward the reflection by reflectivity × confidence × the same grazing term as
-  // three's below, so the two qualities differ only in how they trace.
+  // ---- screen-space reflections, refined (ssr.ts): Hi-Z closest-depth trace at half res, roughness-driven ray
+  // length & smoothness early-out, variable ray count (VRRT), top-down height-map fallback on misses, firefly clamp
+  // + L^0.625 luminance compression through TemporalHistory, then modulated here by analytic DFGApprox.
   let ssrRefinedNode: RefinedSSRNode | null = null;
   if (ssrOn && ssrRefined) {
-    const refl = prePass!.getTextureNode('reflectivity') as N;
+    const surf = prePass!.getTextureNode('reflectivity') as N;
     const ssrInput = own(convertToTexture(finite(color, 3)));
     ssrRefinedNode = own(new RefinedSSRNode({
-      color: ssrInput, depth: depthOf(), normal: normal!, reflectivity: refl, camera, projInv: uProjInv, camWorld: uCamWorld, debug: ssrDebug,
+      color: ssrInput, depth: depthOf(), normal: normal!, surface: surf, fallback: topFallback,
+      camera, projInv: uProjInv, camWorld: uCamWorld, debug: ssrDebug,
     }));
     const sr = ssrRefinedNode as N, c = color;
     color = ssrDebug !== 'off' ? vec4(sr.rgb, 1) : Fn(() => {
       const vp = getViewPosition(screenUV, depthOf().r, uProjInv).toVar();
-      const I = vp.normalize().toVar(), Nn = normal!.rgb.normalize().toVar();
-      const R = I.sub(Nn.mul(dot(I, Nn).mul(2)));
-      const w = clamp(refl.r.mul(dot(I, R).add(1).div(2)), 0, 1).toVar();
+      const V = vp.negate().normalize().toVar(), Nn = normal!.rgb.normalize().toVar();
+      const ndotv = max(dot(Nn, V), 0.001).toVar();
+      const sf = surf.rg.toVar();
+      const ab = dfgApprox(clamp(sf.g, 0.02, 1), ndotv);
+      const w = clamp(sf.r.mul(ab.x).add(ab.y.mul(min(sf.r.mul(4), 1))), 0, 1).toVar();
       return vec4(c.rgb.mul(float(1).sub(w.mul(sr.a))).add(sr.rgb.mul(w)), c.a);
     })();
   }
