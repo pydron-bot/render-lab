@@ -13,9 +13,9 @@ Features for Render Lab drawn from Red Dead Redemption 2's renderer.
 | Most static lights use baked shadow cubemaps; live shadows only near the player | **Point-light shadows**: off / one live / all baked / all live | ✅ v0.3.0 |
 | Spot shadow maps in three resolution pools by distance (512 / 1024 / 2048) | **Shadow detail by distance** (1024 / 512 / 256) | ✅ v0.3.0 |
 | Sun/moon: 4-cascade CSM (1024² tiles in a 1024×4096 atlas), as in GTA V | Cascaded shadows (4 cascades) + **Stagger far cascades** | ✅ v0.1.0 / v0.3.0 |
-| Per-frame environment cubemap from the camera: thin G-buffer, static opaque objects only, low LODs, split-sum prefiltering | Local reflection probe (see batch 2) | ⏳ planned |
-| Baked large-scale AO (plus a top-down world lightmap) combined with screen-space AO for small scale | Top-down world occlusion (see batch 2) | ⏳ planned |
-| Bloom: no threshold, 7 mips, 13-tap downsample, 3×3 tent upsample (Call of Duty: Advanced Warfare), blended with a bloom-intensity mask | Energy-conserving bloom (see batch 2) | ⏳ planned |
+| Per-frame environment cubemap from the camera: thin G-buffer, static opaque objects only, low LODs, split-sum prefiltering | **Reflection probe**: sky only / scene baked at the plaza / scene live from the camera, one face a frame | ✅ v0.4.0 |
+| Baked large-scale AO (plus a top-down world lightmap) combined with screen-space AO for small scale | **Top-down world occlusion**, combined with GTAO | ✅ v0.4.0 |
+| Bloom: no threshold, 7 mips, 13-tap downsample, 3×3 tent upsample (Call of Duty: Advanced Warfare), blended with a bloom-intensity mask | **Bloom: energy-conserving** (vs threshold) | ✅ v0.4.0 |
 | G-buffer: albedo, normals, f0/smoothness/metalness, cavity, velocity, baked AO; reversed-Z depth | G-buffer debug views | 💡 candidate |
 | Screen-space velocity buffer for motion blur (and TAA) | Per-object motion vectors | 💡 candidate |
 | Translucents forward-shaded after the deferred pass, back to front, thick ones drawn back faces then front faces | Transparency sorting demo | 💡 candidate |
@@ -30,11 +30,11 @@ Features for Render Lab drawn from Red Dead Redemption 2's renderer.
 3. **Baked vs live lamp shadows.** Per-light `shadow.autoUpdate`; baked maps draw once.
 4. **Shadow detail by distance + staggered far cascades.** Lamp shadow tiers by camera distance; CSM cascades 2–3 refresh every 4th frame on alternating frames.
 
-## Batch 2: planned
+## Batch 2: done (v0.4.0)
 
-1. **Local reflection probe.** A `CubeCamera` near the plaza renders the surroundings (static, opaque, low detail), filtered with PMREM, so reflections show the real scene instead of only sky. Options: sky only / probe baked once / probe updated one face per frame, which shows RDR2's amortisation.
-2. **Top-down world occlusion.** Render the scene once from above into a height map. Ground shaders darken where something is overhead (forest floor, under the colonnade), the large-scale occlusion screen-space AO cannot see. Combine with GTAO.
-3. **Energy-conserving bloom.** CoD:AW-style mip chain: 13-tap downsample, tent upsample, no threshold, small mix. A toggle compares it with threshold bloom; this replaces the day/night threshold juggling.
+1. **Reflection probe.** `src/probe.ts`. A 128 px cube map of the scene (no grass, particles, sprites or mirror water) prefiltered with PMREM and used as the scene's environment. "Baked" draws it at the plaza centre after the frame (so it sees that frame's shadow maps) and again when the sun moves; "live" follows the camera and draws one face a frame, prefiltering every 6th. Faces are drawn in full float and clamp-copied to half float before the prefilter: the sun's highlight in a mirror-like puddle overflows half float, and the prefilter spreads the infinity into white glare and black NaN holes.
+2. **Top-down world occlusion.** `src/topdown.ts`. The scene is drawn once from straight above (520 m square, 2048², every tree as a solid low-poly model on a bake-only layer) and the depth is converted to a filterable half-float height map. Terrain, plaza and grass shaders take 5 "cover" taps (something overhead) and 8 directions × 3 distances of "horizon" taps, and dim their indirect light (ambient and reflections) by the result. Show → world occlusion paints it.
+3. **Energy-conserving bloom.** `src/bloom.ts`. Seven half-size levels: 13-tap downsample (Karis-weighted on the first level against fireflies), 3×3 tent upsample added onto each bigger level, the sum mixed into the frame at 6%. Needs real HDR: the HDR clamp before bloom rises from 3 to 60 in this mode, and lamp heads and the neon are brighter (bulbs are far brighter than lit walls). Bloom is now off / threshold / energy-conserving.
 
 ## Candidates (not scheduled)
 

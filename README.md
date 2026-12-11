@@ -22,6 +22,9 @@ npm run typecheck
 | `src/trees.ts` | Forest: LOD, impostors, instancing |
 | `src/grass.ts` | Chunked instanced grass with wind |
 | `src/mud.ts` | Deformable mud (deformation map) |
+| `src/bloom.ts` | Energy-conserving bloom (CoD:AW mip chain) |
+| `src/probe.ts` | Scene reflection probe (baked / live one face a frame) |
+| `src/topdown.ts` | Top-down world occlusion (height map from above) |
 | `src/post.ts` | Post chain: GTAO, SSR, TAA/SMAA/FXAA, fog + volumetrics, god rays, motion blur, DoF, bloom, grade |
 | `src/ui.ts` | Top bar and settings panel |
 | `src/main.ts` | Renderer, settings → scene wiring, frame loop |

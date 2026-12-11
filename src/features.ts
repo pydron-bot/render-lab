@@ -72,6 +72,10 @@ export const GROUPS: Group[] = [
         what: 'Darkens creases, corners and contact points where ambient light can\'t reach, worked out from the depth buffer each frame (ground-truth AO). Grounds objects; without it things look pasted on.',
         seen: 'SSAO / HDAO / HBAO+ in GTA V, RDR2; GTAO in many modern games.', cost: 'high',
         costWhy: 'Many depth samples per pixel plus a denoise blur.' },
+      { key: 'worldAo', label: 'Top-down world occlusion', kind: 'toggle',
+        what: 'Large-scale ambient occlusion from a height map of the world drawn once from straight above. Each ground pixel checks whether something is overhead (a tree crown, the colonnade\'s beam) and how high the world rises around it, and dims its sky light to match. The forest floor and the strip under the colonnade darken, which screen-space AO cannot do: it only sees a metre or so, and only what is on screen. Try Show → world occlusion.',
+        seen: 'RDR2 combines baked large-scale AO and a top-down world map with its screen-space AO. Far Cry, Ghost Recon and Horizon keep top-down height or occlusion maps of the world around the player for the same reason.', cost: 'low',
+        costWhy: 'One depth render from above, done once (the world is static), then ~30 texture reads per ground pixel.' },
       { key: 'lamps', label: 'Dynamic lights', kind: 'toggle',
         what: 'Six real point lights in the plaza\'s lamps (they come on at dusk). Each real light costs shader work on every pixel it might touch.',
         seen: 'Street lights, muzzle flashes, car headlights.', cost: 'medium',
@@ -237,8 +241,8 @@ export const GROUPS: Group[] = [
   {
     name: 'Debug views',
     controls: [
-      { key: 'view', label: 'Show', kind: 'select', options: ['final', 'wireframe', 'normals', 'depth', 'AO only'],
-        what: 'Look behind the curtain: the triangles, the surface normals the lighting uses, the depth buffer many effects read, or the ambient occlusion alone.' },
+      { key: 'view', label: 'Show', kind: 'select', options: ['final', 'wireframe', 'normals', 'depth', 'AO only', 'world occlusion'],
+        what: 'Look behind the curtain: the triangles, the surface normals the lighting uses, the depth buffer many effects read, or the ambient occlusion alone. "World occlusion" paints the ground with the top-down occlusion (white open, black covered).' },
     ],
   },
 ];
@@ -247,7 +251,7 @@ export type Settings = Record<string, number | boolean | string>;
 
 export const DEFAULTS: Settings = {
   hour: 17.6, timeFlow: false, rain: 0.35, wind: 1, autoRotate: true,
-  pbr: true, ibl: true, probe: 'scene, baked', shadows: 'soft (PCF)', csm: false, ao: true, lamps: true, lampShadows: 'off', shadowLod: true, cascadeStagger: false, lodLights: true,
+  pbr: true, ibl: true, probe: 'scene, baked', shadows: 'soft (PCF)', csm: false, ao: true, worldAo: true, lamps: true, lampShadows: 'off', shadowLod: true, cascadeStagger: false, lodLights: true,
   sky: true, clouds: true, fog: true, volumetric: false, godrays: true, flare: true,
   normalMaps: true, pom: true, clearcoat: true, transmission: true, sheen: true, aniso: 'max', mipmaps: true,
   instancing: true, lod: true, impostors: true, lodColours: false, grass: 0.7, grassLod: true, culling: true, windAnim: true,

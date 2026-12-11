@@ -7,6 +7,7 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { heightAt, LAKE, NO_DEPTH, PLAZA_HALF } from './world';
 import { hash2 } from './tex';
+import { TOPDOWN } from './topdown';
 
 function coloured(g: THREE.BufferGeometry, col: THREE.Color, vary = 0): THREE.BufferGeometry {
   const n = g.attributes.position.count;
@@ -126,6 +127,12 @@ export function buildForest(renderer: THREE.WebGLRenderer): Forest {
     group.add(m);
     return m;
   });
+  // Every tree as a solid low-poly model, seen only by the top-down occlusion map (the far ones are cards otherwise).
+  const occluder = new THREE.InstancedMesh(lod1, mat1, N);
+  spots.forEach((m, i) => occluder.setMatrixAt(i, m));
+  occluder.layers.set(TOPDOWN);
+  occluder.frustumCulled = false;
+  group.add(occluder);
   // One-object-per-tree mode: a pool of plain meshes (nearest trees only, it gets slow fast).
   const POOL = 1500;
   const pool: THREE.Mesh[] = [];

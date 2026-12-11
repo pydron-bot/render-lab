@@ -25,6 +25,7 @@ import { buildForest } from './trees';
 import { buildGrass } from './grass';
 import { buildMud } from './mud';
 import { buildProbe } from './probe';
+import { buildWorldOcclusion } from './topdown';
 import { buildPost, CHAIN_KEYS, renderDepth, renderVolShadow, type Post } from './post';
 import { buildUi } from './ui';
 
@@ -74,6 +75,12 @@ const grass = buildGrass();
 scene.add(grass.group);
 world.textures.push(forest.impostorMat.map!);
 const mud = buildMud(renderer, scene, camera, controls);
+// Top-down world occlusion: one height map of the world from above, read by the ground, the plaza and the grass.
+const wao = buildWorldOcclusion();
+for (const [mesh, a, b] of world.dual) if (mesh.name === 'terrain') { wao.addTo(a); wao.addTo(b); }
+wao.addTo(world.plazaMat);
+wao.addTo(grass.material);
+wao.bake(renderer, scene, [grass.group, world.particles]);
 // The reflection probe leaves out the small and see-through things (as RDR2's does).
 const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor]);
 
@@ -201,6 +208,12 @@ function apply(key: string): void {
       break;
     case 'probe':
       envDirty = true;
+      break;
+    case 'worldAo':
+      wao.uniforms.uWaoOn.value = v ? 1 : 0;
+      break;
+    case 'view':
+      wao.uniforms.uWaoDebug.value = v === 'world occlusion' ? 1 : 0;
       break;
     case 'shadows': {
       const off = v === 'off';
@@ -535,4 +548,4 @@ world.captureEnv(renderer);
 requestAnimationFrame(frame);
 
 // A handle for poking from the console.
-Object.assign(window, { td: { s, world, camera, controls, renderer, apply, get post() { return post; } } });
+Object.assign(window, { td: { s, world, camera, controls, renderer, apply, wao, probe, get post() { return post; } } });

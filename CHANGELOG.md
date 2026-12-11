@@ -4,6 +4,13 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.4.0 — 2026-12-11
+RDR2 batch 2, and a new plan.
+- **Reflection probe** (Lighting): sky only / scene, baked / scene, live (1 face/frame). Metal, the knot and wet stone reflect the plaza, trees and hills instead of only the sky. Medium and High bake it, Ultra runs it live.
+- **Top-down world occlusion** (Lighting): a height map of the world from above darkens the forest floor, the strip under the colonnade and valleys, the large-scale AO that GTAO cannot see. New debug view: Show → world occlusion.
+- **Bloom** is now off / threshold / energy-conserving. Energy-conserving (CoD:AW and RDR2: no threshold, 7 levels) is the default; lamp heads and neon are brighter to match. Saved on/off settings carry over.
+- New plan: [docs/NATURE.md](docs/NATURE.md): water and a boat, the SSR banding fix, foliage and smooth LOD transitions, volumetric clouds, surface detail, and notes on WebGPU.
+
 ## 0.3.0 — 2026-12-10
 RDR2 batch 1, from the [RDR2 frame study](https://imgeself.github.io/posts/2020-06-19-graphics-study-rdr2/).
 - **Deformable mud**: a deformation-map patch west of the plaza; a rolling cart wheel leaves ruts with pushed-up ridges, drag on the mud to draw your own, rain pools in deep ruts.
