@@ -52,7 +52,8 @@ export function heightAt(x: number, z: number): number {
 /** Sun direction for an hour (0..24): sets toward +z (over the lake), noon high to the +x side. */
 export function sunFor(hour: number, out = new THREE.Vector3()): THREE.Vector3 {
   const t = ((hour - 12) / 12) * Math.PI;
-  const el = THREE.MathUtils.degToRad(62 * Math.cos(t) + 4);
+  // Peaks at 46°: a high summer sun hides every shadow under its caster, so the demo keeps it lower (games often do).
+  const el = THREE.MathUtils.degToRad(42 * Math.cos(t) + 4);
   return out.set(Math.cos(t) * Math.cos(el), Math.sin(el), Math.sin(t) * Math.cos(el)).normalize();
 }
 
@@ -305,8 +306,8 @@ export function buildWorld(): World {
       }`,
   });
 
-  const stone = new THREE.MeshStandardMaterial({ color: 0xcfc6b4, roughness: 0.7 });
-  const stoneLegacy = new THREE.MeshPhongMaterial({ color: 0xcfc6b4, shininess: 8 });
+  const stone = new THREE.MeshStandardMaterial({ color: 0xaaa293, roughness: 0.7 });
+  const stoneLegacy = new THREE.MeshPhongMaterial({ color: 0xaaa293, shininess: 8 });
   csmMaterials.push(stone);
   const addStone = (geo: THREE.BufferGeometry, x: number, y: number, z: number) => {
     const m = new THREE.Mesh(geo, stone);
@@ -527,7 +528,14 @@ export function buildWorld(): World {
     captureEnv(renderer) {
       pmrem ??= new THREE.PMREMGenerator(renderer);
       envRT?.dispose();
+      // Capture the sky WITHOUT the sun disc and with a weaker sun halo: the sun's own light comes from the
+      // shadow-casting directional light. Left in, its energy lands in the (unshadowed) sky fill and washes shadows out.
+      const disc = su.showSunDisc.value, mie = su.mieCoefficient.value;
+      su.showSunDisc.value = 0;
+      su.mieCoefficient.value = mie * 0.25;
       envRT = pmrem.fromScene(envScene, 0, 0.1, 5000);
+      su.showSunDisc.value = disc;
+      su.mieCoefficient.value = mie;
       scene.environment = envRT.texture;
     },
     update(dt, time, camera, hour) {
@@ -542,7 +550,8 @@ export function buildWorld(): World {
       const keyDir = w.night > 0.5 ? moonDir : sunDir;
       // Sun colour: white high, orange low, red at the horizon.
       sunCol.setRGB(1, 0.55 + 0.45 * smooth(0.0, 0.5, el), 0.25 + 0.75 * smooth(0.02, 0.6, el));
-      const sunI = 2.4 * smooth(-0.04, 0.12, el);
+      const sunI = 3.0 * smooth(-0.04, 0.12, el);
+      scene.environmentIntensity = 0.85;
       if (w.night > 0.5) {
         sun.color.setRGB(0.55, 0.65, 1.0);
         sun.intensity = 0.22 * smooth(0.5, 1, w.night);

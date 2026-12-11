@@ -373,11 +373,11 @@ function frame(): void {
     const day = 1 - night;
     u.uFogCol.value.setRGB(0.42, 0.5, 0.62).lerp(new THREE.Color(0.55, 0.42, 0.33), smooth(0.35, 0.03, el)).multiplyScalar(0.025 + 0.9 * day);
     u.uSunCol.value.copy(world.sun.color).multiplyScalar(day * smooth(-0.05, 0.1, el) * 0.8);
-    u.uDensity.value = 0.003 + 0.005 * Number(s.rain);
+    u.uDensity.value = 0.0015 + 0.003 * Number(s.rain);
   }
   if (p.bloom) {
     // By day only the truly hot things bloom (sun glare on wet stone would smear everywhere); at night lamps and neon do.
-    p.bloom.threshold = THREE.MathUtils.lerp(1.8, 0.75, night);
+    p.bloom.threshold = THREE.MathUtils.lerp(2.4, 0.75, night);
     p.bloom.strength = THREE.MathUtils.lerp(0.45, 0.7, night);
   }
   if (p.godrays) {

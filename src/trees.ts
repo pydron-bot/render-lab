@@ -83,6 +83,14 @@ export function buildForest(renderer: THREE.WebGLRenderer): Forest {
   };
   const card = mergeGeometries([quad(0), quad(Math.PI / 2)])!;
   const impostorMat = new THREE.MeshStandardMaterial({ map: rt.texture, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.95 });
+  // Light the card like the side of a tree that faces the viewer (half up, half toward the camera), whichever side
+  // of the card is showing: a flat up-normal glares at noon, and DoubleSide flips it to face down from behind.
+  impostorMat.onBeforeCompile = (shader) => {
+    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
+      normal = normalize( mix( normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz ), normalize( vViewPosition ), 0.6 ) );
+      nonPerturbedNormal = normal;`);
+  };
+  impostorMat.customProgramCacheKey = () => 'impostor';
   const mat0 = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
   const mat1 = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
 
@@ -142,7 +150,7 @@ export function buildForest(renderer: THREE.WebGLRenderer): Forest {
       const near = o.lod ? 45 : 1e9, mid = o.impostors ? 120 : 1e9;
       mat0.color.set(o.lodColours ? 0x66ff66 : 0xffffff);
       mat1.color.set(o.lodColours ? 0xffee44 : 0xffffff);
-      impostorMat.color.set(o.lodColours ? 0xff5544 : 0x9a9a9a);
+      impostorMat.color.set(o.lodColours ? 0xff5544 : 0xb0b0b0);
       for (const m of meshes) m.frustumCulled = false;
       if (o.instancing) {
         poolGroup.visible = false;
