@@ -377,6 +377,7 @@ export function buildCrestWater(
   const uCausticsIntensity = uniform(1);
   const uMeshCenter = uniform(new THREE.Vector2(LAKE.x, LAKE.z));
   const uFocus = uniform(new THREE.Vector2(LAKE.x, LAKE.z));
+  const uCamUnderwater = uniform(0);
 
   for (let i = 0; i < CASCADES; i++) {
     const rt = new THREE.RenderTarget(SIM_RES, SIM_RES, { type: THREE.HalfFloatType, depthBuffer: false });
@@ -794,26 +795,39 @@ export function buildCrestWater(
     const outAlpha = clamp(float(1).sub(bedVis), 0, 1).mul(shoreFade).toVar();
 
     // ---- Underside of water surface (viewed from submerged camera): Snell's window + Total Internal Reflection!
-    // Water IOR ≈ 1.333 → critical angle θ_c ≈ 48.6° (cos θ_c ≈ 0.661). Looking steeply upward opens a bright
-    // refracting window to the sky & sun; grazing angles reflect the deep turquoise lakebed via TIR.
+    // Water IOR ≈ 1.333 → critical angle θ_c ≈ 48.6° (cos θ_c ≈ 0.661). Steep wave facets organically fracture
+    // Snell's window into blazing sky/sunlight pockets surrounded by glossy deep sapphire-teal TIR liquid mirrors.
     If(frontFacing.not(), () => {
-      const NnUnder = Nn.negate();
+      const NnUnder = normalize(vec3(Nn.x.mul(-1.9), Nn.y.negate(), Nn.z.mul(-1.9))).toVar();
       const cosU = max(dot(NnUnder, V), 0.001).toVar();
-      const tir = smoothstep(0.73, 0.55, cosU).toVar();
-      const sunUpU = smoothstep(-0.04, 0.16, uSunDir.y).mul(float(1).sub(uNight));
-      // Refracted sky/sun caustic shimmer right across Snell's window.
-      const winSun = pow(max(dot(V.negate().add(Nn.mul(0.28)).normalize(), uSunDir), 0), 28.0).mul(2.4)
-        .add(pow(max(dot(V.negate().add(Nn.mul(0.22)).normalize(), uSunDir), 0), 5.0).mul(0.32));
+      // Fixed WGSL smoothstep (edge0 < edge1): 0 inside Snell's window, 1 outside in Total Internal Reflection.
+      const tir = float(1.0).sub(smoothstep(0.56, 0.72, cosU)).toVar();
+      const sunUpU = smoothstep(-0.04, 0.16, uSunDir.y).mul(float(1).sub(uNight)).toVar();
+
+      // Inside Snell's window: bright refracted sky-blue dome + blazing sunburst + liquid-mercury critical rim.
+      const winDir = normalize(V.negate().add(Nn.mul(0.34))).toVar();
+      const winSunDot = max(dot(winDir, uSunDir), 0.0).toVar();
+      const winSun = pow(winSunDot, 48.0).mul(6.5)
+        .add(pow(winSunDot, 7.0).mul(0.95));
+      // Razor-sharp bright silver-cyan caustic glint right along the 48.6° critical-angle wave boundary.
+      const critRim = exp(abs(cosU.sub(0.65)).mul(-18.0)).mul(0.65).mul(float(0.35).add(sunUpU.mul(0.65)));
       const windowGlow = uSunCol.mul(winSun).mul(sunUpU)
-        .add(uSkyCol.mul(0.16).mul(float(1).sub(uNight)))
+        .add(vec3(0.28, 0.74, 0.96).mul(float(0.22).add(sunUpU.mul(0.34))).mul(float(1).sub(uNight)))
+        .add(vec3(0.70, 0.95, 1.0).mul(critRim))
         .add(foamCol.mul(foam.mul(0.35)));
-      // Total Internal Reflection: liquid silver-turquoise wave underside reflecting deep water + sunlit ripples.
-      const rippleRim = pow(float(1).sub(cosU), 1.6);
-      const tirBase = mix(deepTint.mul(1.9), shallowTint.mul(2.4), rippleRim)
-        .add(uSkyCol.mul(0.14).mul(float(1).sub(uNight)).mul(rippleRim))
-        .add(uSunCol.mul(pow(max(dot(NnUnder, H), 0), 36.0).mul(0.55).mul(sunUpU)));
+
+      // Total Internal Reflection: 100% opaque glossy deep sapphire/ocean-teal liquid ceiling reflecting underwater depths.
+      const rippleLift = pow(clamp(float(1).sub(cosU), 0, 1), 1.35).toVar();
+      const tirSpec = pow(max(dot(NnUnder, H), 0), 54.0).mul(1.8).mul(sunUpU);
+      const tirBase = mix(vec3(0.004, 0.048, 0.11), vec3(0.014, 0.22, 0.34), rippleLift)
+        .mul(float(0.26).add(sunUpU.mul(0.84)))
+        .add(vec3(0.48, 0.90, 1.0).mul(critRim.mul(0.95)))
+        .add(uSunCol.mul(tirSpec));
+
       const underCol = mix(windowGlow, tirBase, tir).mul(shoreFade);
-      const underAlpha = mix(float(0.14).add(foam.mul(0.35)), float(0.86), tir).mul(shoreFade);
+      // Outside Snell's window (tir → 1), Total Internal Reflection is physically 100% opaque so dry land/trees
+      // above water never ghost through the shimmering liquid ceiling.
+      const underAlpha = mix(float(0.16).add(foam.mul(0.35)), float(1.0), tir).mul(shoreFade);
       finalAdd.assign(underCol);
       outAlpha.assign(underAlpha);
     });
@@ -901,12 +915,29 @@ export function buildCrestWater(
                 const inBox = cuv.x.greaterThanEqual(0).and(cuv.y.greaterThanEqual(0)).and(cuv.x.lessThanEqual(1)).and(cuv.y.lessThanEqual(1));
                 If(inBox, () => {
                   const caust = causticsTexNode.sample(clamp(cuv, 0, 1)).level(float(0)).rgb;
-                  // Combine geometric refracted caustics with subtle animated caustic web on sunlit shallows only.
-                  const w1 = fxNoise(positionWorld.xz.mul(1.7).add(vec2(uTime.mul(0.32), uTime.mul(-0.20))));
-                  const w2 = fxNoise(positionWorld.xz.mul(2.5).sub(vec2(uTime.mul(0.24), uTime.mul(0.29))));
-                  const web = pow(float(1).sub(clamp(abs(w1.sub(w2)).mul(2.2), 0, 1)), 5.0);
-                  const fade = smoothstep(0.10, 0.52, subDepth).mul(smoothstep(2.1, 0.45, subDepth));
-                  out.addAssign(caust.mul(0.35).add(uSunCol.mul(web).mul(0.11)).mul(fade).mul(uCausticsIntensity));
+                  // Dual-scale animated caustic ridge web with subtle chromatic dispersion (warm sunlit gold + cyan fringe).
+                  const wpC = positionWorld.xz;
+                  const driftA = vec2(uTime.mul(0.30), uTime.mul(-0.18));
+                  const driftB = vec2(uTime.mul(-0.22), uTime.mul(0.27));
+                  const ridgeAt = (p: N) => {
+                    const w1 = fxNoise(p.mul(1.35).add(driftA));
+                    const w2 = fxNoise(p.mul(2.15).add(driftB));
+                    const rA = pow(float(1).sub(clamp(abs(w1.sub(w2)).mul(2.4), 0, 1)), 4.5);
+                    const w3 = fxNoise(p.mul(2.85).sub(driftA.mul(1.3)));
+                    const rB = pow(float(1).sub(clamp(abs(w2.sub(w3)).mul(2.2), 0, 1)), 4.0);
+                    return rA.mul(0.75).add(rB.mul(0.45));
+                  };
+                  const disp = float(0.022).mul(uCamUnderwater).add(0.008);
+                  const webR = ridgeAt(wpC.add(vec2(disp, float(0))));
+                  const webG = ridgeAt(wpC);
+                  const webB = ridgeAt(wpC.sub(vec2(disp, disp)));
+                  const webRgb = vec3(webR, webG, webB).mul(uSunCol);
+                  // Reach deep across the entire submerged lakebed when camera is underwater (fixed WGSL smoothstep order).
+                  const maxD = mix(float(2.2), float(4.8), uCamUnderwater);
+                  const fade = smoothstep(0.08, 0.42, subDepth).mul(float(1.0).sub(smoothstep(maxD.mul(0.62), maxD, subDepth)));
+                  const cGain = mix(float(0.36), float(1.15), uCamUnderwater);
+                  const wGain = mix(float(0.14), float(0.72), uCamUnderwater);
+                  out.addAssign(caust.mul(cGain).add(webRgb.mul(wGain)).mul(fade).mul(uCausticsIntensity));
                 });
               });
             });
@@ -925,6 +956,8 @@ export function buildCrestWater(
       uSkyCol.value.setRGB(0.45, 0.62, 0.85).multiplyScalar(1 - 0.85 * night);
       const sunUp = Math.max(0, Math.min(1, (sunDir.y + 0.02) / 0.18)) * (1 - night);
       uCausticsIntensity.value = causticsEnabled && mesh.visible ? sunUp : 0;
+      const subCam = WATER_Y + 0.08 - camera.position.y;
+      uCamUnderwater.value = subCam > 0 ? Math.min(1, subCam / 0.35) : 0;
 
       if (!mesh.visible) return;
 

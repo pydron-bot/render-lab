@@ -880,9 +880,9 @@ export function buildWorld(): World {
       // The knot turns; the bubble bobs.
       knot.rotation.y += dt * 0.3;
       bubbleMesh.position.y = PLAZA_TOP + 2.6 + Math.sin(time * 0.8) * 0.25;
-      // The flare's anchor: far along the sun's direction.
+      // The flare's anchor: far along the sun's direction (hidden when submerged so dry-air flare ghosts never appear underwater).
       flareAnchor.position.copy(ctr).addScaledVector(sunDir, 3000);
-      flare.visible = el > -0.02 && w.night < 0.5;
+      flare.visible = el > -0.02 && w.night < 0.5 && ctr.y > WATER_Y - 0.05;
     },
   };
   return w;

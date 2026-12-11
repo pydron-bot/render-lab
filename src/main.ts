@@ -42,7 +42,26 @@ loading.style.cssText = 'position:fixed;inset:0;display:grid;place-items:center;
 loading.textContent = 'Starting the renderer…';
 document.body.appendChild(loading);
 
-const renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance', forceWebGL, trackTimestamp: true });
+// Probe WebGPU adapter limits upfront so Ultra (4 CSM cascades + 6 point-light shadow maps + multi-layer PBR
+// terrain/plaza + cloud shadows + caustics + world AO) never hits WebGPU's conservative 16-texture default limit
+// when the GPU supports higher per-stage bindings (typically 32–48+ on desktop GPUs).
+const requiredLimits: Record<string, number> = {};
+if (!forceWebGL && 'gpu' in navigator) {
+  try {
+    const adapter = await (navigator as Navigator & { gpu: { requestAdapter(o?: object): Promise<{ limits?: Record<string, number> } | null> } }).gpu.requestAdapter({ powerPreference: 'high-performance' });
+    const lim = adapter?.limits;
+    if (lim) {
+      if ((lim.maxSampledTexturesPerShaderStage ?? 16) > 16) {
+        requiredLimits.maxSampledTexturesPerShaderStage = Math.min(32, lim.maxSampledTexturesPerShaderStage);
+      }
+      if ((lim.maxSamplersPerShaderStage ?? 16) > 16) {
+        requiredLimits.maxSamplersPerShaderStage = Math.min(32, lim.maxSamplersPerShaderStage);
+      }
+    }
+  } catch { /* fall back to default limits */ }
+}
+
+const renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance', forceWebGL, trackTimestamp: true, requiredLimits });
 try {
   await renderer.init();
 } catch (e) {
@@ -50,6 +69,16 @@ try {
   throw e;
 }
 const isWebGPU = !!(renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend;
+// Track actual per-stage texture/sampler capacity so strict 16-unit mobile GPUs safely cap point-light shadows
+// instead of failing terrain/plaza pipeline creation under Ultra (`all lamps` + CSM).
+const stageBindingLimit = (() => {
+  if (isWebGPU) {
+    const lim = (renderer.backend as unknown as { device?: { limits?: Record<string, number> } }).device?.limits;
+    return Math.min(lim?.maxSampledTexturesPerShaderStage ?? 16, lim?.maxSamplersPerShaderStage ?? 16);
+  }
+  const gl = (renderer.backend as unknown as { gl?: WebGL2RenderingContext }).gl;
+  return gl ? Number(gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS)) || 16 : 16;
+})();
 const backendName = isWebGPU ? 'WebGPU' : 'WebGL 2';
 const backendWhy = isWebGPU
   ? 'Rendering with WebGPU. Add ?backend=webgl to the address to compare three\'s WebGL 2 fallback.'
@@ -221,6 +250,8 @@ function apply(key: string): void {
     }
     case 'csm':
       setCsm(!!v);
+      // Re-apply point-light shadow cap if on a strict 16-texture GPU when CSM toggles.
+      if (stageBindingLimit < 22) apply('lampShadows');
       break;
     case 'lamps':
       for (const l of world.lamps) l.visible = !!v;
@@ -229,8 +260,12 @@ function apply(key: string): void {
       // Older saved settings stored a boolean.
       if (typeof v === 'boolean') s.lampShadows = v ? 'one lamp, live' : 'off';
       const mode = String(s.lampShadows);
+      // On GPUs with only 16 textures/samplers per stage, 4 CSM cascades + 6 point shadows + multi-layer PBR
+      // would exceed 16 bindings and drop the terrain/plaza pipeline; cap shadow-casting lamps safely there.
+      const maxLampShadows = stageBindingLimit >= 22 ? world.lamps.length : (s.csm ? 1 : 2);
       world.lamps.forEach((l, i) => {
-        l.castShadow = mode.startsWith('all') || (mode.startsWith('one') && i === 0);
+        const want = mode.startsWith('all') ? i < maxLampShadows : (mode.startsWith('one') && i === 0);
+        l.castShadow = want;
         l.shadow.autoUpdate = !mode.endsWith('baked');
         l.shadow.needsUpdate = true;
       });

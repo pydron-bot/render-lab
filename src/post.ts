@@ -11,9 +11,10 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  abs, clamp, context, convertToTexture, dFdx, dFdy, dot, exp, Fn, float, fract, getViewPosition, If, length, log2, Loop, max, min, mix, mrt, normalView,
+  abs, clamp, context, convertToTexture, dFdx, dFdy, dot, exp, Fn, float, fract, getViewPosition, If, length, log2, Loop, max, min, mix, mrt, normalView, normalize,
   output, pass, pow, renderOutput, screenUV, select, sin, smoothstep, step, texture, uniform, uv, vec2, vec3, vec4, velocity,
 } from 'three/tsl';
+import { fxNoise } from './shaderfx';
 import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
 import { ssr } from 'three/examples/jsm/tsl/display/SSRNode.js';
 import { traa } from 'three/examples/jsm/tsl/display/TRAANode.js';
@@ -544,8 +545,9 @@ export function buildPost(
     })();
   }
 
-  // ---- underwater view shader: Beer-Lambert depth absorption, turquoise-navy water fog respecting Snell's window,
-  // animated underwater sun shafts, floating plankton shimmer, and waterline meniscus (0 cost when above water).
+  // ---- underwater view shader: clear sunlit foreground, Beer-Lambert spectral absorption, pelagic sapphire-cyan
+  // depth scatter respecting Snell's window, 12-step 3D world-space volumetric sun shafts, and waterline meniscus
+  // (0 cost when above water).
   if (final) {
     const c = color;
     color = Fn(() => {
@@ -559,67 +561,88 @@ export function buildPost(
         const ray = wp.sub(uCamPos);
         const rawDist = length(ray).toVar();
         const dir = ray.div(max(rawDist, 1e-4)).toVar();
-        // For sky pixels seen through Snell's window, clamp optical path to the water column thickness to the surface.
-        const distToSurf = max(float(WATER_Y).sub(uCamPos.y).div(max(dir.y, 0.14)), float(0.5));
-        const dist = select(isSky, min(distToSurf, float(26.0)), rawDist).toVar();
+        // Clamp optical path at the water surface plane (`WATER_Y`) whenever looking upward: crestWater is on NO_DEPTH,
+        // so without this clamp, dry hills/colonnade behind the surface would apply 40+ m of fog to a 4 m overhead wave!
+        const distToSurf = max(float(WATER_Y).sub(uCamPos.y).div(max(dir.y, 0.02)), float(0.4)).toVar();
+        const hitSurf = dir.y.greaterThan(0.015).and(distToSurf.lessThan(rawDist));
+        const atSurf = isSky.or(hitSurf).toVar();
+        const dist = select(atSurf, min(distToSurf, float(28.0)), rawDist).toVar();
 
-        // Physically-based Beer-Lambert underwater absorption: red vanishes in ~4–5 m, green ~14 m, cyan-blue furthest.
-        const atten = exp(dist.negate().mul(vec3(0.22, 0.072, 0.048))).toVar();
-        const sunUp = smoothstep(-0.04, 0.18, uSunDir.y).mul(float(1).sub(uUnderNight)).toVar();
-        const depthDim = exp(uUnderDepth.negate().mul(0.18)).toVar();
-        const sunAlign = max(dot(dir, uSunDir), 0).toVar();
+        // Physically-based Beer-Lambert underwater spectral absorption:
+        // red vanishes in ~5 m, green ~18 m, blue-cyan travels farthest — foreground (0–5 m) stays clear and crisp.
+        const atten = exp(dist.negate().mul(vec3(0.19, 0.055, 0.032))).toVar();
+        const sunUp = smoothstep(-0.04, 0.16, uSunDir.y).mul(float(1).sub(uUnderNight)).toVar();
+        const depthDim = exp(uUnderDepth.negate().mul(0.14)).toVar();
+        // Snell-refracted underwater sun direction (snell sin θ_w = sin θ_a / 1.333 bends sun steeper overhead).
+        const sunRefr = normalize(vec3(uSunDir.x.mul(0.75), max(uSunDir.y, 0.28), uSunDir.z.mul(0.75))).toVar();
+        const sunAlign = max(dot(dir, sunRefr), 0.0).toVar();
 
-        // Rich sunlit cyan-turquoise near the surface deepening to dark pelagic navy with depth & night.
-        const shallowFog = vec3(0.032, 0.23, 0.27).mul(depthDim).mul(float(0.32).add(sunUp.mul(0.75)));
-        const deepFog = vec3(0.006, 0.044, 0.078).mul(float(0.24).add(sunUp.mul(0.76)));
-        const waterFog = mix(deepFog, shallowFog, clamp(dir.y.mul(0.5).add(0.5), 0, 1))
-          .add((uSunCol as N).mul(vec3(0.16, 0.42, 0.40)).mul(pow(sunAlign, 5.0).mul(0.55).add(pow(sunAlign, 24.0).mul(0.45))).mul(sunUp).mul(depthDim))
-          .toVar();
+        // Pelagic colour gradient (matching real clear sunlit water: bright aqua-cyan above → cerulean horizon → deep sapphire below).
+        const dayBoost = float(0.24).add(sunUp.mul(0.86));
+        const topScatter = vec3(0.020, 0.38, 0.50).mul(depthDim).mul(dayBoost);
+        const midScatter = vec3(0.008, 0.15, 0.27).mul(depthDim).mul(dayBoost);
+        const botScatter = vec3(0.002, 0.032, 0.088).mul(dayBoost);
+        const upGrad = clamp(dir.y.mul(0.5).add(0.5), 0.0, 1.0).toVar();
+        const baseFog = mix(mix(botScatter, midScatter, smoothstep(0.0, 0.55, upGrad)), topScatter, smoothstep(0.45, 1.0, upGrad));
+        const sunScatter = (uSunCol as N).mul(vec3(0.22, 0.62, 0.72))
+          .mul(pow(sunAlign, 4.0).mul(0.45).add(pow(sunAlign, 18.0).mul(0.75)))
+          .mul(sunUp).mul(depthDim);
+        const waterFog = baseFog.add(sunScatter).toVar();
 
-        // Respect Snell's window when looking steeply upward: clear refracted view of sky/clouds, deep fog toward horizon.
+        // Clear foreground (0–1 m nearly zero fog) ramping smoothly into rich blue depth; Snell's window & near overhead
+        // TIR waves stay crisp and high-contrast while distant underwater horizon fades into pelagic blue.
+        const upClear = smoothstep(0.28, 0.68, dir.y);
+        const effDist = max(dist.sub(0.8), 0.0);
+        const surfFog = clamp(float(1.0).sub(exp(effDist.negate().mul(0.036))).mul(mix(float(1.0), float(0.18), upClear)), 0.0, 0.88);
         const fogAmount = select(
-          isSky,
-          clamp(smoothstep(0.76, 0.36, dir.y).mul(0.84).add(float(1).sub(exp(dist.negate().mul(0.085))).mul(0.32)), 0, 0.94),
-          float(1).sub(exp(dist.negate().mul(0.075))),
+          atSurf,
+          surfFog,
+          float(1.0).sub(exp(effDist.negate().mul(0.046))),
         );
         const absorbed = out.rgb.mul(mix(vec3(1), atten, uw));
         const fogged = mix(absorbed, waterFog, fogAmount.mul(uw)).toVar();
 
-        // Silky animated underwater volumetric sun shafts (crepuscular curtains slanting down from surface waves).
-        // Project view direction perpendicular to the sun vector so shafts read as continuous diagonal light beams.
-        const rayPerp = dir.sub(uSunDir.mul(dot(dir, uSunDir))).toVar();
-        const az = rayPerp.x.mul(9.5).add(rayPerp.z.mul(6.5));
-        const b1 = sin(az.add(uTime.mul(0.85))).mul(0.5).add(0.5);
-        const b2 = sin(az.mul(1.73).sub(uTime.mul(1.15)).add(1.4)).mul(0.5).add(0.5);
-        const b3 = sin(az.mul(2.81).add(uTime.mul(0.62)).add(2.7)).mul(0.5).add(0.5);
-        const shaftPattern = pow(b1.mul(0.50).add(b2.mul(0.32)).add(b3.mul(0.18)), 3.0);
-        const shaftDist = smoothstep(0.5, 6.5, dist).mul(float(1).sub(smoothstep(20.0, 52.0, dist)));
-        const shaftAngle = pow(clamp(dir.y.mul(0.5).add(0.58), 0, 1), 1.4).mul(float(0.28).add(pow(sunAlign, 2.5).mul(1.05)));
-        const shafts = (uSunCol as N).mul(vec3(0.32, 0.85, 0.92)).mul(shaftPattern).mul(shaftDist).mul(shaftAngle).mul(sunUp).mul(depthDim).mul(0.65);
-        fogged.addAssign(shafts.mul(uw));
-
-        // Delicate round suspended plankton & micro-bubble bokeh drifting slowly upward (smooth circular SDF per cell).
-        const bubbleLayer = (scale: number, speed: number, seed: number) => {
-          const g = screenUV.mul(vec2(uAspect.mul(scale), float(scale))).add(vec2(sin(uTime.mul(0.3 + seed * 0.1).add(seed)).mul(0.35), uTime.mul(speed)));
-          const id = g.floor();
-          const f = g.fract();
-          const cx = float(0.22).add(hash(id.add(seed)).mul(0.56));
-          const cy = float(0.22).add(hash(id.add(seed + 19.3)).mul(0.56));
-          const r = length(f.sub(vec2(cx, cy)));
-          const alive = step(0.72, hash(id.add(seed + 41.7)));
-          return smoothstep(0.11, 0.02, r).mul(alive);
-        };
-        const motes = bubbleLayer(16.0, 0.14, 1.7).mul(0.65).add(bubbleLayer(28.0, 0.22, 5.3).mul(0.45));
-        fogged.addAssign(vec3(0.52, 0.92, 0.96).mul(motes).mul(float(0.10).add(sunUp.mul(0.22))).mul(uw));
+        // 16-step 3D world-space volumetric underwater crepuscular sun shafts radiating down from surface waves!
+        // Uses Jimenez Interleaved Gradient Noise for silky smooth jitter with zero static speckle.
+        If(sunUp.greaterThan(0.01), () => {
+          const maxRay = min(dist, float(28.0)).toVar();
+          const px = screenUV.mul(vec2(1280.0, 720.0)).add(fract(uTime.mul(17.3)).mul(5.588238));
+          const jitter = fract(float(52.9829189).mul(fract(dot(px, vec2(0.06711056, 0.00583715)))));
+          const stepLen = maxRay.div(16.0).toVar();
+          const driftA = vec2(uTime.mul(0.14), uTime.mul(-0.09));
+          const driftB = vec2(uTime.mul(-0.11), uTime.mul(0.16));
+          const beamAcc = float(0.0).toVar();
+          Loop(16, ({ i }) => {
+            const t = float(i).add(jitter).mul(stepLen).add(0.35).toVar();
+            const pos = uCamPos.add(dir.mul(t)).toVar();
+            const sub = float(WATER_Y).sub(pos.y).toVar();
+            If(sub.greaterThan(0.02), () => {
+              // Project sample point upward along refracted sunlight to the rippling water surface plane.
+              const surfXZ = pos.xz.add(sunRefr.xz.mul(sub.div(sunRefr.y))).toVar();
+              const n1 = fxNoise(surfXZ.mul(0.24).add(driftA));
+              const n2 = fxNoise(surfXZ.mul(0.42).add(driftB));
+              const causticCol = pow(float(1.0).sub(clamp(abs(n1.sub(n2)).mul(2.5), 0.0, 1.0)), 3.2);
+              const att = exp(sub.negate().mul(0.22)).mul(exp(t.negate().mul(0.052)));
+              beamAcc.addAssign(causticCol.mul(att).mul(stepLen));
+            });
+          });
+          // Forward-scattering Henyey-Greenstein phase (g = 0.56) so beams flare brilliantly toward the sun.
+          const g = float(0.56);
+          const g2 = g.mul(g);
+          const hg = float(1.0).sub(g2).div(pow(max(float(1.0).add(g2).sub(g.mul(2.0).mul(sunAlign)), 0.08), 1.5)).mul(0.22);
+          const shaftTint = mix(vec3(0.22, 0.80, 0.94), vec3(0.88, 0.99, 1.0), pow(sunAlign, 2.5)).mul(uSunCol as N);
+          const shafts = shaftTint.mul(beamAcc).mul(float(0.20).add(hg.mul(1.05))).mul(sunUp).mul(depthDim).mul(0.42);
+          fogged.addAssign(shafts.mul(uw));
+        });
 
         // Subtle aquatic rim darkening + crisp cyan-white meniscus band right as the lens crosses the water surface.
         const cc = screenUV.sub(0.5);
-        const rim = smoothstep(0.24, 0.84, length(cc.mul(vec2(uAspect, 1))));
-        fogged.mulAssign(float(1).sub(rim.mul(0.28).mul(uw)));
+        const rim = smoothstep(0.28, 0.88, length(cc.mul(vec2(uAspect, 1))));
+        fogged.mulAssign(float(1).sub(rim.mul(0.22).mul(uw)));
         const crossing = uw.mul(float(1).sub(uw)).mul(4.0);
-        const meniscusWave = sin(screenUV.x.mul(18.0).add(uTime.mul(4.5))).mul(0.025);
+        const meniscusWave = sin(screenUV.x.mul(18.0).add(uTime.mul(4.5))).mul(0.022);
         const meniscusLine = exp(pow(screenUV.y.sub(0.5).add(meniscusWave).mul(14.0), 2.0).negate());
-        fogged.addAssign(vec3(0.55, 0.90, 0.98).mul(meniscusLine).mul(crossing).mul(0.65));
+        fogged.addAssign(vec3(0.58, 0.92, 1.0).mul(meniscusLine).mul(crossing).mul(0.65));
 
         out.assign(vec4(fogged, out.a));
       });
