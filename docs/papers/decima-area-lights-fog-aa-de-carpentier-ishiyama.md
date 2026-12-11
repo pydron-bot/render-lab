@@ -1,0 +1,33 @@
+# Decima Engine: Advances in Lighting and AA (2017)
+
+**Source:** Guerrilla Games and Kojima Productions, SIGGRAPH 2017 Advances in Real-Time Rendering in Games course (*DecimaSiggraph2017*). Slides with full speaker notes (70 pages, code in the appendix). The notes name "Kohei" for the fog section; full names Giliam de Carpentier (Guerrilla) and Kohei Ishiyama (Kojima Productions) are *inferred* from the course programme. Three separate topics: **sphere area lights with an N·H-maximising light bend**, an **analytic height fog** fed by precomputed atmosphere LUTs (Death Stranding), and Horizon Zero Dawn's **FXAA + 2-frame TAA** and **checkerboard rendering via a "tangram"** at 2160p.
+
+Related: [LTC area lights](ltc-area-lights-production-hill-heitz.md) is the polygon-light alternative; [Uncharted 4 TAA](temporal-aa-uncharted4-xu.md) is the accumulating TAA this one avoids; [FSR 1](fsr1-upscaling-unity-lottes-garcia.md) is another upscaling route.
+
+## Summary
+
+**Sphere lights with GGX.** Karis's **representative point** moves the point light to the sphere's perimeter point closest to the reflection vector R — fine for Phong but for GGX the pixel can miss the peak, giving odd shapes at grazing angles. Decima instead seeks the perimeter point that **maximises N·H**. With the light centre direction Lc, sine of the angular radius s, T = R projected perpendicular to Lc and renormalised, B = Lc × T, any perimeter direction is a rotation by φ around Lc. Substituting x = tan(φ/2) and maximising (N·H)² turns it into a rational polynomial f(x); start from x = 0 (Karis's point) and take **one Newton step**; feed the resulting (N·H)² straight into the GGX D term (G, F, normalisation, N·L unchanged). More natural sun reflections at low angles; a modest instruction cost. Appendix: shrink the radius by roughness (the bent result has a flat plateau inside the light), and normalisation is still in flux; using the centre for N·L gives zero at the horizon but avoids terminator acne.
+
+**Height fog + precomputed atmosphere** (Kojima Productions). LUT-based aerial perspective (Bruneton, Elek, Hillaire's optimisations) is photo-real but can't express artistic dense or coloured fog. They derived an **analytic single-scattering solution for exponential height fog** (single scale height), shaped as `L = α·L_background + (1 − α)·(L_sun + L_amb)`-style blending (derivation not shown), and fed it **sun and sky light from the precomputed model**: the transmittance LUT is replaced by **sun-light and sky-light LUTs**, plus the in-scatter LUT for the background sky; two weather types (sunny, dense fog) are precomputed and blended for every weather without runtime recomputation. One model covers realistic aerial perspective and artistic height fog.
+
+**AA in Horizon.** FXAA/SMAA alone failed on curved, undersampled, alpha-tested foliage (SMAA up to 2 ms on grass). Target < 1 ms: **FXAA + a 2-frame TAA**. Because AA runs after all VFX and post (DoF, vignette), on thin geometry, with half-res motion vectors and some objects without motion, long accumulation ghosted — so reuse only the **previous frame's input**, not the previous output: stable in two frames, no long ghost trails. Jitter: odd frames render **horizontally between pixel centres**, even frames **vertically between** (samples on pixel edges, no MSAA hardware); post + FXAA run on these samples; a 4-tap resample to pixel centres with **contrast-adaptive negative lobes** (cheap Catmull-Rom-like sharpen); the resolve blends sharpened current and previous 50/50 (≈ 4 samples, FlipQuad-like but no mip issues) or, if history is rejected, outputs the unsharpened current (2 FXAA'd samples). Two passes total; FXAA + TAA + UI compositing ≤ 1 ms on PS4 at 1080p.
+
+**Checkerboard 2160p on PS4 Pro.** Native-res hints (depth, primitive ID) and native-res alpha passes were too costly, so **everything** (alpha-tested, alpha-blended, post) runs at checkerboard resolution with no hints. Render 50% of pixel **corners** instead of centres: each pixel has 2 corner samples, resolved by averaging (no morphological tricks, no dither artefacts), 4 samples after two frames — detail of 2160p at slightly less sharpness than native ("detail over sharpness"). Diagonals are the sparsest direction, so FXAA runs on the checkerboard data **rotated 45°** (checkerboard samples are square pixels in a rotated frame). The rotated buffer is stored as a **tangram**: cut and rearranged into a 2160×2160 texture (12% padding memory, no extra bandwidth) that hardware wrap addressing unwraps with only a 45° UV rotation + per-frame offset, rendered with 3 quads, kept in **YCoCg** so FXAA's luma gathers get 4 values per fetch. Final pass: current and previous tangrams → RGB, reject/reproject, 50/50 blend. < 2 ms.
+
+## Techniques
+
+- Sphere-light GGX via N·H maximisation with one Newton step from the representative point.
+- Analytic exponential height fog lit by sun/sky LUTs from precomputed scattering; two weather presets blended.
+- Edge-sample jitter (horizontal/vertical alternating) + FXAA + contrast-adaptive resample + 2-frame TAA.
+- Corner-sample checkerboard resolved by averaging; FXAA on 45°-rotated data stored as a tangram in YCoCg.
+
+## For Render Lab
+
+- **E6 sphere / disk lights (direct).** For the plaza lamp globes (sphere lights) and the sun's disk, add Decima's **N·H maximisation** (one Newton step from Karis's representative point) as an option against the plain representative point and LTC: **Sphere light: representative point / N·H Newton / LTC**. Visible as the sun's glint on the lake at low angles; a few instructions.
+- **E1 / E2 (direct).** **Analytic height fog lit by the atmosphere LUTs**: keep E2's froxel fog for local effects, but distant aerial perspective + artistic height fog become one cheap analytic term using sun-light and sky-light LUTs from E1 (precomputed for two presets — clear and foggy — and blended by the weather state). Cheap fallback for the Phone preset where froxels are too expensive.
+- **I / AA (direct).** A **"2-frame TAA"** option for the reprojecting TAA item: edge-sample jitter alternating horizontal/vertical, FXAA on the jittered samples, contrast-adaptive resample to centres, blend only with the previous frame's input. Responsive, ghost-free — a good Phone-preset choice (FXAA is already there).
+- **I4 (adapted).** Checkerboard-corner rendering is another upscaler mode; WebGL lacks per-sample-position control but corner sampling only needs camera jitter, so a **checkerboard 2× mode** is feasible as an experiment against EASU at the same cost. The tangram layout is an optimisation, not needed to try it.
+
+## Not applicable
+
+- PS4 Pro specifics, PQ/HDR output encoding, FlipQuad patent discussion.
