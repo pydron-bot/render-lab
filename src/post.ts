@@ -18,6 +18,7 @@ import { FXAAPass } from 'three/examples/jsm/postprocessing/FXAAPass.js';
 import { TAARenderPass } from 'three/examples/jsm/postprocessing/TAARenderPass.js';
 import type { Settings } from './features';
 import { NO_DEPTH } from './world';
+import { EnergyBloomPass } from './bloom';
 
 /** Keep a pass's depth/normal re-renders off the NO_DEPTH layer: those use one override material that ignores
  *  alphaTest, so impostor cards would count as solid rectangles (GTAO then shades the sky behind them). */
@@ -275,6 +276,7 @@ export interface Post {
   taa: TAARenderPass | null;
   bokeh: BokehPass | null;
   bloom: UnrealBloomPass | null;
+  energyBloom: EnergyBloomPass | null;
   vol: VolShadow | null;
   dispose(): void;
 }
@@ -367,7 +369,9 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
   const vol = s.volumetric && fog ? makeVolShadow(1024) : null;
   if (vol && fog) fog.uniforms.tVol.value = vol.rt.depthTexture;
   // The sky's sun disc is thousands of times brighter than anything else (and can overflow to inf/NaN in half floats).
-  // Clamp it once so bloom and god rays spread a glow rather than a white-out or a black hole.
+  // Clamp it once so bloom and god rays spread a glow rather than a white-out or a black hole. Energy-conserving bloom
+  // needs the real range (a lamp must be far brighter than a wall to glow at 5%), so it gets a much higher cap.
+  const cap = (s.bloom === 'energy-conserving' ? 60 : 3).toFixed(1);
   composer.addPass(new ShaderPass({
     uniforms: { tDiffuse: { value: null } },
     vertexShader: 'varying vec2 vUv; void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
@@ -375,9 +379,9 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
       void main() {
         vec4 c = texture2D(tDiffuse, vUv);
         vec3 v = c.rgb;
-        if (any(isnan(v)) || any(isinf(v))) v = vec3(3.0);
+        if (any(isnan(v)) || any(isinf(v))) v = vec3(${cap});
         float m = max(max(v.r, v.g), v.b);
-        gl_FragColor = vec4(m > 3.0 ? v * (3.0 / m) : v, c.a);
+        gl_FragColor = vec4(m > ${cap} ? v * (${cap} / m) : v, c.a);
       }`,
   }));
   if (fog) composer.addPass(fog);
@@ -390,8 +394,10 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
     bokeh = new BokehPass(scene, camera, { focus: 20, aperture: 0.0006, maxblur: 0.008 });
     composer.addPass(bokeh);
   }
-  const bloom = s.bloom && final ? new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.45, 0.35, 1.8) : null;
+  const bloom = s.bloom === 'threshold' && final ? new UnrealBloomPass(new THREE.Vector2(w / 2, h / 2), 0.45, 0.35, 1.8) : null;
   if (bloom) composer.addPass(bloom);
+  const energyBloom = s.bloom === 'energy-conserving' && final ? new EnergyBloomPass(w, h) : null;
+  if (energyBloom) composer.addPass(energyBloom);
   composer.addPass(new OutputPass());
   const grade = (s.grade !== 'off' || s.lens) && final ? new ShaderPass(gradeShader()) : null;
   if (grade) {
@@ -416,7 +422,7 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
   for (const p of [fog, godrays, motion, depthView]) if (p) p.uniforms.tDepth.value = depthTex;
   composer.setSize(w, h);
   return {
-    composer, depthRT, needsDepth: !!(fog || godrays || motion || depthView), fog, godrays, motion, grade, depthView, taa, bokeh, bloom, vol,
+    composer, depthRT, needsDepth: !!(fog || godrays || motion || depthView), fog, godrays, motion, grade, depthView, taa, bokeh, bloom, energyBloom, vol,
     dispose() {
       for (const p of composer.passes) (p as { dispose?: () => void }).dispose?.();
       composer.dispose();

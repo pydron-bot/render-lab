@@ -393,7 +393,7 @@ export function buildWorld(): World {
   bubbleMesh.position.set(5.5, PLAZA_TOP + 2.6, 4);
   scene.add(bubbleMesh);
 
-  const neon = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.06, 12, 80), new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xff2bd6, emissiveIntensity: 6 }));
+  const neon = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.06, 12, 80), new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xff2bd6, emissiveIntensity: 24 }));
   neon.position.set(-5, PLAZA_TOP + 1.9, 6.2);
   scene.add(neon);
 
@@ -593,7 +593,7 @@ export function buildWorld(): World {
       // Lamps on at dusk.
       const lampOn = smooth(0.02, 0.4, w.night + smooth(0.12, -0.02, el) * 0.5);
       for (const l of lamps) l.intensity = 28 * lampOn;
-      lampHeads.emissiveIntensity = 9 * lampOn;
+      lampHeads.emissiveIntensity = 40 * lampOn; // bright, as a real bulb is next to a lit wall (no-threshold bloom relies on it)
       (lodLights.material as THREE.PointsMaterial).opacity = lampOn;
       particleUniforms.uTime.value = time;
       particleUniforms.uNight.value = w.night;

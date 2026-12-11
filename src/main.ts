@@ -24,6 +24,7 @@ import { buildWorld, heightAt, NO_DEPTH, PLAZA_HALF, PLAZA_TOP } from './world';
 import { buildForest } from './trees';
 import { buildGrass } from './grass';
 import { buildMud } from './mud';
+import { buildProbe } from './probe';
 import { buildPost, CHAIN_KEYS, renderDepth, renderVolShadow, type Post } from './post';
 import { buildUi } from './ui';
 
@@ -73,6 +74,8 @@ const grass = buildGrass();
 scene.add(grass.group);
 world.textures.push(forest.impostorMat.map!);
 const mud = buildMud(renderer, scene, camera, controls);
+// The reflection probe leaves out the small and see-through things (as RDR2's does).
+const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor]);
 
 let post: Post | null = null;
 let scale = Number(s.renderScale);
@@ -193,8 +196,11 @@ function apply(key: string): void {
       break;
     case 'ibl':
       world.hemi.visible = !v;
-      if (v) world.captureEnv(renderer);
+      if (v) envDirty = true;
       else scene.environment = null;
+      break;
+    case 'probe':
+      envDirty = true;
       break;
     case 'shadows': {
       const off = v === 'off';
@@ -223,6 +229,10 @@ function apply(key: string): void {
       allMaterialsNeedUpdate();
       break;
     }
+    case 'bloom':
+      // Older saved settings stored a boolean.
+      if (typeof v === 'boolean') s.bloom = v ? 'energy-conserving' : 'off';
+      break;
     case 'shadowLod':
       lampTier.fill(-1);
       break;
@@ -327,6 +337,7 @@ addEventListener('resize', () => resize());
 // ---- the loop
 let lastNow = performance.now();
 const lastEnvSun = new THREE.Vector3(9, 9, 9);
+let envDirty = true;
 const prevViewProj = new THREE.Matrix4();
 const viewProj = new THREE.Matrix4();
 const lastCamMatrix = new THREE.Matrix4();
@@ -388,11 +399,6 @@ function frame(): void {
   world.update(dt, time, camera, hour, { flowClouds: true });
   mud.update(dt, Number(s.rain));
   world.flare.visible = world.flare.visible && !!s.flare && s.view === 'final';
-  // Recapture the sky's reflections when the sun has moved about a degree.
-  if (s.ibl && world.sunDir.distanceTo(lastEnvSun) > 0.017) {
-    lastEnvSun.copy(world.sunDir);
-    world.captureEnv(renderer);
-  }
   forest.update(camera, { instancing: !!s.instancing, lod: !!s.lod, impostors: !!s.impostors, lodColours: !!s.lodColours, culling: !!s.culling });
   grass.update(camera, { density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling, wind: !!s.windAnim, windStrength: Number(s.wind), time });
 
@@ -434,7 +440,7 @@ function frame(): void {
     }
   }
   if (p.bloom) {
-    // By day only the truly hot things bloom (sun glare on wet stone would smear everywhere); at night lamps and neon do.
+    // Threshold bloom: by day only the truly hot things bloom (sun glare on wet stone would smear everywhere); at night lamps and neon do.
     p.bloom.threshold = THREE.MathUtils.lerp(2.4, 0.75, night);
     p.bloom.strength = THREE.MathUtils.lerp(0.45, 0.7, night);
   }
@@ -470,12 +476,24 @@ function frame(): void {
   }
 
   renderer.info.reset();
+  // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).
+  if (s.ibl && String(s.probe).startsWith('scene, live') && !envDirty) probe.step(renderer, camera.position);
   if (p.needsDepth) renderDepth(renderer, scene, camera, p);
   scheduleShadows();
   renderer.shadowMap.needsUpdate = true;
   const t0 = performance.now();
   p.composer.render(dt);
   prevViewProj.copy(viewProj);
+  // Reflections: recaptured when the sun has moved about a degree, or a setting changed. Done after the frame so the
+  // shadow maps it drew are there for a probe to see.
+  if (s.ibl && (envDirty || world.sunDir.distanceTo(lastEnvSun) > 0.017)) {
+    envDirty = false;
+    lastEnvSun.copy(world.sunDir);
+    const mode = String(s.probe);
+    if (mode.startsWith('scene, baked')) probe.bake(renderer, probe.home);
+    else if (mode.startsWith('scene, live')) probe.bake(renderer, camera.position);
+    else world.captureEnv(renderer);
+  }
 
   // Stats.
   fpsAcc += dt;
@@ -514,7 +532,6 @@ renderer.setSize(innerWidth, innerHeight);
 applyAll();
 resize();
 world.captureEnv(renderer);
-lastEnvSun.copy(world.sunDir);
 requestAnimationFrame(frame);
 
 // A handle for poking from the console.
