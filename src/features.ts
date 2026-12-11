@@ -246,7 +246,7 @@ export const GROUPS: Group[] = [
     name: 'Debug views',
     controls: [
       { key: 'view', label: 'Show', kind: 'select', options: ['final', 'wireframe', 'normals', 'depth', 'AO only', 'world occlusion', 'history length', 'shader features'],
-        what: 'Look behind the curtain: the triangles, the surface normals the lighting uses, the depth buffer many effects read, or the ambient occlusion alone. "World occlusion" paints the ground with the top-down occlusion (white open, black covered). "History length" paints how many frames the volumetric light has accumulated per pixel (needs Volumetric light at half res + history): black where it was just reset, white where it is full. "Shader features" lists every material whose built-in three.js shader Render Lab extends (wind, parallax, wetness, occlusion, cascaded shadows), the features each one has and the cache key its compiled program is stored under: how an engine composes shaders from parts instead of writing one per combination.',
+        what: 'Look behind the curtain: the triangles, the surface normals the lighting uses, the depth buffer many effects read, or the ambient occlusion alone. "World occlusion" paints the ground with the top-down occlusion (white open, black covered). "History length" paints how many frames the volumetric light has accumulated per pixel (needs Volumetric light at half res + history): black where it was just reset, white where it is full. "Shader features" lists every material whose built-in three.js shader Render Lab extends (wind, parallax, wetness, occlusion, mud, impostor lighting), the features each one has and the node slots (colour, normal, position…) each fills, with a link that logs the WGSL or GLSL three built from them: how an engine composes shaders from parts instead of writing one per combination.',
         seen: 'Frostbite\'s Serac, Unreal\'s material graph and Unity\'s shader keywords all build shaders from features.' },
     ],
   },
@@ -286,15 +286,13 @@ export const PRESETS: Record<string, Settings> = {
  * the setting itself is kept (and saved) so it takes effect again once ported. Emptied by stage 5.
  */
 export const PORT_PENDING: Record<string, { stage: number; options?: string[] }> = {
-  // Stage 2: the shader feature layer on node materials.
-  rain: { stage: 2 }, wind: { stage: 2 }, windAnim: { stage: 2 }, worldAo: { stage: 2 }, mud: { stage: 2 }, pom: { stage: 2 },
   // Stage 3: the post chain.
   ao: { stage: 3 }, fog: { stage: 3 }, godrays: { stage: 3 }, bloom: { stage: 3 }, ssr: { stage: 3 }, dof: { stage: 3 },
   motionBlur: { stage: 3 }, grade: { stage: 3 }, lens: { stage: 3 },
   aa: { stage: 3, options: ['FXAA', 'SMAA', 'TAA'] },
   // Stage 4: our own effects on the history module.
   volumetric: { stage: 4 }, volQuality: { stage: 4 },
-  view: { stage: 3, options: ['wireframe', 'normals', 'depth', 'AO only', 'world occlusion', 'history length', 'shader features'] },
+  view: { stage: 3, options: ['wireframe', 'normals', 'depth', 'AO only', 'history length'] },
 };
 
 /** Controls that work on WebGPURenderer but behave a little differently from v0.5.0; shown at the top of their ⓘ. */

@@ -9,6 +9,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { heightAt, LAKE, NO_DEPTH, PLAZA_HALF } from './world';
 import { hash2 } from './tex';
 import { TOPDOWN } from './topdown';
+import { fx } from './shaderfx';
 
 function coloured(g: THREE.BufferGeometry, col: THREE.Color, vary = 0): THREE.BufferGeometry {
   const n = g.attributes.position.count;
@@ -97,9 +98,10 @@ export function buildForest(renderer: THREE.WebGPURenderer): Forest {
   // Light the card like the side of a tree that faces the viewer (half up, half toward the camera), whichever side
   // of the card is showing: a flat up-normal glares at noon, and DoubleSide flips it to face down from behind.
   impostorMat.name = 'tree impostor';
-  // In TSL already (stage 1 of the WebGPU port), as the cards are wrong without it; stage 2 moves it into the
-  // feature layer with the others.
-  impostorMat.normalNode = normalize(mix(normalize(cameraViewMatrix.mul(vec4(0, 1, 0, 0)).xyz), normalize(positionView.negate()), 0.6));
+  fx(impostorMat).add({
+    id: 'impostor-light',
+    slots: { normal: () => normalize(mix(normalize(cameraViewMatrix.mul(vec4(0, 1, 0, 0)).xyz), normalize(positionView.negate()), 0.6)) },
+  });
   const mat0 = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
   const mat1 = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
 

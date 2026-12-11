@@ -34,7 +34,7 @@ Why now, in brief (the longer case is in [NATURE.md § WebGPU](NATURE.md#webgpu)
 ## Stages
 
 1. ✅ **Renderer and scene** (done; see [Stage 1 results](#stage-1-results-renderer-and-scene)). `WebGPURenderer` with the WebGL 2 fallback, `?backend=` switch, every built-in material on its node version, sky, sun, CSM, lamps, probe, plain post (render, tone mapping, output). Custom effects may be off for now; the panel greys out the ones not yet ported. Top bar shows which backend is running.
-2. **Feature layer as node materials.** Rewrite `shaderfx.ts` around node slots; port grass wind, impostor lighting, plaza parallax and wetness, world occlusion and mud. Show → shader features works again.
+2. ✅ **Feature layer as node materials** (done; see [Stage 2 results](#stage-2-results-feature-layer)). Rewrite `shaderfx.ts` around node slots; port grass wind, impostor lighting, plaza parallax and wetness, world occlusion and mud. Show → shader features works again.
 3. **Post chain.** `RenderPipeline` with MRT. three's nodes for GTAO, SSR (with our reflectivity mask), TRAA, SMAA/FXAA, DoF, motion blur, god rays; our own fog, grade, lens and depth view in TSL; energy-conserving and threshold bloom; the NaN/inf clamp. Debug views (wireframe, normals, depth, AO only).
 4. **Our own effects.** Volumetric light (both qualities) with the history module, Show → history length, blue noise, GPU timing per section.
 5. **Clean-up and release (0.6.0).** Delete the GLSL paths, update the README layout table, changelog, and the ⓘ texts that mention WebGL. Measure both backends on one machine and note the numbers here.
@@ -81,3 +81,29 @@ Done: `WebGPURenderer` with `?backend=webgl`, every material on its node version
 - *GPU timing:* the frame total from `resolveTimestampsAsync(TimestampQuery.RENDER)` works on both backends; the per-section breakdown returns in stage 4. SwiftShader's timestamps are meaningless (tens of seconds per frame), so check the figure on real hardware.
 
 **Testing headless.** WebGPU in headless Chromium needs full Chromium (not the headless shell) with `--enable-unsafe-webgpu --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader --use-angle=vulkan` and `VK_DRIVER_FILES` pointing at Chromium's `vk_swiftshader_icd.json`. `--use-angle=swiftshader` loses the device, and `--disable-vulkan-surface` captures blank canvases. SwiftShader presents WebGPU frames many seconds late, so put settings in localStorage before load, wait long, and screenshot without stopping the frame loop.
+
+## Stage 2 results (feature layer)
+
+Done: `shaderfx.ts` is now a layer over node-material slots. A feature fills one or more slots (`position`, `color`, `roughness`, `metalness`, `normal`, `ao`, `emissive`, `output`). Each slot function receives the node before it (the material's own node, or three's default such as `materialColor`) and returns the new one. Features chain in the order they were added, and the layer rebuilds the material's nodes whenever a feature is added or removed. `fxHash` and `fxNoise` are shared TSL functions. Ported onto it:
+- **Grass wind** (`position`). Each blade's root is now a per-instance attribute (`grassRoot`), as the node position slot runs after instancing.
+- **Impostor lighting** (`normal`). A plain `normalNode` in stage 1; now a feature, so it shows in the panel.
+- **Plaza parallax** (`color`, `normal`): a 32-step march in a TSL `Loop`. Three's own texture lookups (map, normal map) are moved onto the shifted UV with a `getUV` context.
+- **Plaza wetness** (`color`, `roughness`, `normal`). The SSR reflectivity mask is now a node in `plaza.userData.reflectivity`, for stage 3.
+- **World occlusion** (`ao`, `output` for its debug view). The bake is a depth-only override pass plus a node quad that turns depth into heights. `ao` dims all indirect light (three applies `ambientOcclusion` to every lighting model), as the GLSL did.
+- **Mud**: the stamp pass is a node material with a `vertexNode`. The ground fills `position`, `color` (with `Discard` on the ragged edge), `roughness` and `normal`.
+
+The `rain`, `wind`, `windAnim`, `worldAo`, `mud` and `pom` controls and the *world occlusion* and *shader features* views work again on both backends. Show → shader features lists each material, its features and the slots they fill, with a link that logs the WGSL or GLSL three built (`renderer.debug.getShaderAsync`). The program cache key it showed in v0.5.0 has no node-material equivalent.
+
+**Same picture.** Compared v0.5.0 with the port on both backends at noon with Ultra, at the plaza in full rain (parallax, wetness and puddles), at the mud patch after a minute of wheel, and from above with Show → world occlusion. Differences:
+- The puddles are lighter and show only the probe and the sky, because v0.5.0's SSR put the knot and the colonnade in them. SSR returns in stage 3.
+- The mud looks greyer than in v0.5.0 with all effects on. Against v0.5.0 with the stage 3 and 4 effects off (fog, grade, bloom and the rest), it matches: the brown came largely from the warm fog and grade.
+- In headless testing the WebGPU mud sometimes came out warmer than the WebGL 2 mud with Ultra's live probe. With the probe on "sky only" the two match exactly. The live probe captures one cube face a frame, and SwiftShader shows WebGPU frames late, so a capture can catch the probe part-way through.
+- The world occlusion map and the shader features panel match. The panel lists 6 materials rather than 46: v0.5.0 also listed every material that had only the CSM feature, and CSM is now three's `CSMShadowNode`, which needs no feature.
+
+**Found on the way:**
+- *A uniform read inside a TSL function with `setLayout` is left out of the fragment shader's uniform struct* ("struct member nodeUniform0 not found"), whether it is in the object group or the render group. The world occlusion lookups are therefore inlined (29 texture reads), and `setLayout` is kept only for the uniform-free noise functions.
+- *`forceUVContext` reaches every texture in the context*, including the height lookups inside the parallax march, which then depend on their own result ("Recursion detected"). The context's `getUV` leaves the height map's lookups on their own UV.
+- *The mud's stamps were never drawn*: writing clip y as `1 - 2v` (top-down addressing) reverses the quad's winding, so it was back-face culled. It is now `DoubleSide`. The clear also restores the renderer's clear colour.
+- *Bundle:* 1,017 kB (gzip 287 kB), up 3 kB on stage 1.
+- *Drawing into a target during start-up can come out empty* on WebGPU (as the impostor bake did in stage 1). The world occlusion bake and the mud's first clear now happen on the first frame.
+

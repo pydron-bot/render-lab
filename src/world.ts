@@ -4,9 +4,9 @@
  * the sky, sun and moon that drive it all.
  */
 import * as THREE from 'three/webgpu';
-import { Fn, clamp, cos, fract, instancedBufferAttribute, mix, modelViewProjection, normalize, positionLocal, positionView, pow, screenDPR, sin, smoothstep, step, texture, uniform, uv as uvNode, vec3, vec4 } from 'three/tsl';
+import { Break, Fn, If, Loop, cameraPosition, clamp, cos, dFdx, dFdy, float, fract, instancedBufferAttribute, max, mix, modelViewProjection, normalView, normalize, positionLocal, positionView, positionWorld, pow, screenDPR, sin, smoothstep, step, texture, uniform, uv as uvNode, vec3, vec4 } from 'three/tsl';
 import { skyLit } from './skylight';
-import { fx, LIB } from './shaderfx';
+import { fx, fxNoise } from './shaderfx';
 import { SkyMesh } from 'three/examples/jsm/objects/SkyMesh.js';
 import { WaterMesh } from 'three/examples/jsm/objects/WaterMesh.js';
 import { LensflareElement, LensflareMesh } from 'three/examples/jsm/objects/LensflareMesh.js';
@@ -247,58 +247,60 @@ export function buildWorld(): World {
   // ---- the plaza: one flat quad, the cobbles' depth by parallax, wet in the rain
   const cob = makeCobble();
   textures.push(cob.albedo, cob.normal, cob.hpr);
-  const plazaUniforms = { uPom: { value: 1 }, uWet: { value: 0.35 }, uHpr: { value: cob.hpr as THREE.Texture } };
+  const uPom = uniform(1), uWet = uniform(0.35);
+  const plazaUniforms = { uPom, uWet };
   const plazaMat = new THREE.MeshStandardNodeMaterial({ map: cob.albedo, normalMap: cob.normal, roughness: 0.78 });
   normalMapped.push([plazaMat, cob.normal]);
   plazaMat.name = 'plaza';
+  // Parallax occlusion: step down through the height field along the view ray (tangent space: u = +x, v = -z, up = +y).
+  const hpr = cob.hpr;
+  const pomUv = Fn(() => {
+    const uv0 = uvNode().toVar();
+    const gx = dFdx(uv0).toVar(), gy = dFdy(uv0).toVar();
+    const height = (at: THREE.Node<'vec2'>) => float(1).sub(texture(hpr, at).grad(gx, gy).r);
+    const result = uv0.toVar();
+    If(uPom.greaterThan(0.5), () => {
+      const V = normalize(cameraPosition.sub(positionWorld));
+      const vt = vec3(V.x, V.z.negate(), V.y).toVar();
+      const layer = float(1).div(mix(32.0, 8.0, clamp(vt.z, 0, 1))).toVar();
+      const d = vt.xy.div(max(vt.z, 0.08)).mul(0.022).mul(layer).toVar();
+      const at = uv0.toVar(), cur = float(0).toVar(), depth = height(at).toVar();
+      Loop(32, () => {
+        If(cur.greaterThanEqual(depth), () => { Break(); });
+        at.subAssign(d);
+        depth.assign(height(at));
+        cur.addAssign(layer);
+      });
+      const prev = at.add(d).toVar();
+      const after = depth.sub(cur), before = height(prev).sub(cur).add(layer);
+      result.assign(mix(at, prev, after.div(after.sub(before).add(1e-5))));
+    });
+    return result;
+  })().toVar('pomUv');
+  // Every texture three samples for this material's colour and normal (map, normalMap) at the parallax-shifted UV;
+  // not the height map's own lookups inside the march (that would be a loop).
+  const atPom = <T extends string>(n: THREE.Node<T>) => (n as unknown as THREE.Node<'vec4'>).context({ getUV: (tex: THREE.TextureNode) => (tex.value === hpr ? tex.uvNode : pomUv), forceUVContext: true }) as unknown as THREE.Node<T>;
+  const wet = clamp(uWet.mul(1.3), 0, 1);
+  // Where water pools: low-frequency noise over the plaza (world space, so it never repeats) plus the mortar's low spots.
+  const pools = fxNoise(positionWorld.xz.mul(0.33)).mul(0.6).add(fxNoise(positionWorld.xz.mul(1.3).add(17)).mul(0.4));
+  const puddleAt = (mortar: THREE.Node<'float'>) => smoothstep(0, 0.1, uWet.mul(1.15).sub(float(1).sub(pools).mul(0.95)).sub(mortar.mul(0.18)));
+  const puddle = puddleAt(texture(hpr, pomUv).r).toVar('puddle');
   fx(plazaMat).add({
     id: 'plaza-pom',
-    uniforms: plazaUniforms,
-    requires: ['noise'],
-    worldPos: true,
-    // The parallax-shifted UV replaces three's map and normal-map UVs everywhere in main() (renamed before the
-    // POM code below is inserted, which still reads the original vMapUv).
-    transform(shader) {
-      const at = shader.fragmentShader.indexOf('void main() {');
-      shader.fragmentShader = shader.fragmentShader.slice(0, at)
-        + shader.fragmentShader.slice(at).replaceAll('vMapUv', 'pomUv').replaceAll('vNormalMapUv', 'pomUv');
+    slots: {
+      color: (prev) => atPom(prev),
+      normal: (prev) => atPom(prev),
     },
-    fragment: {
-      head: 'uniform float uPom;\nuniform float uWet;\nuniform sampler2D uHpr;',
-      mainStart: `
-        vec2 pomUv = vMapUv;
-        vec2 gx = dFdx(vMapUv), gy = dFdy(vMapUv);
-        if (uPom > 0.5) {
-          // Parallax occlusion: step down through the height field along the view ray (tangent space: u = +x, v = -z, up = +y).
-          vec3 V = normalize(cameraPosition - vFxWorld);
-          vec3 vt = vec3(V.x, -V.z, V.y);
-          float n = mix(32.0, 8.0, clamp(vt.z, 0.0, 1.0));
-          float layer = 1.0 / n;
-          vec2 d = vt.xy / max(vt.z, 0.08) * 0.022 * layer;
-          vec2 uv = vMapUv;
-          float cur = 0.0;
-          float depth = 1.0 - textureGrad(uHpr, uv, gx, gy).r;
-          for (int i = 0; i < 32; i++) {
-            if (cur >= depth) break;
-            uv -= d;
-            depth = 1.0 - textureGrad(uHpr, uv, gx, gy).r;
-            cur += layer;
-          }
-          vec2 prev = uv + d;
-          float after = depth - cur;
-          float before = (1.0 - textureGrad(uHpr, prev, gx, gy).r) - cur + layer;
-          pomUv = mix(uv, prev, after / (after - before + 1e-5));
-        }
-        vec4 hpr = textureGrad(uHpr, pomUv, gx, gy);
-        float wet = clamp(uWet * 1.3, 0.0, 1.0);
-        // Where water pools: low-frequency noise over the plaza (world space, so it never repeats) plus the mortar's low spots.
-        float pm = fxNoise(vFxWorld.xz * 0.33) * 0.6 + fxNoise(vFxWorld.xz * 1.3 + 17.0) * 0.4;
-        float puddle = smoothstep(0.0, 0.1, uWet * 1.15 - (1.0 - pm) * 0.95 - hpr.r * 0.18);`,
-      map: `diffuseColor.rgb *= mix(1.0, 0.55, wet);
-      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.45 + vec3(0.004, 0.006, 0.008), puddle);`,
-      roughness: `roughnessFactor = mix(roughnessFactor, 0.2, wet * 0.75);
-      roughnessFactor = mix(roughnessFactor, 0.03, puddle);`,
-      normal: 'normal = normalize(mix(normal, nonPerturbedNormal, puddle));',
+  });
+  fx(plazaMat).add({
+    id: 'plaza-wet',
+    slots: {
+      color: (prev) => {
+        const c = prev.rgb.mul(mix(1, 0.55, wet));
+        return vec4(mix(c, c.mul(0.45).add(vec3(0.004, 0.006, 0.008)), puddle), prev.a);
+      },
+      roughness: (prev) => mix(mix(prev, 0.2, wet.mul(0.75)), 0.03, puddle),
+      normal: (prev) => normalize(mix(prev, normalView, puddle)),
     },
   });
   const pGeo = new THREE.PlaneGeometry(PLAZA_HALF * 2, PLAZA_HALF * 2);
@@ -312,21 +314,9 @@ export function buildWorld(): World {
   scene.add(plaza);
   csmMaterials.push(plazaMat);
   ssrSelects.push(plaza);
-  // (The WebGL SSR pass's mask, GLSL: unused until stage 3 of the WebGPU port brings SSR back.)
-  // How much screen-space reflection each plaza pixel gets: mirror-like in the puddles (same noise as the shader above),
-  // a faint sheen on wet stone, nothing when dry. Read by the SSR pass in place of its all-or-nothing mask.
-  plaza.userData.ssrMask = new THREE.ShaderMaterial({
-    uniforms: { uWet: plazaUniforms.uWet },
-    vertexShader: 'varying vec3 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
-    fragmentShader: `uniform float uWet; varying vec3 vW;
-      ${LIB.noise}
-      void main() {
-        float pm = fxNoise(vW.xz * 0.33) * 0.6 + fxNoise(vW.xz * 1.3 + 17.0) * 0.4;
-        float puddle = smoothstep(0.0, 0.1, uWet * 1.15 - (1.0 - pm) * 0.95 - 0.09);
-        float m = mix(0.06 * clamp(uWet * 1.3, 0.0, 1.0), 0.75, puddle);
-        gl_FragColor = vec4(vec3(max(m, 0.004)), 1.0);
-      }`,
-  });
+  // How much screen-space reflection each plaza pixel gets: mirror-like in the puddles, a faint sheen on wet stone,
+  // nothing when dry (the same puddle noise as above, without the parallax). For SSR's reflectivity, stage 3.
+  plaza.userData.reflectivity = max(mix(wet.mul(0.06), 0.75, puddleAt(float(0.5))), 0.004);
 
   const stone = new THREE.MeshStandardNodeMaterial({ color: 0xaaa293, roughness: 0.7 });
   const stoneLegacy = skyLit(new THREE.MeshPhongNodeMaterial({ color: 0xaaa293, shininess: 8 }));

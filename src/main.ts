@@ -9,6 +9,9 @@ import { buildGrass } from './grass';
 import { buildProbe } from './probe';
 import { buildPost, CHAIN_KEYS, type Post } from './post';
 import { buildUi } from './ui';
+import { buildMud } from './mud';
+import { buildWorldOcclusion } from './topdown';
+import { buildFxPanel } from './fxpanel';
 
 const STORE = 'techdemo.settings.v1';
 
@@ -76,11 +79,20 @@ scene.add(forest.group);
 const grass = buildGrass();
 scene.add(grass.group);
 world.textures.push(forest.impostorMat.map!);
-// Deformable mud and top-down world occlusion come back in stage 2 of the WebGPU port (their stamp and bake passes
-// are GLSL); the shader feature layer only records the GLSL features of node materials until then.
-for (const [mesh, a, b] of world.dual) if (mesh.name === 'terrain') { a.name ||= 'terrain'; b.name ||= 'terrain (legacy)'; }
+const mud = buildMud(renderer, scene, camera, controls);
+// Top-down world occlusion: terrain (both materials), plaza and grass read the height map. It is baked on the first
+// frame, once the scene's pipelines exist (a bake during start-up comes out empty on WebGPU).
+const wao = buildWorldOcclusion();
+for (const [mesh, a, b] of world.dual) if (mesh.name === 'terrain') {
+  a.name ||= 'terrain'; b.name ||= 'terrain (legacy)';
+  wao.addTo(a as THREE.NodeMaterial); wao.addTo(b as THREE.NodeMaterial);
+}
+wao.addTo(world.plazaMat);
+wao.addTo(grass.material);
+let waoBaked = false;
+const fxPanel = buildFxPanel(renderer, scene, camera);
 // The reflection probe leaves out the small and see-through things (as RDR2's does).
-const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor]);
+const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel]);
 
 let post: Post | null = null;
 let scale = Number(s.renderScale);
@@ -263,8 +275,24 @@ function apply(key: string): void {
     case 'autoRotate':
       controls.autoRotate = !!v;
       break;
-    // Not on WebGPU yet (see PORT_PENDING): rain, wind, worldAo, mud, pom (stage 2); the post chain and the debug
-    // views (stage 3); volumetric light (stage 4).
+    case 'worldAo':
+      wao.uniforms.uWaoOn.value = v ? 1 : 0;
+      break;
+    case 'view':
+      wao.uniforms.uWaoDebug.value = v === 'world occlusion' ? 1 : 0;
+      fxPanel.show(v === 'shader features');
+      break;
+    case 'pom':
+      world.plazaUniforms.uPom.value = v ? 1 : 0;
+      break;
+    case 'rain':
+      world.plazaUniforms.uWet.value = Number(v);
+      break;
+    case 'mud':
+      mud.setEnabled(!!v);
+      break;
+    // Not on WebGPU yet (see PORT_PENDING): the post chain and the other debug views (stage 3); volumetric light
+    // (stage 4). Wind is read every frame (grass.update).
   }
   if (CHAIN_KEYS.includes(key)) rebuildPost();
 }
@@ -362,9 +390,10 @@ function frame(): void {
 
   const hour = Number(s.hour);
   world.update(dt, time, camera, hour, { flowClouds: true });
+  mud.update(dt, Number(s.rain));
   world.flare.visible = world.flare.visible && !!s.flare && (s.view === 'final' || isPending(s, 'view'));
   forest.update(camera, { instancing: !!s.instancing, lod: !!s.lod, impostors: !!s.impostors, lodColours: !!s.lodColours, culling: !!s.culling });
-  grass.update(camera, { density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling, wind: false, windStrength: Number(s.wind), time });
+  grass.update(camera, { density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling, wind: !!s.windAnim, windStrength: Number(s.wind), time });
 
   if (csmSun) {
     // The CSM light points along the key light (the moon's direction at night) and takes its colour.
@@ -376,6 +405,11 @@ function frame(): void {
     csmSun.target.updateMatrixWorld();
     csmSun.color.copy(world.sun.color);
     csmSun.intensity = world.sun.intensity;
+  }
+
+  if (!waoBaked) {
+    waoBaked = true;
+    wao.bake(renderer, scene, [grass.group, world.particles, mud.wheel]);
   }
 
   renderer.info.reset();
@@ -457,4 +491,4 @@ try {
 renderer.setAnimationLoop(frame);
 
 // A handle for poking from the console.
-Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, forest, grass, backend: backendName, get post() { return post; }, get csm() { return csm; } } });
+Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, wao, mud, forest, grass, backend: backendName, get post() { return post; }, get csm() { return csm; } } });

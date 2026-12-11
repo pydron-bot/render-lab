@@ -6,8 +6,9 @@
  * ridge of mud pushed up beside it. The ground's shader reads the texture to
  * sink its vertices, rebuild per-pixel normals and pool rain water in the ruts.
  */
-import * as THREE from 'three';
-import { fx } from './shaderfx';
+import * as THREE from 'three/webgpu';
+import { Discard, Fn, If, cameraViewMatrix, clamp, float, length, max, min, mix, normalize, positionGeometry, positionWorld, smoothstep, texture, uniform, varying, vec2, vec3, vec4 } from 'three/tsl';
+import { fx, fxNoise } from './shaderfx';
 import { MUD } from './world';
 
 const RES = 1024;            // texels across the patch (RDR2: 2048² R16 for its whole mud area)
@@ -19,40 +20,39 @@ const WHEEL_R = 0.45;
 export interface Mud {
   mesh: THREE.Mesh;
   wheel: THREE.Group;
-  material: THREE.MeshStandardMaterial;
+  material: THREE.MeshStandardNodeMaterial;
+  /** The deformation map (r = pressed, g = pushed-up ridge). */
+  deform: THREE.RenderTarget;
   setEnabled(on: boolean): void;
   update(dt: number, wet: number): void;
 }
 
-export function buildMud(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, controls: { enabled: boolean }): Mud {
+export function buildMud(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.Camera, controls: { enabled: boolean }): Mud {
   // ---- the deformation map, and the pass that stamps into it
-  const rt = new THREE.WebGLRenderTarget(RES, RES, { type: THREE.UnsignedByteType, depthBuffer: false });
+  const rt = new THREE.RenderTarget(RES, RES, { type: THREE.UnsignedByteType, depthBuffer: false });
   rt.texture.minFilter = rt.texture.magFilter = THREE.LinearFilter;
   rt.texture.generateMipmaps = false;
   const stampCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  const stampMat = new THREE.ShaderMaterial({
-    uniforms: { uA: { value: new THREE.Vector2() }, uB: { value: new THREE.Vector2() }, uW: { value: 0.12 }, uBox: { value: new THREE.Vector4() } },
-    // A quad over the segment's bounding box, in the map's UV space (x = u, y = v).
-    vertexShader: `uniform vec4 uBox; varying vec2 vUv;
-      void main() { vUv = mix(uBox.xy, uBox.zw, position.xy + 0.5); gl_Position = vec4(vUv * 2.0 - 1.0, 0.0, 1.0); }`,
-    fragmentShader: `uniform vec2 uA, uB; uniform float uW; varying vec2 vUv;
-      void main() {
-        // Distance (in metres) from this texel to the segment the tyre or foot swept this frame.
-        vec2 p = vUv * ${SIZE.toFixed(1)}, a = uA * ${SIZE.toFixed(1)}, b = uB * ${SIZE.toFixed(1)};
-        vec2 ab = b - a;
-        float t = clamp(dot(p - a, ab) / max(dot(ab, ab), 1e-6), 0.0, 1.0);
-        float d = length(p - a - ab * t);
-        float press = smoothstep(uW, uW * 0.45, d);
-        float rim = smoothstep(uW * 2.3, uW * 1.35, d) * (1.0 - smoothstep(uW * 1.25, uW * 0.95, d));
-        gl_FragColor = vec4(press, rim * 0.9, 0.0, 1.0);
-      }`,
-    // MAX blending: a texel keeps the deepest press and highest ridge it has ever had.
-    blending: THREE.CustomBlending,
-    blendEquation: THREE.MaxEquation,
-    blendSrc: THREE.OneFactor,
-    blendDst: THREE.OneFactor,
-    depthTest: false,
-    depthWrite: false,
+  const uA = uniform(new THREE.Vector2()), uB = uniform(new THREE.Vector2()), uW = uniform(0.12), uBox = uniform(new THREE.Vector4());
+  const stampMat = new THREE.NodeMaterial();
+  // A quad over the segment's bounding box, in the map's UV space (x = u, y = v). A render target's texture is
+  // addressed top-down, so v = 0 is drawn at the top (NDC y = +1): read back with the same u, v.
+  const vUv = varying(mix(uBox.xy, uBox.zw, positionGeometry.xy.add(0.5)));
+  stampMat.vertexNode = vec4(vUv.x.mul(2).sub(1), float(1).sub(vUv.y.mul(2)), 0, 1);
+  stampMat.fragmentNode = Fn(() => {
+    // Distance (in metres) from this texel to the segment the tyre or foot swept this frame.
+    const p = vUv.mul(SIZE), a = uA.mul(SIZE), ab = uB.mul(SIZE).sub(a);
+    const t = clamp(p.sub(a).dot(ab).div(max(ab.dot(ab), 1e-6)), 0, 1);
+    const d = length(p.sub(a).sub(ab.mul(t)));
+    const press = smoothstep(uW, uW.mul(0.45), d);
+    const rim = smoothstep(uW.mul(2.3), uW.mul(1.35), d).mul(float(1).sub(smoothstep(uW.mul(1.25), uW.mul(0.95), d)));
+    return vec4(press, rim.mul(0.9), 0, 1);
+  })();
+  // MAX blending: a texel keeps the deepest press and highest ridge it has ever had.
+  Object.assign(stampMat, {
+    blending: THREE.CustomBlending, blendEquation: THREE.MaxEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+    // Flipping y (top-down addressing) reverses the quad's winding: without DoubleSide it is culled and never drawn.
+    depthTest: false, depthWrite: false, side: THREE.DoubleSide,
   });
   const stampQuad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), stampMat);
   stampQuad.frustumCulled = false;
@@ -63,9 +63,12 @@ export function buildMud(renderer: THREE.WebGLRenderer, scene: THREE.Scene, came
 
   function clear(): void {
     const prev = renderer.getRenderTarget();
+    const prevColor = renderer.getClearColor(new THREE.Color()), prevAlpha = renderer.getClearAlpha();
     renderer.setRenderTarget(rt);
     renderer.setClearColor(0x000000, 0);
     renderer.clear(true, false, false);
+    renderer.setClearColor(prevColor, prevAlpha);
+    cleared = true;
     renderer.setRenderTarget(prev);
   }
 
@@ -77,10 +80,10 @@ export function buildMud(renderer: THREE.WebGLRenderer, scene: THREE.Scene, came
     renderer.setRenderTarget(rt);
     for (const [a, b, w] of queue) {
       const pad = (w * 2.5) / SIZE;
-      stampMat.uniforms.uA.value.copy(a);
-      stampMat.uniforms.uB.value.copy(b);
-      stampMat.uniforms.uW.value = w;
-      stampMat.uniforms.uBox.value.set(Math.min(a.x, b.x) - pad, Math.min(a.y, b.y) - pad, Math.max(a.x, b.x) + pad, Math.max(a.y, b.y) + pad);
+      uA.value.copy(a);
+      uB.value.copy(b);
+      uW.value = w;
+      uBox.value.set(Math.min(a.x, b.x) - pad, Math.min(a.y, b.y) - pad, Math.max(a.x, b.x) + pad, Math.max(a.y, b.y) + pad);
       renderer.render(stampScene, stampCam);
     }
     renderer.setRenderTarget(prev);
@@ -91,44 +94,42 @@ export function buildMud(renderer: THREE.WebGLRenderer, scene: THREE.Scene, came
   // ---- the ground: a dense patch whose vertices and normals come from the map
   const geo = new THREE.PlaneGeometry(SIZE, SIZE, 256, 256);
   geo.rotateX(-Math.PI / 2);
-  const uniforms = { uDeform: { value: rt.texture }, uWet: { value: 0.35 } };
-  const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
+  const uWet = uniform(0.35);
+  const material = new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.9 });
   material.name = 'mud';
+  const deform = rt.texture;
+  const mudUv = vec2(positionGeometry.x.div(SIZE).add(0.5), positionGeometry.z.div(SIZE).add(0.5));
+  const mudH = (at: THREE.Node<'vec2'>) => {
+    const d = texture(deform, at).level(float(0));
+    return d.r.mul(-DEPTH).add(d.g.mul(RIM).mul(float(1).sub(d.r)));
+  };
+  const press = texture(deform, mudUv).r;
+  const wetAll = clamp(uWet.mul(1.2), 0, 1);
+  // Deep ruts fill with water when it rains.
+  const pool = smoothstep(0.45, 0.85, press).mul(smoothstep(0.15, 0.6, uWet)).toVar('mudPool');
   fx(material).add({
     id: 'mud',
-    uniforms,
-    requires: ['noise'],
-    worldPos: true,
-    vertex: {
-      head: 'uniform sampler2D uDeform; varying vec2 vMudUv;',
-      position: `vMudUv = vec2(position.x / ${SIZE.toFixed(1)} + 0.5, position.z / ${SIZE.toFixed(1)} + 0.5);
-        vec4 dm = texture2D(uDeform, vMudUv);
-        transformed.y += -dm.r * ${DEPTH} + dm.g * ${RIM} * (1.0 - dm.r);`,
-    },
-    fragment: {
-      head: `uniform sampler2D uDeform; uniform float uWet; varying vec2 vMudUv;
-        float mudH(vec2 uv) { vec4 d = texture2D(uDeform, uv); return -d.r * ${DEPTH} + d.g * ${RIM} * (1.0 - d.r); }`,
-      discard: `// A ragged edge so the patch blends into the grass instead of ending in a square.
-        float edge = min(min(vMudUv.x, 1.0 - vMudUv.x), min(vMudUv.y, 1.0 - vMudUv.y)) * ${SIZE.toFixed(1)};
-        if (edge < 0.15 + 0.9 * fxNoise(vFxWorld.xz * 1.7)) discard;`,
-      color: `float press = texture2D(uDeform, vMudUv).r;
-        float n = fxNoise(vFxWorld.xz * 3.0) * 0.6 + fxNoise(vFxWorld.xz * 11.0) * 0.4;
-        vec3 mud = mix(vec3(0.13, 0.075, 0.036), vec3(0.21, 0.135, 0.07), n);
-        // Wet mud darkens; deep ruts fill with water when it rains.
-        float wetAll = clamp(uWet * 1.2, 0.0, 1.0);
-        float pool = smoothstep(0.45, 0.85, press) * smoothstep(0.15, 0.6, uWet);
-        mud *= 1.0 - 0.4 * wetAll - 0.3 * press;
-        diffuseColor.rgb = mix(mud, vec3(0.02, 0.022, 0.024), pool * 0.8);`,
-      roughness: 'roughnessFactor = mix(0.93 - 0.28 * wetAll, 0.06, pool);',
-      normalBegin: `// Per-pixel normal from the deformation map's slope: the ruts' walls catch the light.
-        {
-          float tx = 1.5 / ${RES}.0, tm = tx * ${SIZE.toFixed(1)} * 2.0;
-          float hx = mudH(vMudUv + vec2(tx, 0.0)) - mudH(vMudUv - vec2(tx, 0.0));
-          float hz = mudH(vMudUv + vec2(0.0, tx)) - mudH(vMudUv - vec2(0.0, tx));
-          float grain = (fxNoise(vFxWorld.xz * 23.0) - 0.5) * 0.08 * (1.0 - pool);
-          vec3 nw = normalize(vec3(-hx / tm + grain, 1.0, -hz / tm + grain));
-          normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
-        }`,
+    slots: {
+      position: (p) => p.add(vec3(0, mudH(mudUv), 0)),
+      color: () => Fn(() => {
+        // A ragged edge so the patch blends into the grass instead of ending in a square.
+        const edge = min(min(mudUv.x, float(1).sub(mudUv.x)), min(mudUv.y, float(1).sub(mudUv.y))).mul(SIZE);
+        If(edge.lessThan(fxNoise(positionWorld.xz.mul(1.7)).mul(0.9).add(0.15)), () => { Discard(); });
+        const n = fxNoise(positionWorld.xz.mul(3)).mul(0.6).add(fxNoise(positionWorld.xz.mul(11)).mul(0.4));
+        // Wet mud darkens, and darker still where pressed.
+        const mud = mix(vec3(0.13, 0.075, 0.036), vec3(0.21, 0.135, 0.07), n).mul(float(1).sub(wetAll.mul(0.4)).sub(press.mul(0.3)));
+        return vec4(mix(mud, vec3(0.02, 0.022, 0.024), pool.mul(0.8)), 1);
+      })(),
+      roughness: () => mix(float(0.93).sub(wetAll.mul(0.28)), 0.06, pool),
+      // Per-pixel normal from the deformation map's slope: the ruts' walls catch the light.
+      normal: () => {
+        const tx = 1.5 / RES, tm = tx * SIZE * 2;
+        const hx = mudH(mudUv.add(vec2(tx, 0))).sub(mudH(mudUv.sub(vec2(tx, 0))));
+        const hz = mudH(mudUv.add(vec2(0, tx))).sub(mudH(mudUv.sub(vec2(0, tx))));
+        const grain = fxNoise(positionWorld.xz.mul(23)).sub(0.5).mul(0.08).mul(float(1).sub(pool));
+        const nw = normalize(vec3(hx.div(-tm).add(grain), 1, hz.div(-tm).add(grain)));
+        return normalize(cameraViewMatrix.mul(vec4(nw, 0)).xyz);
+      },
     },
   });
   const mesh = new THREE.Mesh(geo, material);
@@ -137,8 +138,8 @@ export function buildMud(renderer: THREE.WebGLRenderer, scene: THREE.Scene, came
   scene.add(mesh);
 
   // ---- a cart wheel that rolls a figure-eight through the patch
-  const wood = new THREE.MeshStandardMaterial({ color: 0x5a3b22, roughness: 0.8 });
-  const iron = new THREE.MeshStandardMaterial({ color: 0x2a2a2c, metalness: 0.7, roughness: 0.5 });
+  const wood = new THREE.MeshStandardNodeMaterial({ color: 0x5a3b22, roughness: 0.8 });
+  const iron = new THREE.MeshStandardNodeMaterial({ color: 0x2a2a2c, metalness: 0.7, roughness: 0.5 });
   const wheel = new THREE.Group();
   const spin = new THREE.Group();
   wheel.add(spin);
@@ -197,17 +198,19 @@ export function buildMud(renderer: THREE.WebGLRenderer, scene: THREE.Scene, came
   el.addEventListener('pointerup', stop);
   el.addEventListener('pointercancel', stop);
 
-  clear();
+  // Cleared on the first update, in the frame loop (a draw into a target during start-up can be lost).
+  let cleared = false;
   return {
-    mesh, wheel, material,
+    mesh, wheel, material, deform: rt,
     setEnabled(on) {
       enabled = on;
       mesh.visible = wheel.visible = on;
       if (on) clear(); // flipping the toggle off and on smooths the mud again
     },
     update(dt, wet) {
-      uniforms.uWet.value = wet;
+      uWet.value = wet;
       if (!enabled) return;
+      if (!cleared) clear();
       // Roll at a walking pace (~1.4 m/s along the curve).
       const speed = 1.4 / Math.hypot(4.3 * Math.cos(t), 7.2 * Math.cos(2 * t));
       t += dt * speed;

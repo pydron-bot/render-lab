@@ -4,6 +4,7 @@
  */
 import * as THREE from 'three/webgpu';
 import { skyLit } from './skylight';
+import { attribute, clamp, length, positionGeometry, sin, uniform, vec2, vec3 } from 'three/tsl';
 import { fx } from './shaderfx';
 import { heightAt, LAKE, MUD, PLAZA_HALF } from './world';
 import { hash2 } from './tex';
@@ -42,7 +43,6 @@ function bladeGeometry(): THREE.BufferGeometry {
 
 export interface Grass {
   group: THREE.Group;
-  uniforms: { uTime: { value: number }; uWind: { value: number } };
   material: THREE.MeshLambertNodeMaterial;
   update(camera: THREE.Camera, o: { density: number; distanceLod: boolean; culling: boolean; wind: boolean; windStrength: number; time: number }): void;
   total(): number;
@@ -50,31 +50,24 @@ export interface Grass {
 
 export function buildGrass(): Grass {
   const blade = bladeGeometry();
-  const uniforms = { uTime: { value: 0 }, uWind: { value: 1 } };
+  const uTime = uniform(0), uWind = uniform(1);
   const material = skyLit(new THREE.MeshLambertNodeMaterial({ vertexColors: true, side: THREE.DoubleSide }));
   material.name = 'grass';
+  // Wind: a gust wave rolling across the field plus flutter, pushing the tips more than the roots. The position slot
+  // comes after instancing, so the push is in world directions; each blade's phase comes from its root position
+  // (a per-instance attribute: the instance matrix itself is not reachable from the slot).
+  const root = attribute<'vec3'>('grassRoot', 'vec3');
   fx(material).add({
     id: 'grass-wind',
-    uniforms,
-    vertex: {
-      head: 'uniform float uTime;\nuniform float uWind;',
-      project: `
-        vec4 mvPosition = vec4(transformed, 1.0);
-        #ifdef USE_INSTANCING
-          mvPosition = instanceMatrix * mvPosition;
-          vec3 ip = vec3(instanceMatrix[3]);
-        #else
-          vec3 ip = vec3(0.0);
-        #endif
-        // Wind: a gust wave rolling across the field plus flutter, pushing the tips more than the roots.
-        float tt = clamp(position.y / 0.62, 0.0, 1.0);
-        float gust = sin(uTime * 1.3 - ip.x * 0.18 - ip.z * 0.11) * 0.5 + 0.5;
-        float flutter = sin(uTime * 4.7 + ip.x * 2.1 + ip.z * 1.7);
-        vec2 push = vec2(0.85, 0.5) * (0.06 + 0.22 * gust) + vec2(0.3, -0.5) * 0.04 * flutter;
-        mvPosition.xz += push * uWind * tt * tt;
-        mvPosition.y -= length(push) * uWind * tt * tt * 0.35;
-        mvPosition = modelViewMatrix * mvPosition;
-        gl_Position = projectionMatrix * mvPosition;`,
+    slots: {
+      position: (p) => {
+        const tt = clamp(positionGeometry.y.div(0.62), 0, 1);
+        const gust = sin(uTime.mul(1.3).sub(root.x.mul(0.18)).sub(root.z.mul(0.11))).mul(0.5).add(0.5);
+        const flutter = sin(uTime.mul(4.7).add(root.x.mul(2.1)).add(root.z.mul(1.7)));
+        const push = vec2(0.85, 0.5).mul(gust.mul(0.22).add(0.06)).add(vec2(0.3, -0.5).mul(flutter.mul(0.04))).toVar();
+        const k = uWind.mul(tt).mul(tt);
+        return p.add(vec3(push.x.mul(k), length(push).mul(k).mul(-0.35), push.y.mul(k)));
+      },
     },
   });
 
@@ -85,7 +78,11 @@ export function buildGrass(): Grass {
   let seed = 1;
   for (let cz = -REACH; cz < REACH; cz += CHUNK) {
     for (let cx = -REACH; cx < REACH; cx += CHUNK) {
-      const mesh = new THREE.InstancedMesh(blade, material, PER_CHUNK);
+      const roots = new Float32Array(PER_CHUNK * 3);
+      // Each chunk its own copy of the 7-vertex blade, to carry its blades' root positions.
+      const geo = blade.clone();
+      geo.setAttribute('grassRoot', new THREE.InstancedBufferAttribute(roots, 3));
+      const mesh = new THREE.InstancedMesh(geo, material, PER_CHUNK);
       let n = 0;
       for (let i = 0; i < PER_CHUNK * 2 && n < PER_CHUNK; i++) {
         const x = cx + hash2(seed, i) * CHUNK, z = cz + hash2(i, seed + 3) * CHUNK;
@@ -101,12 +98,13 @@ export function buildGrass(): Grass {
         q.setFromAxisAngle(up, hash2(i, seed + 9) * Math.PI * 2);
         m.compose(p.set(x, h, z), q, s.set(sc, sc * (0.7 + hash2(i, seed + 11) * 0.7), sc));
         mesh.setMatrixAt(n, m);
+        roots.set([x, h, z], n * 3);
         col.setHSL(0.21 + (hash2(i, seed + 13) - 0.5) * 0.06, 0.45, 0.45 + (hash2(i, seed + 15) - 0.5) * 0.2);
         mesh.setColorAt(n, col);
         n++;
       }
       seed++;
-      if (n === 0) { mesh.dispose(); continue; }
+      if (n === 0) { mesh.dispose(); geo.dispose(); continue; }
       mesh.count = n;
       mesh.receiveShadow = true;
       mesh.computeBoundingSphere();
@@ -118,12 +116,11 @@ export function buildGrass(): Grass {
   }
   return {
     group,
-    uniforms,
     material,
     total: () => chunks.reduce((a, c) => a + (c.mesh.visible ? c.mesh.count : 0), 0),
     update(camera, o) {
-      uniforms.uTime.value = o.time;
-      uniforms.uWind.value = o.wind ? o.windStrength : 0;
+      uTime.value = o.time;
+      uWind.value = o.wind ? o.windStrength : 0;
       const cp = camera.position;
       for (const c of chunks) {
         const d = Math.hypot(c.centre.x - cp.x, c.centre.z - cp.z);
