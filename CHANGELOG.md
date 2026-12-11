@@ -1,6 +1,6 @@
 # Changelog
 
-Every pushed change bumps the version in `package.json` (shown in the top bar) and gets an entry here, newest first.
+Every change to the demo bumps the version in `package.json` (shown in the top bar) and gets an entry here, newest first. Docs-only changes (plans, README) don't bump the version.
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 

@@ -24,6 +24,10 @@ npm run typecheck
 | `src/ui.ts` | Top bar and settings panel |
 | `src/main.ts` | Renderer, settings → scene wiring, frame loop |
 
+## Plans
+
+Feature plans live in [docs/PLAN.md](docs/PLAN.md) (index), e.g. [docs/RDR2.md](docs/RDR2.md).
+
 ## Versions
 
 See [CHANGELOG.md](CHANGELOG.md). The version in `package.json` shows in the top bar.
