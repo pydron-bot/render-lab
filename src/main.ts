@@ -121,6 +121,7 @@ function resetShadowMaps(): void {
     sh.map = null as unknown as THREE.WebGLRenderTarget;
     sh.mapPass?.dispose();
     sh.mapPass = null;
+    sh.needsUpdate = true; // baked (autoUpdate off) maps must be re-drawn once too
     l.userData.baseBias ??= sh.bias;
     sh.bias = vsm ? Math.min(l.userData.baseBias, -0.0025) : l.userData.baseBias;
     sh.radius = vsm ? 6 : 3;
@@ -208,9 +209,20 @@ function apply(key: string): void {
       for (const l of world.lamps) l.visible = !!v;
       allMaterialsNeedUpdate();
       break;
-    case 'lampShadows':
-      world.lamps[0].castShadow = !!v;
+    case 'lampShadows': {
+      // Older saved settings stored a boolean.
+      if (typeof v === 'boolean') s.lampShadows = v ? 'one lamp, live' : 'off';
+      const mode = String(s.lampShadows);
+      world.lamps.forEach((l, i) => {
+        l.castShadow = mode.startsWith('all') || (mode.startsWith('one') && i === 0);
+        l.shadow.autoUpdate = !mode.endsWith('baked');
+        l.shadow.needsUpdate = true;
+      });
       allMaterialsNeedUpdate();
+      break;
+    }
+    case 'shadowLod':
+      lampTier.fill(-1);
       break;
     case 'lodLights':
       world.lodLights.visible = !!v;
@@ -315,6 +327,33 @@ const viewProj = new THREE.Matrix4();
 const lastCamMatrix = new THREE.Matrix4();
 const sunNdc = new THREE.Vector3();
 let still = 0;
+let frameNo = 0;
+/** Lamp shadow-map size tier currently allocated per lamp (-1 = not yet chosen). */
+const lampTier: number[] = [];
+const LAMP_TIERS = [1024, 512, 256];
+
+/** Per-frame shadow scheduling: lamp shadow resolution by distance, staggered far cascades. */
+function scheduleShadows(): void {
+  frameNo++;
+  world.lamps.forEach((l, i) => {
+    if (!l.castShadow) return;
+    const d = camera.position.distanceTo(l.position);
+    const tier = s.shadowLod ? (d < 18 ? 0 : d < 40 ? 1 : 2) : 0;
+    if (lampTier[i] === tier) return;
+    lampTier[i] = tier;
+    l.shadow.mapSize.set(LAMP_TIERS[tier], LAMP_TIERS[tier]);
+    l.shadow.map?.dispose();
+    l.shadow.map = null as unknown as THREE.WebGLRenderTarget;
+    l.shadow.needsUpdate = true; // a baked map is re-baked once at its new size
+  });
+  if (csm) {
+    csm.lights.forEach((l, i) => {
+      const far = i >= 2 && !!s.cascadeStagger;
+      l.shadow.autoUpdate = !far;
+      if (far && frameNo % 4 === (i === 2 ? 0 : 2)) l.shadow.needsUpdate = true;
+    });
+  }
+}
 let fpsAcc = 0, fpsFrames = 0, fps = 0, ms = 0;
 let dynTimer = 0;
 let time = 0;
@@ -413,6 +452,7 @@ function frame(): void {
 
   renderer.info.reset();
   if (p.needsDepth) renderDepth(renderer, scene, camera, p);
+  scheduleShadows();
   renderer.shadowMap.needsUpdate = true;
   const t0 = performance.now();
   p.composer.render(dt);
