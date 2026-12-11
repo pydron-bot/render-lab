@@ -18,7 +18,7 @@
 import * as THREE from 'three/webgpu';
 import { GROUPS, type Settings } from './features';
 import type { GpuTimer } from './timing';
-import { clearBaseline, formatBenchReport, loadBaseline, saveBaseline, type BenchReport } from './benchmark';
+import { BENCH_TARGETS, clearBaseline, formatBenchReport, loadBaseline, saveBaseline, type BenchReport, type BenchTarget } from './benchmark';
 
 interface PassRec { uid: string; label: string; t0: number; draws0: number; tris0: number; childCpu: number; childDraws: number; childTris: number }
 interface Agg { gpu: number; gpuFrames: Set<string>; cpu: number; draws: number; tris: number; calls: number }
@@ -87,7 +87,8 @@ export class Diagnostics extends THREE.InspectorBase {
   /** Latest benchmark report & optional callback to launch/cancel benchmark mode. */
   benchReport: BenchReport | null = null;
   benchStatus = '';
-  onBenchClick: (() => void) | null = null;
+  benchTarget: BenchTarget = 'All';
+  onBenchClick: ((target: BenchTarget) => void) | null = null;
   isBenchRunning: (() => boolean) | null = null;
 
   constructor(
@@ -421,18 +422,23 @@ export class Diagnostics extends THREE.InspectorBase {
         background: #0b1016ee; color: #dfe6ee; border: 1px solid #ffffff22; border-radius: 8px; font: 11px/1.35 ui-monospace, monospace; }
       #td-diag pre { margin: 6px 0 0; white-space: pre; }
       #td-diag .bar { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; font: 12px system-ui, sans-serif; }
+      #td-diag .td-sel { background: #1d2733cc; color: #e8edf3; border: 1px solid #ffffff2a; border-radius: 6px; padding: 4px 6px; font: inherit; cursor: pointer; }
       #td-diag textarea { width: 100%; height: 120px; margin-top: 6px; font: 10px ui-monospace, monospace; background: #000; color: #cfe; }
     `;
     document.head.appendChild(style);
     const card = document.createElement('div');
     card.id = 'td-diag';
+    const opts = BENCH_TARGETS.map((t) => `<option value="${t}">${t === 'All' ? 'Target: All' : `Target: ${t}`}</option>`).join('');
     card.innerHTML = `<div class="bar"><b>Diagnostics</b><span style="flex:1"></span>
-      <button class="td-btn" data-a="bench">Run benchmark</button><button class="td-btn" data-a="base" style="display:none">Save baseline</button><button class="td-btn" data-a="sweep">Run sweep</button><button class="td-btn" data-a="copy">Copy report</button><button class="td-btn" data-a="close">✕</button></div>
+      <select class="td-sel" data-a="target" title="Which preset suite to benchmark">${opts}</select><button class="td-btn" data-a="bench">Run benchmark</button><button class="td-btn" data-a="base" style="display:none">Save baseline</button><button class="td-btn" data-a="sweep">Run sweep</button><button class="td-btn" data-a="copy">Copy report</button><button class="td-btn" data-a="close">✕</button></div>
       <pre></pre>`;
     card.querySelector<HTMLElement>('[data-a=close]')!.onclick = () => this.hide();
+    const targetSel = card.querySelector<HTMLSelectElement>('[data-a=target]')!;
+    targetSel.value = this.benchTarget;
+    targetSel.onchange = () => { this.benchTarget = targetSel.value as BenchTarget; };
     const benchBtn = card.querySelector<HTMLButtonElement>('[data-a=bench]')!;
     const baseBtn = card.querySelector<HTMLButtonElement>('[data-a=base]')!;
-    benchBtn.onclick = () => { this.onBenchClick?.(); };
+    benchBtn.onclick = () => { this.onBenchClick?.(this.benchTarget); };
     baseBtn.onclick = () => {
       if (!this.benchReport) return;
       if (loadBaseline()?.timestamp === this.benchReport.timestamp) {
@@ -482,8 +488,14 @@ export class Diagnostics extends THREE.InspectorBase {
       L.push(`baseline frame ${f1(base.frameMs)} cpu ${f1(base.cpu)} gpu ${f1(base.gpu)}`);
       for (const { r, saves } of rows) L.push(`${(r.key + ' → ' + r.to).slice(0, 34).padEnd(35)} saves ${f1(saves).padStart(6)}   frame ${f1(r.frameMs)} gpu ${f1(r.gpu)}`);
     }
+    const targetSel = this.card?.querySelector<HTMLSelectElement>('[data-a=target]');
+    const running = !!this.isBenchRunning?.();
+    if (targetSel) {
+      targetSel.value = this.benchTarget;
+      targetSel.disabled = running;
+    }
     const benchBtn = this.card?.querySelector<HTMLButtonElement>('[data-a=bench]');
-    if (benchBtn) benchBtn.textContent = this.isBenchRunning?.() ? 'Cancel bench' : 'Run benchmark';
+    if (benchBtn) benchBtn.textContent = running ? 'Cancel bench' : 'Run benchmark';
     const baseBtn = this.card?.querySelector<HTMLButtonElement>('[data-a=base]');
     if (baseBtn) {
       baseBtn.style.display = this.benchReport ? '' : 'none';

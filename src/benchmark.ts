@@ -11,10 +11,14 @@ import type { Diagnostics, PassRow } from './diagnostics';
 
 const BASELINE_KEY = 'renderlab.bench.baseline.v1';
 
+export const BENCH_TARGETS = ['Current', 'Phone', 'Low', 'Medium', 'High', 'Ultra', 'All'] as const;
+export type BenchTarget = (typeof BENCH_TARGETS)[number];
+
 export interface BenchScenario {
   id: string;
   label: string;
-  preset: keyof typeof PRESETS;
+  /** Preset to apply, or null to keep the user's current settings. */
+  preset: keyof typeof PRESETS | null;
   overrides?: Partial<Settings>;
   /** Minimum rendered frames to wait after switching settings before measuring (skips pipeline compile stalls). */
   warmFrames: number;
@@ -52,6 +56,7 @@ export interface BenchRow {
 export interface BenchReport {
   version: string;
   timestamp: string;
+  target: BenchTarget;
   env: Record<string, unknown>;
   rows: BenchRow[];
 }
@@ -72,6 +77,14 @@ const START_TGT = new THREE.Vector3(0, 1.6, 4);
 
 const fixedPose = (px: number, py: number, pz: number, tx: number, ty: number, tz: number) =>
   (_u: number, pos: THREE.Vector3, target: THREE.Vector3) => { pos.set(px, py, pz); target.set(tx, ty, tz); };
+
+const orbitPose = (u: number, pos: THREE.Vector3, target: THREE.Vector3) => {
+  // Smooth 90° sweep across plaza, colonnade, water, and forest.
+  const a = -0.38 + u * 1.55;
+  const r = 24.5;
+  pos.set(Math.sin(a) * r, 5.2 + Math.sin(u * Math.PI) * 2.2, 4 - Math.cos(a) * r);
+  target.set(0, 1.8, 4);
+};
 
 /** Scripted benchmark suite covering presets, orbit motion, wet POM+SSR close-up, and night lighting. */
 export const BENCH_SCENARIOS: BenchScenario[] = [
@@ -123,13 +136,7 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     warmFrames: 20,
     warmMs: 600,
     measureMs: 3200,
-    pose(u, pos, target) {
-      // Smooth 90° sweep across plaza, colonnade, water, and forest.
-      const a = -0.38 + u * 1.55;
-      const r = 24.5;
-      pos.set(Math.sin(a) * r, 5.2 + Math.sin(u * Math.PI) * 2.2, 4 - Math.cos(a) * r);
-      target.set(0, 1.8, 4);
-    },
+    pose: orbitPose,
   },
   {
     id: 'ultra-rain-closeup',
@@ -152,6 +159,67 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
   },
 ];
+
+/** Build the scenario list for a given benchmark target (safe on phones without touching Ultra). */
+export function scenariosForTarget(target: BenchTarget): BenchScenario[] {
+  if (target === 'All') return BENCH_SCENARIOS;
+  if (target === 'Ultra') return BENCH_SCENARIOS.filter((s) => s.preset === 'Ultra');
+  if (target === 'Current') {
+    return [
+      {
+        id: 'current-static',
+        label: 'Current (static)',
+        preset: null,
+        warmFrames: 20,
+        warmMs: 600,
+        measureMs: 3000,
+        pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
+      },
+      {
+        id: 'current-orbit',
+        label: 'Current (orbit)',
+        preset: null,
+        warmFrames: 16,
+        warmMs: 500,
+        measureMs: 3200,
+        pose: orbitPose,
+      },
+    ];
+  }
+  const slug = target.toLowerCase();
+  return [
+    {
+      id: `${slug}-dusk`,
+      label: `${target} · dusk`,
+      preset: target,
+      overrides: { hour: 17.6, rain: 0.35 },
+      warmFrames: 30,
+      warmMs: 800,
+      measureMs: 2800,
+      pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
+    },
+    {
+      id: `${slug}-orbit`,
+      label: `${target} · dusk (orbit)`,
+      preset: target,
+      overrides: { hour: 17.6, rain: 0.35 },
+      warmFrames: 18,
+      warmMs: 600,
+      measureMs: 3200,
+      pose: orbitPose,
+    },
+    {
+      id: `${slug}-night`,
+      label: `${target} · night`,
+      preset: target,
+      overrides: { hour: 23.0, rain: 0.35 },
+      warmFrames: 20,
+      warmMs: 700,
+      measureMs: 2800,
+      pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
+    },
+  ];
+}
 
 function pct(a: number[], p: number): number {
   if (!a.length) return 0;
@@ -195,7 +263,7 @@ const f0 = (v: number | null | undefined) => (v === null || v === undefined || !
 export function formatBenchReport(report: BenchReport, baseline: BenchReport | null = loadBaseline()): string {
   const L: string[] = [];
   const env = report.env;
-  L.push(`Render Lab benchmark v${report.version} — ${report.timestamp}`);
+  L.push(`Render Lab benchmark v${report.version} (${report.target ?? 'All'}) — ${report.timestamp}`);
   L.push(`backend ${env.backend} · adapter ${JSON.stringify(env.adapter ?? 'n/a')}${env.featureLevel ? ` · ${env.featureLevel}` : ''}`);
   L.push(`screen ${env.screen} · window ${env.window} · dpr ${env.dpr} · buffer ${env.drawingBuffer} · cores ${env.cores ?? '?'}`);
   L.push('');
@@ -217,12 +285,12 @@ export function formatBenchReport(report: BenchReport, baseline: BenchReport | n
     }
     L.push(line);
   }
-  const ultra = report.rows.find((r) => r.id === 'ultra-dusk-static');
-  if (ultra && (ultra.topCpu.length || ultra.topGpu.length)) {
+  const focus = report.rows.find((r) => r.id === 'ultra-dusk-static') ?? report.rows[0];
+  if (focus && (focus.topCpu.length || focus.topGpu.length)) {
     L.push('');
-    L.push('Ultra · dusk (static) top passes:');
-    if (ultra.topCpu.length) L.push('  CPU: ' + ultra.topCpu.map((p) => `${p.label} ${p.cpu.toFixed(1)}ms (${p.draws.toFixed(0)}d)`).join(' · '));
-    if (ultra.topGpu.length) L.push('  GPU: ' + ultra.topGpu.map((p) => `${p.label} ${p.gpu.toFixed(1)}ms`).join(' · '));
+    L.push(`${focus.label} top passes:`);
+    if (focus.topCpu.length) L.push('  CPU: ' + focus.topCpu.map((p) => `${p.label} ${p.cpu.toFixed(1)}ms (${p.draws.toFixed(0)}d)`).join(' · '));
+    if (focus.topGpu.length) L.push('  GPU: ' + focus.topGpu.map((p) => `${p.label} ${p.gpu.toFixed(1)}ms`).join(' · '));
   }
   if (baseline && baseline !== report) {
     L.push('');
@@ -319,8 +387,9 @@ export class BenchmarkRunner {
     }
   }
 
-  async run(scenarios: BenchScenario[] = BENCH_SCENARIOS): Promise<BenchReport | null> {
+  async run(target: BenchTarget = 'All'): Promise<BenchReport | null> {
     if (this.running) return null;
+    const scenarios = scenariosForTarget(target);
     const { s, camera, controls, diag, applyPreset, onProgress, onDone } = this.hooks;
     const savedSettings: Settings = { ...s };
     const savedPos = camera.position.clone();
@@ -340,9 +409,9 @@ export class BenchmarkRunner {
         onProgress?.(this.status);
 
         // Apply deterministic preset + scenario overrides (dynRes, timeFlow, autoRotate forced off).
+        const base: Settings = sc.preset ? { ...DEFAULTS, ...PRESETS[sc.preset] } : { ...savedSettings };
         const next: Settings = {
-          ...DEFAULTS,
-          ...PRESETS[sc.preset],
+          ...base,
           ...(sc.overrides ?? {}),
           dynRes: false,
           timeFlow: false,
@@ -410,6 +479,7 @@ export class BenchmarkRunner {
         const report: BenchReport = {
           version: __APP_VERSION__,
           timestamp: new Date().toISOString(),
+          target,
           env: diag.environment(),
           rows,
         };

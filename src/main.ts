@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { GpuTimer } from './timing';
 import { Diagnostics } from './diagnostics';
-import { BenchmarkRunner } from './benchmark';
+import { BENCH_TARGETS, BenchmarkRunner, type BenchTarget } from './benchmark';
 import './gpu-leaks';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
@@ -340,9 +340,19 @@ ui.setBackend(backendName, backendWhy);
 /** Settings → Diagnostics, or ?diag in the URL: the per-pass timing card and the sweep (diagnostics.ts). */
 let diag: Diagnostics | null = null;
 let bench: BenchmarkRunner | null = null;
+function parseBenchTarget(raw: string | null): BenchTarget {
+  if (raw) {
+    const match = BENCH_TARGETS.find((t) => t.toLowerCase() === raw.trim().toLowerCase());
+    if (match) return match;
+  }
+  return phone ? 'Phone' : 'All';
+}
+const defaultBenchTarget = parseBenchTarget(params.get('bench') || params.get('benchmark'));
+
 function openDiagnostics(): Diagnostics {
   if (!diag) {
     diag = new Diagnostics(renderer, gpu, s, (key) => { apply(key); ui.refresh(); });
+    diag.benchTarget = defaultBenchTarget;
     bench = new BenchmarkRunner({
       s, camera, controls, diag,
       applyPreset: applySettingsSnapshot,
@@ -350,9 +360,9 @@ function openDiagnostics(): Diagnostics {
       onProgress: (status) => { if (diag) { diag.benchStatus = status; diag.redraw(); } },
       onDone: (report) => { if (diag) { diag.benchReport = report; diag.benchStatus = 'done'; diag.redraw(); } },
     });
-    diag.onBenchClick = () => {
+    diag.onBenchClick = (target) => {
       if (bench?.running) bench.cancel();
-      else void runBenchmark();
+      else void runBenchmark(target);
     };
     diag.isBenchRunning = () => !!bench?.running;
   }
@@ -360,10 +370,14 @@ function openDiagnostics(): Diagnostics {
   return diag;
 }
 
-function runBenchmark() {
-  openDiagnostics();
+function runBenchmark(target?: BenchTarget) {
+  const d = openDiagnostics();
+  if (target) {
+    d.benchTarget = target;
+    d.redraw();
+  }
   if (bench!.running) return Promise.resolve(null);
-  return bench!.run();
+  return bench!.run(d.benchTarget);
 }
 
 let saveTimer = 0;
