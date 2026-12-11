@@ -24,7 +24,7 @@ import { buildWorld, heightAt, NO_DEPTH, PLAZA_HALF, PLAZA_TOP } from './world';
 import { buildForest } from './trees';
 import { buildGrass } from './grass';
 import { buildMud } from './mud';
-import { buildPost, CHAIN_KEYS, renderDepth, type Post } from './post';
+import { buildPost, CHAIN_KEYS, renderDepth, renderVolShadow, type Post } from './post';
 import { buildUi } from './ui';
 
 const STORE = 'techdemo.settings.v1';
@@ -419,6 +419,19 @@ function frame(): void {
     u.uFogCol.value.setRGB(0.42, 0.5, 0.62).lerp(new THREE.Color(0.55, 0.42, 0.33), smooth(0.35, 0.03, el)).multiplyScalar(0.025 + 0.9 * day);
     u.uSunCol.value.copy(world.sun.color).multiplyScalar(day * smooth(-0.05, 0.1, el) * 0.8);
     u.uDensity.value = 0.0015 + 0.003 * Number(s.rain);
+    if (p.vol) {
+      // The air's shadow map: centred ~45 m ahead of the camera, where shafts are seen.
+      const ahead = new THREE.Vector3();
+      camera.getWorldDirection(ahead);
+      ahead.y = 0;
+      ahead.normalize().multiplyScalar(45).add(camera.position);
+      ahead.y = 0;
+      const sunUp = world.sunDir.y > -0.02 && night < 0.5;
+      if (sunUp) renderVolShadow(renderer, scene, p.vol, ahead, world.sunDir);
+      u.uVolMat.value.copy(p.vol.matrix);
+      u.uVolStrength.value = sunUp ? 1 : 0;
+      u.uFrame.value = (u.uFrame.value + 1) % 64;
+    }
   }
   if (p.bloom) {
     // By day only the truly hot things bloom (sun glare on wet stone would smear everywhere); at night lamps and neon do.

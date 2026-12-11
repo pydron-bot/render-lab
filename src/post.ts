@@ -45,9 +45,11 @@ vec3 viewPosAt(vec2 uv, float d) {
 vec3 worldPosAt(vec2 uv, float d) { return (uCamWorld * vec4(viewPosAt(uv, d), 1.0)).xyz; }
 `;
 
-function fogShader() {
+function fogShader(volumetric: boolean) {
   return {
+    defines: volumetric ? { VOLUMETRIC: 1 } : {},
     uniforms: {
+      tVol: { value: null as THREE.Texture | null }, uVolMat: { value: new THREE.Matrix4() }, uVolStrength: { value: 1 }, uFrame: { value: 0 }, uBaseFog: { value: 1 },
       tDiffuse: { value: null }, tDepth: { value: null }, uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
       uCamPos: { value: new THREE.Vector3() }, uSunDir: { value: new THREE.Vector3() }, uFogCol: { value: new THREE.Color() }, uSunCol: { value: new THREE.Color() },
       uDensity: { value: 0.012 }, uFalloff: { value: 0.09 },
@@ -57,16 +59,65 @@ function fogShader() {
       uniform sampler2D tDiffuse;
       ${RECON}
       uniform vec3 uCamPos, uSunDir, uFogCol, uSunCol;
-      uniform float uDensity, uFalloff;
+      uniform float uDensity, uFalloff, uBaseFog;
       varying vec2 vUv;
+      #ifdef VOLUMETRIC
+      uniform sampler2D tVol;
+      uniform mat4 uVolMat;
+      uniform float uVolStrength, uFrame;
+      // Is this point of air in sunlight? Look it up in a depth map rendered from the sun (a shadow map for the air).
+      float sunVis(vec3 p) {
+        vec4 s = uVolMat * vec4(p, 1.0);
+        vec3 n = s.xyz / s.w * 0.5 + 0.5;
+        if (n.x < 0.0 || n.y < 0.0 || n.x > 1.0 || n.y > 1.0 || n.z > 1.0) return 1.0;
+        return n.z <= texture2D(tVol, n.xy).r + 0.0015 ? 1.0 : 0.0;
+      }
+      #endif
       void main() {
         vec4 c = texture2D(tDiffuse, vUv);
         float d = texture2D(tDepth, vUv).r;
+        #ifdef VOLUMETRIC
+        bool sky = d >= 1.0;
+        if (sky) d = 0.9999;
+        #else
         if (d >= 1.0) { gl_FragColor = c; return; }
+        #endif
         vec3 wp = worldPosAt(vUv, d);
         vec3 ray = wp - uCamPos;
         float dist = length(ray);
         vec3 dir = ray / dist;
+        #ifdef VOLUMETRIC
+        // Ray-march the first 60 m of air, each step asking "is the sun visible from here?". Lit air scatters
+        // sunlight toward the eye (Henyey-Greenstein phase: mostly forward, so shafts glow when you face the sun).
+        // A per-pixel random start offset (interleaved gradient noise) trades banding for fine noise that TAA smooths.
+        const int STEPS = 40;
+        float march = min(sky ? 60.0 : dist, 60.0);
+        float stepL = march / float(STEPS);
+        float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy + uFrame * 5.588238, vec2(0.06711056, 0.00583715))));
+        float mu0 = dot(dir, uSunDir);
+        const float g = 0.55;
+        float phase = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu0, 1.5) * 0.25 + 0.15;
+        float scat = 0.0, trans = 1.0;
+        for (int i = 0; i < STEPS; i++) {
+          vec3 p = uCamPos + dir * ((float(i) + jitter) * stepL);
+          // Ground haze: thick in the first few metres (where the shadows are), thin above.
+          float dens = uDensity * 14.0 * exp(-0.22 * max(p.y, 0.0));
+          scat += trans * dens * stepL * sunVis(p);
+          trans *= exp(-dens * stepL);
+        }
+        vec3 shafts = uSunCol * phase * scat * uVolStrength * 1.6;
+        // The haze also dims what is behind it (extinction), which is what makes lit beams stand out.
+        c.rgb *= mix(1.0, trans, uVolStrength);
+        if (sky) { gl_FragColor = vec4(c.rgb + shafts, c.a); return; }
+        #endif
+        if (uBaseFog < 0.5) {
+          #ifdef VOLUMETRIC
+          gl_FragColor = vec4(c.rgb + shafts, c.a);
+          #else
+          gl_FragColor = c;
+          #endif
+          return;
+        }
         // Exponential height fog, integrated along the ray: density * e^(-falloff * height).
         float k = uFalloff * dir.y;
         float base = uDensity * exp(-uFalloff * max(uCamPos.y, 0.0));
@@ -74,8 +125,13 @@ function fogShader() {
         float f = 1.0 - exp(-amount);
         // In-scattering: the fog glows toward the sun.
         float mu = max(dot(dir, uSunDir), 0.0);
+        #ifdef VOLUMETRIC
+        // The sun's share of the fog now comes from the shafts (with shadows), so the flat glow is dropped.
+        gl_FragColor = vec4(mix(c.rgb, uFogCol, f) + shafts, c.a);
+        #else
         vec3 fc = uFogCol + uSunCol * (pow(mu, 8.0) * 0.25 + pow(mu, 48.0) * 0.9);
         gl_FragColor = vec4(mix(c.rgb, fc, f), c.a);
+        #endif
       }`,
   };
 }
@@ -219,11 +275,12 @@ export interface Post {
   taa: TAARenderPass | null;
   bokeh: BokehPass | null;
   bloom: UnrealBloomPass | null;
+  vol: VolShadow | null;
   dispose(): void;
 }
 
 /** The settings that change which passes are in the chain (anything else is a uniform). */
-export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'dof', 'bloom', 'fog', 'godrays', 'motionBlur', 'grade', 'lens', 'view'];
+export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'dof', 'bloom', 'fog', 'volumetric', 'godrays', 'motionBlur', 'grade', 'lens', 'view'];
 
 export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings, ssrSelects: THREE.Mesh[]): Post {
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -305,7 +362,10 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
     composer.addPass(ao);
   }
   const final = view === 'final';
-  const fog = s.fog && final ? new ShaderPass(fogShader()) : null;
+  const fog = (s.fog || s.volumetric) && final ? new ShaderPass(fogShader(!!s.volumetric)) : null;
+  if (fog) fog.uniforms.uBaseFog.value = s.fog ? 1 : 0;
+  const vol = s.volumetric && fog ? makeVolShadow(1024) : null;
+  if (vol && fog) fog.uniforms.tVol.value = vol.rt.depthTexture;
   // The sky's sun disc is thousands of times brighter than anything else (and can overflow to inf/NaN in half floats).
   // Clamp it once so bloom and god rays spread a glow rather than a white-out or a black hole.
   composer.addPass(new ShaderPass({
@@ -356,12 +416,14 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
   for (const p of [fog, godrays, motion, depthView]) if (p) p.uniforms.tDepth.value = depthTex;
   composer.setSize(w, h);
   return {
-    composer, depthRT, needsDepth: !!(fog || godrays || motion || depthView), fog, godrays, motion, grade, depthView, taa, bokeh, bloom,
+    composer, depthRT, needsDepth: !!(fog || godrays || motion || depthView), fog, godrays, motion, grade, depthView, taa, bokeh, bloom, vol,
     dispose() {
       for (const p of composer.passes) (p as { dispose?: () => void }).dispose?.();
       composer.dispose();
       depthRT.dispose();
       depthTex.dispose();
+      vol?.rt.depthTexture?.dispose();
+      vol?.rt.dispose();
       rt.dispose();
     },
   };
@@ -370,6 +432,38 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
 const depthOnly = new THREE.MeshBasicMaterial({ colorWrite: false });
 
 /** Renders the scene's depth (without the sky, sprites and water) for the passes that read it. */
+/** The volumetric fog's own sun-view depth map: everything on the default layer (not sky, water, impostor cards). */
+export interface VolShadow { rt: THREE.WebGLRenderTarget; cam: THREE.OrthographicCamera; matrix: THREE.Matrix4 }
+function makeVolShadow(size: number): VolShadow {
+  const depthTexture = new THREE.DepthTexture(size, size);
+  depthTexture.type = THREE.UnsignedIntType;
+  const rt = new THREE.WebGLRenderTarget(size, size, { depthTexture });
+  const cam = new THREE.OrthographicCamera(-75, 75, 75, -75, 1, 600);
+  cam.layers.set(0);
+  return { rt, cam, matrix: new THREE.Matrix4() };
+}
+/** Draw the sun-view depth map around `focus` and update the matrix the fog uses to look points up in it. */
+export function renderVolShadow(renderer: THREE.WebGLRenderer, scene: THREE.Scene, vol: VolShadow, focus: THREE.Vector3, sunDir: THREE.Vector3): void {
+  // Snap the focus to the map's texels (on the ground plane) so the shafts don't shimmer as the camera moves.
+  const texel = 150 / vol.rt.width;
+  const f = focus.clone();
+  f.x = Math.round(f.x / texel) * texel;
+  f.z = Math.round(f.z / texel) * texel;
+  vol.cam.position.copy(f).addScaledVector(sunDir, 300);
+  vol.cam.up.set(0, 1, 0);
+  if (Math.abs(sunDir.y) > 0.99) vol.cam.up.set(0, 0, 1);
+  vol.cam.lookAt(f);
+  vol.cam.updateMatrixWorld();
+  vol.matrix.multiplyMatrices(vol.cam.projectionMatrix, vol.cam.matrixWorldInverse);
+  const prevOverride = scene.overrideMaterial;
+  scene.overrideMaterial = depthOnly;
+  renderer.setRenderTarget(vol.rt);
+  renderer.clear(true, true, false);
+  renderer.render(scene, vol.cam);
+  renderer.setRenderTarget(null);
+  scene.overrideMaterial = prevOverride;
+}
+
 export function renderDepth(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera, post: Post): void {
   const prevOverride = scene.overrideMaterial;
   const prevBg = scene.background;

@@ -109,6 +109,10 @@ export const GROUPS: Group[] = [
         what: 'Light shafts: from each pixel the shader steps toward the sun and checks the depth buffer for open sky; blocked steps cast streaks. Look toward a low sun through the colonnade or the trees.',
         seen: 'Screen-space light shafts in countless games; RDR2 uses volumetric lighting for the same effect.', cost: 'medium',
         costWhy: 'Dozens of depth samples per pixel, full screen.' },
+      { key: 'volumetric', label: 'Volumetric light', kind: 'toggle',
+        what: 'Real light shafts. For every pixel the shader walks 40 steps through the first 60 m of air and asks, at each step, whether the sun can see that point (using a depth map drawn from the sun, like a shadow map for the air). Lit air scatters light toward you, mostly when you face the sun. Unlike screen-space god rays, it works with the sun off screen and casts the colonnade\'s and trees\' shadows through the haze. Raise Wetness for thicker air.',
+        seen: 'RDR2 (its froxel volumetric fog and light shafts are a signature look), Assassin\'s Creed, Frostbite games, Unreal\'s volumetric fog.', cost: 'high',
+        costWhy: '40 depth lookups per pixel plus one extra depth render of the scene from the sun. Games march a low-res 3D grid of the view ("froxels") instead and reuse it over frames.' },
       { key: 'flare', label: 'Lens flare', kind: 'toggle',
         what: 'The ghosts and glare a camera lens makes when looking at a bright light, hidden when the sun is blocked.',
         seen: 'GTA V\'s sun, every racing game.', cost: 'low' },
@@ -239,7 +243,7 @@ export type Settings = Record<string, number | boolean | string>;
 export const DEFAULTS: Settings = {
   hour: 17.6, timeFlow: false, rain: 0.35, wind: 1, autoRotate: true,
   pbr: true, ibl: true, shadows: 'soft (PCF)', csm: false, ao: true, lamps: true, lampShadows: 'off', shadowLod: true, cascadeStagger: false, lodLights: true,
-  sky: true, clouds: true, fog: true, godrays: true, flare: true,
+  sky: true, clouds: true, fog: true, volumetric: false, godrays: true, flare: true,
   normalMaps: true, pom: true, clearcoat: true, transmission: true, sheen: true, aniso: 'max', mipmaps: true,
   instancing: true, lod: true, impostors: true, lodColours: false, grass: 0.7, grassLod: true, culling: true, windAnim: true,
   water: 'planar reflection', particles: true, mud: true,
@@ -250,14 +254,14 @@ export const DEFAULTS: Settings = {
 
 /** Quality presets (they set only these keys; the rest stay as they are). */
 export const PRESETS: Record<string, Settings> = {
-  Phone: { shadows: 'hard', csm: false, ao: false, lampShadows: 'off', godrays: false, pom: false, transmission: false,
+  Phone: { volumetric: false, shadows: 'hard', csm: false, ao: false, lampShadows: 'off', godrays: false, pom: false, transmission: false,
     grass: 0.25, water: 'cheap', ssr: false, dof: false, motionBlur: false, bloom: true, aa: 'FXAA', renderScale: 0.7, dynRes: true, clouds: true, fog: true },
-  Low: { shadows: 'hard', csm: false, ao: false, lampShadows: 'off', godrays: false, pom: false, transmission: false,
+  Low: { volumetric: false, shadows: 'hard', csm: false, ao: false, lampShadows: 'off', godrays: false, pom: false, transmission: false,
     grass: 0.35, water: 'cheap', ssr: false, dof: false, motionBlur: false, aa: 'FXAA', renderScale: 0.85, dynRes: false },
-  Medium: { shadows: 'soft (PCF)', csm: false, ao: false, godrays: true, pom: true, transmission: true,
+  Medium: { volumetric: false, shadows: 'soft (PCF)', csm: false, ao: false, godrays: true, pom: true, transmission: true,
     grass: 0.55, water: 'planar reflection', ssr: false, dof: false, aa: 'SMAA', renderScale: 1, dynRes: false },
-  High: { shadows: 'soft (PCF)', csm: true, lampShadows: 'one lamp, live', cascadeStagger: true, ao: true, godrays: true, pom: true, transmission: true,
+  High: { volumetric: false, shadows: 'soft (PCF)', csm: true, lampShadows: 'one lamp, live', cascadeStagger: true, ao: true, godrays: true, pom: true, transmission: true,
     grass: 0.8, water: 'planar reflection', ssr: false, dof: false, aa: 'SMAA', renderScale: 1, dynRes: false },
-  Ultra: { shadows: 'soft (PCF)', csm: true, ao: true, lampShadows: 'all lamps, baked', cascadeStagger: true, godrays: true, pom: true, transmission: true,
+  Ultra: { volumetric: true, shadows: 'soft (PCF)', csm: true, ao: true, lampShadows: 'all lamps, baked', cascadeStagger: true, godrays: true, pom: true, transmission: true,
     grass: 1, water: 'planar reflection', ssr: true, dof: false, motionBlur: false, aa: 'TAA', renderScale: 1.25, dynRes: false },
 };
