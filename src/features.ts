@@ -121,6 +121,10 @@ export const GROUPS: Group[] = [
         what: 'Real light shafts. For every pixel the shader walks 40 steps through the first 60 m of air and asks, at each step, whether the sun can see that point (using a depth map drawn from the sun, like a shadow map for the air). Lit air scatters light toward you, mostly when you face the sun. Unlike screen-space god rays, it works with the sun off screen and casts the colonnade\'s and trees\' shadows through the haze. Raise Wetness for thicker air.',
         seen: 'RDR2 (its froxel volumetric fog and light shafts are a signature look), Assassin\'s Creed, Frostbite games, Unreal\'s volumetric fog.', cost: 'high',
         costWhy: '40 depth lookups per pixel plus one extra depth render of the scene from the sun. Games march a low-res 3D grid of the view ("froxels") instead and reuse it over frames.' },
+      { key: 'volQuality', label: 'Volumetric light quality', kind: 'select', options: ['half res + history', 'full res, every frame'],
+        what: 'How the volumetric light is marched. "Full res, every frame": 40 steps for every pixel, started at a blue-noise offset, so each frame is noisy on its own. "Half res + history": a quarter of the pixels march 16 steps, and each frame is blended with the previous ones, looked up where the same point of the world was last frame (through the depth buffer and last frame\'s camera). History is dropped where something new comes into view or the light changed, so it smooths the noise without smearing. The result is upsampled by depth so shafts stay sharp at pillar edges. Show → history length paints how many frames each pixel has gathered.',
+        seen: 'Temporal accumulation under almost every modern effect: RDR2\'s fog and clouds, Unreal\'s volumetric fog and Lumen, Call of Duty\'s ray tracing, Horizon\'s clouds.', cost: 'medium',
+        costWhy: 'Half res + history marches about a tenth as much (a quarter of the pixels, 16 steps instead of 40), plus one blend pass and one upsample. History is what makes so few steps hold up.' },
       { key: 'flare', label: 'Lens flare', kind: 'toggle',
         what: 'The ghosts and glare a camera lens makes when looking at a bright light, hidden when the sun is blocked.',
         seen: 'GTA V\'s sun, every racing game.', cost: 'low' },
@@ -241,8 +245,8 @@ export const GROUPS: Group[] = [
   {
     name: 'Debug views',
     controls: [
-      { key: 'view', label: 'Show', kind: 'select', options: ['final', 'wireframe', 'normals', 'depth', 'AO only', 'world occlusion', 'shader features'],
-        what: 'Look behind the curtain: the triangles, the surface normals the lighting uses, the depth buffer many effects read, or the ambient occlusion alone. "World occlusion" paints the ground with the top-down occlusion (white open, black covered). "Shader features" lists every material whose built-in three.js shader Render Lab extends (wind, parallax, wetness, occlusion, cascaded shadows), the features each one has and the cache key its compiled program is stored under: how an engine composes shaders from parts instead of writing one per combination.',
+      { key: 'view', label: 'Show', kind: 'select', options: ['final', 'wireframe', 'normals', 'depth', 'AO only', 'world occlusion', 'history length', 'shader features'],
+        what: 'Look behind the curtain: the triangles, the surface normals the lighting uses, the depth buffer many effects read, or the ambient occlusion alone. "World occlusion" paints the ground with the top-down occlusion (white open, black covered). "History length" paints how many frames the volumetric light has accumulated per pixel (needs Volumetric light at half res + history): black where it was just reset, white where it is full. "Shader features" lists every material whose built-in three.js shader Render Lab extends (wind, parallax, wetness, occlusion, cascaded shadows), the features each one has and the cache key its compiled program is stored under: how an engine composes shaders from parts instead of writing one per combination.',
         seen: 'Frostbite\'s Serac, Unreal\'s material graph and Unity\'s shader keywords all build shaders from features.' },
     ],
   },
@@ -253,7 +257,7 @@ export type Settings = Record<string, number | boolean | string>;
 export const DEFAULTS: Settings = {
   hour: 17.6, timeFlow: false, rain: 0.35, wind: 1, autoRotate: true,
   pbr: true, ibl: true, probe: 'scene, baked', shadows: 'soft (PCF)', csm: false, ao: true, worldAo: true, lamps: true, lampShadows: 'off', shadowLod: true, cascadeStagger: false, lodLights: true,
-  sky: true, clouds: true, fog: true, volumetric: false, godrays: true, flare: true,
+  sky: true, clouds: true, fog: true, volumetric: false, volQuality: 'half res + history', godrays: true, flare: true,
   normalMaps: true, pom: true, clearcoat: true, transmission: true, sheen: true, aniso: 'max', mipmaps: true,
   instancing: true, lod: true, impostors: true, lodColours: false, grass: 0.7, grassLod: true, culling: true, windAnim: true,
   water: 'planar reflection', particles: true, mud: true,

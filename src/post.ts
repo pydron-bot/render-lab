@@ -19,6 +19,11 @@ import { TAARenderPass } from 'three/examples/jsm/postprocessing/TAARenderPass.j
 import type { Settings } from './features';
 import { NO_DEPTH } from './world';
 import { EnergyBloomPass } from './bloom';
+import { TemporalHistory } from './history';
+import { BLUE_NOISE_GLSL, blueNoiseTexture, blueUniforms } from './bluenoise';
+import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
+
+blueNoiseTexture();
 
 /** Keep a pass's depth/normal re-renders off the NO_DEPTH layer: those use one override material that ignores
  *  alphaTest, so impostor cards would count as solid rectangles (GTAO then shades the sky behind them). */
@@ -46,14 +51,51 @@ vec3 viewPosAt(vec2 uv, float d) {
 vec3 worldPosAt(vec2 uv, float d) { return (uCamWorld * vec4(viewPosAt(uv, d), 1.0)).xyz; }
 `;
 
-function fogShader(volumetric: boolean) {
+/**
+ * Volumetric light: march the first 60 m of air, each step asking "is the sun visible from here?" (a shadow map
+ * for the air). Lit air scatters sunlight toward the eye (Henyey-Greenstein phase: mostly forward, so shafts glow
+ * when you face the sun). The start of each ray is offset by blue noise, which trades banding for fine noise that
+ * accumulation removes. Returns the scattered light (rgb) and the air's transmittance (a).
+ */
+const VOL_MARCH = /* glsl */ `
+uniform sampler2D tVol;
+uniform mat4 uVolMat;
+uniform float uVolStrength;
+${BLUE_NOISE_GLSL}
+float sunVis(vec3 p) {
+  vec4 s = uVolMat * vec4(p, 1.0);
+  vec3 n = s.xyz / s.w * 0.5 + 0.5;
+  if (n.x < 0.0 || n.y < 0.0 || n.x > 1.0 || n.y > 1.0 || n.z > 1.0) return 1.0;
+  return n.z <= texture2D(tVol, n.xy).r + 0.0015 ? 1.0 : 0.0;
+}
+vec4 marchLight(vec3 dir, float march, float jitter, int steps) {
+  float stepL = march / float(steps);
+  float mu0 = dot(dir, uSunDir);
+  const float g = 0.55;
+  float phase = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu0, 1.5) * 0.25 + 0.15;
+  float scat = 0.0, trans = 1.0;
+  for (int i = 0; i < 64; i++) {
+    if (i >= steps) break;
+    vec3 p = uCamPos + dir * ((float(i) + jitter) * stepL);
+    // Ground haze: thick in the first few metres (where the shadows are), thin above.
+    float dens = uDensity * 14.0 * exp(-0.22 * max(p.y, 0.0));
+    scat += trans * dens * stepL * sunVis(p);
+    trans *= exp(-dens * stepL);
+  }
+  return vec4(uSunCol * phase * scat * uVolStrength * 1.6, trans);
+}`;
+
+function fogShader(volumetric: boolean, history: boolean) {
   return {
-    defines: volumetric ? { VOLUMETRIC: 1 } : {},
+    defines: { ...(volumetric ? { VOLUMETRIC: 1 } : {}), ...(volumetric && history ? { VOL_HISTORY: 1 } : {}) },
     uniforms: {
-      tVol: { value: null as THREE.Texture | null }, uVolMat: { value: new THREE.Matrix4() }, uVolStrength: { value: 1 }, uFrame: { value: 0 }, uBaseFog: { value: 1 },
+      tVol: { value: null as THREE.Texture | null }, uVolMat: { value: new THREE.Matrix4() }, uVolStrength: { value: 1 }, uBaseFog: { value: 1 },
       tDiffuse: { value: null }, tDepth: { value: null }, uInvProj: { value: new THREE.Matrix4() }, uCamWorld: { value: new THREE.Matrix4() },
       uCamPos: { value: new THREE.Vector3() }, uSunDir: { value: new THREE.Vector3() }, uFogCol: { value: new THREE.Color() }, uSunCol: { value: new THREE.Color() },
       uDensity: { value: 0.012 }, uFalloff: { value: 0.09 },
+      tVolLight: { value: null as THREE.Texture | null }, tVolMeta: { value: null as THREE.Texture | null },
+      uVolSize: { value: new THREE.Vector2(1, 1) }, uHistView: { value: 0 }, uHistMax: { value: 16 },
+      ...blueUniforms,
     },
     vertexShader: FULLSCREEN_VS,
     fragmentShader: /* glsl */ `
@@ -63,15 +105,30 @@ function fogShader(volumetric: boolean) {
       uniform float uDensity, uFalloff, uBaseFog;
       varying vec2 vUv;
       #ifdef VOLUMETRIC
-      uniform sampler2D tVol;
-      uniform mat4 uVolMat;
-      uniform float uVolStrength, uFrame;
-      // Is this point of air in sunlight? Look it up in a depth map rendered from the sun (a shadow map for the air).
-      float sunVis(vec3 p) {
-        vec4 s = uVolMat * vec4(p, 1.0);
-        vec3 n = s.xyz / s.w * 0.5 + 0.5;
-        if (n.x < 0.0 || n.y < 0.0 || n.x > 1.0 || n.y > 1.0 || n.z > 1.0) return 1.0;
-        return n.z <= texture2D(tVol, n.xy).r + 0.0015 ? 1.0 : 0.0;
+      ${VOL_MARCH}
+      #endif
+      #ifdef VOL_HISTORY
+      uniform sampler2D tVolLight, tVolMeta;
+      uniform vec2 uVolSize;
+      uniform float uHistView, uHistMax;
+      // The light was marched at half resolution: upsample it from the 4 nearest texels, each weighted by how close
+      // its depth is to this pixel's, so shafts don't bleed across the edges of pillars and trees.
+      vec4 volUpsample(float depth) {
+        vec2 f = vUv * uVolSize - 0.5;
+        vec2 i0 = floor(f), t = f - i0;
+        ivec2 hi = ivec2(uVolSize) - 1;
+        vec4 acc = vec4(0.0), best = vec4(0.0, 0.0, 0.0, 1.0);
+        float wsum = 0.0, bestErr = 1e9;
+        for (int k = 0; k < 4; k++) {
+          ivec2 o = ivec2(k & 1, k >> 1);
+          ivec2 c = clamp(ivec2(i0) + o, ivec2(0), hi);
+          vec4 sv = texelFetch(tVolLight, c, 0);
+          float err = abs(texelFetch(tVolMeta, c, 0).g - depth) / max(depth, 1e-3);
+          float w = (o.x == 1 ? t.x : 1.0 - t.x) * (o.y == 1 ? t.y : 1.0 - t.y) * exp(-err * 30.0);
+          acc += sv * w; wsum += w;
+          if (err < bestErr) { bestErr = err; best = sv; }
+        }
+        return wsum > 1e-4 ? acc / wsum : best;
       }
       #endif
       void main() {
@@ -88,27 +145,20 @@ function fogShader(volumetric: boolean) {
         float dist = length(ray);
         vec3 dir = ray / dist;
         #ifdef VOLUMETRIC
-        // Ray-march the first 60 m of air, each step asking "is the sun visible from here?". Lit air scatters
-        // sunlight toward the eye (Henyey-Greenstein phase: mostly forward, so shafts glow when you face the sun).
-        // A per-pixel random start offset (interleaved gradient noise) trades banding for fine noise that TAA smooths.
-        const int STEPS = 40;
-        float march = min(sky ? 60.0 : dist, 60.0);
-        float stepL = march / float(STEPS);
-        float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy + uFrame * 5.588238, vec2(0.06711056, 0.00583715))));
-        float mu0 = dot(dir, uSunDir);
-        const float g = 0.55;
-        float phase = (1.0 - g * g) / pow(1.0 + g * g - 2.0 * g * mu0, 1.5) * 0.25 + 0.15;
-        float scat = 0.0, trans = 1.0;
-        for (int i = 0; i < STEPS; i++) {
-          vec3 p = uCamPos + dir * ((float(i) + jitter) * stepL);
-          // Ground haze: thick in the first few metres (where the shadows are), thin above.
-          float dens = uDensity * 14.0 * exp(-0.22 * max(p.y, 0.0));
-          scat += trans * dens * stepL * sunVis(p);
-          trans *= exp(-dens * stepL);
+        #ifdef VOL_HISTORY
+        if (uHistView > 0.5) {
+          // Show → history length: black where history was just thrown away, white where it is full.
+          float h = texture2D(tVolMeta, vUv).r / uHistMax;
+          gl_FragColor = vec4(h < 0.5 ? vec3(h * 2.0, 0.0, 0.25 * (1.0 - h)) : vec3(1.0, (h - 0.5) * 2.0, (h - 0.5) * 2.0), 1.0);
+          return;
         }
-        vec3 shafts = uSunCol * phase * scat * uVolStrength * 1.6;
+        vec4 L = volUpsample(sky ? 1e4 : -viewPosAt(vUv, d).z);
+        #else
+        vec4 L = marchLight(dir, min(sky ? 60.0 : dist, 60.0), blueNoise(gl_FragCoord.xy), 40);
+        #endif
+        vec3 shafts = L.rgb;
         // The haze also dims what is behind it (extinction), which is what makes lit beams stand out.
-        c.rgb *= mix(1.0, trans, uVolStrength);
+        c.rgb *= mix(1.0, L.a, uVolStrength);
         if (sky) { gl_FragColor = vec4(c.rgb + shafts, c.a); return; }
         #endif
         if (uBaseFog < 0.5) {
@@ -134,6 +184,62 @@ function fogShader(volumetric: boolean) {
         gl_FragColor = vec4(mix(c.rgb, fc, f), c.a);
         #endif
       }`,
+  };
+}
+
+/**
+ * Volumetric light at half resolution, accumulated over frames by a {@link TemporalHistory}: a quarter of the
+ * pixels march each frame, and history averages the blue-noise jitter away even while the camera moves. The fog
+ * pass then upsamples the result by depth.
+ */
+export interface VolLight {
+  history: TemporalHistory;
+  /** Steps per ray in the half-resolution march. */
+  steps: { value: number };
+  render(renderer: THREE.WebGLRenderer, camera: THREE.Camera, prevViewProj: THREE.Matrix4): void;
+  dispose(): void;
+}
+function makeVolLight(fog: ShaderPass, w: number, h: number): VolLight {
+  const hw = Math.max(1, Math.ceil(w / 2)), hh = Math.max(1, Math.ceil(h / 2));
+  const rt = new THREE.WebGLRenderTarget(hw, hh, { type: THREE.HalfFloatType, depthBuffer: false });
+  const history = new TemporalHistory(hw, hh);
+  const fu = fog.uniforms;
+  const shared = ['tDepth', 'uInvProj', 'uCamWorld', 'uCamPos', 'uSunDir', 'uSunCol', 'uDensity', 'tVol', 'uVolMat', 'uVolStrength', 'tBlue', 'uBlueFrame'];
+  const mat = new THREE.ShaderMaterial({
+    uniforms: { ...Object.fromEntries(shared.map((k) => [k, fu[k]])), uSteps: { value: 16 } },
+    vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0.0, 1.0); }',
+    fragmentShader: /* glsl */ `
+      ${RECON}
+      uniform vec3 uCamPos, uSunDir, uSunCol;
+      uniform float uDensity, uSteps;
+      varying vec2 vUv;
+      ${VOL_MARCH}
+      void main() {
+        float d = texture2D(tDepth, vUv).r;
+        bool sky = d >= 1.0;
+        vec3 wp = worldPosAt(vUv, sky ? 0.9999 : d);
+        vec3 ray = wp - uCamPos;
+        float dist = length(ray);
+        gl_FragColor = marchLight(ray / dist, min(sky ? 60.0 : dist, 60.0), blueNoise(gl_FragCoord.xy), int(uSteps));
+      }`,
+    depthTest: false, depthWrite: false,
+  });
+  const quad = new FullScreenQuad(mat);
+  fu.uVolSize.value.set(hw, hh);
+  return {
+    history,
+    steps: mat.uniforms.uSteps,
+    render(renderer, camera, prevViewProj) {
+      const before = renderer.getRenderTarget();
+      renderer.setRenderTarget(rt);
+      quad.render(renderer);
+      renderer.setRenderTarget(before);
+      history.resolve(renderer, rt.texture, fu.tDepth.value as THREE.Texture, camera, prevViewProj);
+      fu.tVolLight.value = history.texture;
+      fu.tVolMeta.value = history.meta;
+      fu.uHistMax.value = history.maxCount;
+    },
+    dispose() { rt.dispose(); history.dispose(); mat.dispose(); quad.dispose(); },
   };
 }
 
@@ -278,11 +384,12 @@ export interface Post {
   bloom: UnrealBloomPass | null;
   energyBloom: EnergyBloomPass | null;
   vol: VolShadow | null;
+  volLight: VolLight | null;
   dispose(): void;
 }
 
 /** The settings that change which passes are in the chain (anything else is a uniform). */
-export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'dof', 'bloom', 'fog', 'volumetric', 'godrays', 'motionBlur', 'grade', 'lens', 'view'];
+export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'dof', 'bloom', 'fog', 'volumetric', 'volQuality', 'godrays', 'motionBlur', 'grade', 'lens', 'view'];
 
 export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings, ssrSelects: THREE.Mesh[]): Post {
   const size = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -293,8 +400,8 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
   composer.setPixelRatio(1);
   composer.setSize(w, h);
 
-  // Show → shader features is an overlay panel on the normal image.
-  const view = s.view === 'shader features' ? 'final' : s.view as string;
+  // Show → shader features is an overlay panel on the normal image; history length is drawn by the fog pass.
+  const view = s.view === 'shader features' || s.view === 'history length' ? 'final' : s.view as string;
   let taa: TAARenderPass | null = null;
   if (s.ssr && view === 'final') {
     const ssr = new SSRPass({ renderer, scene, camera, width: w, height: h, selects: ssrSelects, groundReflector: null });
@@ -365,10 +472,13 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
     composer.addPass(ao);
   }
   const final = view === 'final';
-  const fog = (s.fog || s.volumetric) && final ? new ShaderPass(fogShader(!!s.volumetric)) : null;
+  const volHistory = !!s.volumetric && s.volQuality !== 'full res, every frame';
+  const fog = (s.fog || s.volumetric) && final ? new ShaderPass(fogShader(!!s.volumetric, volHistory)) : null;
   if (fog) fog.uniforms.uBaseFog.value = s.fog ? 1 : 0;
   const vol = s.volumetric && fog ? makeVolShadow(1024) : null;
   if (vol && fog) fog.uniforms.tVol.value = vol.rt.depthTexture;
+  const volLight = vol && fog && volHistory ? makeVolLight(fog, w, h) : null;
+  if (fog) fog.uniforms.uHistView.value = s.view === 'history length' ? 1 : 0;
   // The sky's sun disc is thousands of times brighter than anything else (and can overflow to inf/NaN in half floats).
   // Clamp it once so bloom and god rays spread a glow rather than a white-out or a black hole. Energy-conserving bloom
   // needs the real range (a lamp must be far brighter than a wall to glow at 5%), so it gets a much higher cap.
@@ -426,7 +536,7 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
   for (const p of [fog, godrays, motion, depthView]) if (p) p.uniforms.tDepth.value = depthTex;
   composer.setSize(w, h);
   return {
-    composer, depthRT, needsDepth: !!(fog || godrays || motion || depthView), fog, godrays, motion, grade, depthView, taa, bokeh, bloom, energyBloom, vol,
+    composer, depthRT, needsDepth: !!(fog || godrays || motion || depthView), fog, godrays, motion, grade, depthView, taa, bokeh, bloom, energyBloom, vol, volLight,
     dispose() {
       for (const p of composer.passes) (p as { dispose?: () => void }).dispose?.();
       composer.dispose();
@@ -434,6 +544,7 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
       depthTex.dispose();
       vol?.rt.depthTexture?.dispose();
       vol?.rt.dispose();
+      volLight?.dispose();
       rt.dispose();
     },
   };

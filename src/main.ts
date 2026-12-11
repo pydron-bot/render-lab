@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { fx, fxAdopt } from './shaderfx';
 import { buildFxPanel } from './fxpanel';
 import { GpuTimer } from './timing';
+import { advanceBlueNoise } from './bluenoise';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import * as CSMShaderModule from 'three/examples/jsm/csm/CSMShader.js';
@@ -447,7 +448,6 @@ function frame(): void {
       if (sunUp) renderVolShadow(renderer, scene, p.vol, ahead, world.sunDir);
       u.uVolMat.value.copy(p.vol.matrix);
       u.uVolStrength.value = sunUp ? 1 : 0;
-      u.uFrame.value = (u.uFrame.value + 1) % 64;
     }
   }
   if (p.bloom) {
@@ -491,6 +491,9 @@ function frame(): void {
   gpu.begin('pre');
   if (s.ibl && String(s.probe).startsWith('scene, live') && !envDirty) probe.step(renderer, camera.position);
   if (p.needsDepth) renderDepth(renderer, scene, camera, p);
+  advanceBlueNoise();
+  // Half-resolution volumetric light, accumulated with last frame's (needs this frame's depth).
+  p.volLight?.render(renderer, camera, prevViewProj);
   gpu.end();
   scheduleShadows();
   renderer.shadowMap.needsUpdate = true;
