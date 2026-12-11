@@ -4,6 +4,7 @@
  * the sky, sun and moon that drive it all.
  */
 import * as THREE from 'three';
+import { fx, LIB } from './shaderfx';
 import { Sky } from 'three/examples/jsm/objects/Sky.js';
 import { Water } from 'three/examples/jsm/objects/Water.js';
 import { Lensflare, LensflareElement } from 'three/examples/jsm/objects/Lensflare.js';
@@ -222,38 +223,27 @@ export function buildWorld(): World {
   const plazaUniforms = { uPom: { value: 1 }, uWet: { value: 0.35 }, uHpr: { value: cob.hpr as THREE.Texture } };
   const plazaMat = new THREE.MeshStandardMaterial({ map: cob.albedo, normalMap: cob.normal, roughness: 0.78 });
   normalMapped.push([plazaMat, cob.normal]);
-  plazaMat.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, plazaUniforms);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nvarying vec3 vPomW;')
-      .replace('#include <worldpos_vertex>', '#include <worldpos_vertex>\nvPomW = (modelMatrix * vec4(transformed, 1.0)).xyz;');
-    const [head, body] = shader.fragmentShader.split('void main() {');
-    let b = body.replaceAll('vMapUv', 'pomUv').replaceAll('vNormalMapUv', 'pomUv');
-    b = b.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-      roughnessFactor = mix(roughnessFactor, 0.2, wet * 0.75);
-      roughnessFactor = mix(roughnessFactor, 0.03, puddle);`);
-    b = b.replace('#include <map_fragment>', `#include <map_fragment>
-      diffuseColor.rgb *= mix(1.0, 0.55, wet);
-      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.45 + vec3(0.004, 0.006, 0.008), puddle);`);
-    b = b.replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
-      normal = normalize(mix(normal, nonPerturbedNormal, puddle));`);
-    shader.fragmentShader = `${head}
-      uniform float uPom;
-      uniform float uWet;
-      uniform sampler2D uHpr;
-      varying vec3 vPomW;
-      float pHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-      float pNoise(vec2 p) {
-        vec2 i = floor(p), f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(mix(pHash(i), pHash(i + vec2(1, 0)), f.x), mix(pHash(i + vec2(0, 1)), pHash(i + vec2(1, 1)), f.x), f.y);
-      }
-      void main() {
+  plazaMat.name = 'plaza';
+  fx(plazaMat).add({
+    id: 'plaza-pom',
+    uniforms: plazaUniforms,
+    requires: ['noise'],
+    worldPos: true,
+    // The parallax-shifted UV replaces three's map and normal-map UVs everywhere in main() (renamed before the
+    // POM code below is inserted, which still reads the original vMapUv).
+    transform(shader) {
+      const at = shader.fragmentShader.indexOf('void main() {');
+      shader.fragmentShader = shader.fragmentShader.slice(0, at)
+        + shader.fragmentShader.slice(at).replaceAll('vMapUv', 'pomUv').replaceAll('vNormalMapUv', 'pomUv');
+    },
+    fragment: {
+      head: 'uniform float uPom;\nuniform float uWet;\nuniform sampler2D uHpr;',
+      mainStart: `
         vec2 pomUv = vMapUv;
         vec2 gx = dFdx(vMapUv), gy = dFdy(vMapUv);
         if (uPom > 0.5) {
           // Parallax occlusion: step down through the height field along the view ray (tangent space: u = +x, v = -z, up = +y).
-          vec3 V = normalize(cameraPosition - vPomW);
+          vec3 V = normalize(cameraPosition - vFxWorld);
           vec3 vt = vec3(V.x, -V.z, V.y);
           float n = mix(32.0, 8.0, clamp(vt.z, 0.0, 1.0));
           float layer = 1.0 / n;
@@ -275,11 +265,15 @@ export function buildWorld(): World {
         vec4 hpr = textureGrad(uHpr, pomUv, gx, gy);
         float wet = clamp(uWet * 1.3, 0.0, 1.0);
         // Where water pools: low-frequency noise over the plaza (world space, so it never repeats) plus the mortar's low spots.
-        float pm = pNoise(vPomW.xz * 0.33) * 0.6 + pNoise(vPomW.xz * 1.3 + 17.0) * 0.4;
-        float puddle = smoothstep(0.0, 0.1, uWet * 1.15 - (1.0 - pm) * 0.95 - hpr.r * 0.18);
-        ${b}`;
-  };
-  plazaMat.customProgramCacheKey = () => 'plaza-pom';
+        float pm = fxNoise(vFxWorld.xz * 0.33) * 0.6 + fxNoise(vFxWorld.xz * 1.3 + 17.0) * 0.4;
+        float puddle = smoothstep(0.0, 0.1, uWet * 1.15 - (1.0 - pm) * 0.95 - hpr.r * 0.18);`,
+      map: `diffuseColor.rgb *= mix(1.0, 0.55, wet);
+      diffuseColor.rgb = mix(diffuseColor.rgb, diffuseColor.rgb * 0.45 + vec3(0.004, 0.006, 0.008), puddle);`,
+      roughness: `roughnessFactor = mix(roughnessFactor, 0.2, wet * 0.75);
+      roughnessFactor = mix(roughnessFactor, 0.03, puddle);`,
+      normal: 'normal = normalize(mix(normal, nonPerturbedNormal, puddle));',
+    },
+  });
   const pGeo = new THREE.PlaneGeometry(PLAZA_HALF * 2, PLAZA_HALF * 2);
   pGeo.rotateX(-Math.PI / 2);
   const puv = pGeo.attributes.uv as THREE.BufferAttribute;
@@ -297,14 +291,9 @@ export function buildWorld(): World {
     uniforms: { uWet: plazaUniforms.uWet },
     vertexShader: 'varying vec3 vW; void main() { vec4 w = modelMatrix * vec4(position, 1.0); vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }',
     fragmentShader: `uniform float uWet; varying vec3 vW;
-      float pHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-      float pNoise(vec2 p) {
-        vec2 i = floor(p), f = fract(p);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(mix(pHash(i), pHash(i + vec2(1, 0)), f.x), mix(pHash(i + vec2(0, 1)), pHash(i + vec2(1, 1)), f.x), f.y);
-      }
+      ${LIB.noise}
       void main() {
-        float pm = pNoise(vW.xz * 0.33) * 0.6 + pNoise(vW.xz * 1.3 + 17.0) * 0.4;
+        float pm = fxNoise(vW.xz * 0.33) * 0.6 + fxNoise(vW.xz * 1.3 + 17.0) * 0.4;
         float puddle = smoothstep(0.0, 0.1, uWet * 1.15 - (1.0 - pm) * 0.95 - 0.09);
         float m = mix(0.06 * clamp(uWet * 1.3, 0.0, 1.0), 0.75, puddle);
         gl_FragColor = vec4(vec3(max(m, 0.004)), 1.0);

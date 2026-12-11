@@ -241,8 +241,9 @@ export const GROUPS: Group[] = [
   {
     name: 'Debug views',
     controls: [
-      { key: 'view', label: 'Show', kind: 'select', options: ['final', 'wireframe', 'normals', 'depth', 'AO only', 'world occlusion'],
-        what: 'Look behind the curtain: the triangles, the surface normals the lighting uses, the depth buffer many effects read, or the ambient occlusion alone. "World occlusion" paints the ground with the top-down occlusion (white open, black covered).' },
+      { key: 'view', label: 'Show', kind: 'select', options: ['final', 'wireframe', 'normals', 'depth', 'AO only', 'world occlusion', 'shader features'],
+        what: 'Look behind the curtain: the triangles, the surface normals the lighting uses, the depth buffer many effects read, or the ambient occlusion alone. "World occlusion" paints the ground with the top-down occlusion (white open, black covered). "Shader features" lists every material whose built-in three.js shader Render Lab extends (wind, parallax, wetness, occlusion, cascaded shadows), the features each one has and the cache key its compiled program is stored under: how an engine composes shaders from parts instead of writing one per combination.',
+        seen: 'Frostbite\'s Serac, Unreal\'s material graph and Unity\'s shader keywords all build shaders from features.' },
     ],
   },
 ];

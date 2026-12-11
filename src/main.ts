@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { fx, fxAdopt } from './shaderfx';
+import { buildFxPanel } from './fxpanel';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import * as CSMShaderModule from 'three/examples/jsm/csm/CSMShader.js';
@@ -77,7 +79,8 @@ world.textures.push(forest.impostorMat.map!);
 const mud = buildMud(renderer, scene, camera, controls);
 // Top-down world occlusion: one height map of the world from above, read by the ground, the plaza and the grass.
 const wao = buildWorldOcclusion();
-for (const [mesh, a, b] of world.dual) if (mesh.name === 'terrain') { wao.addTo(a); wao.addTo(b); }
+const fxPanel = buildFxPanel();
+for (const [mesh, a, b] of world.dual) if (mesh.name === 'terrain') { a.name ||= 'terrain'; b.name ||= 'terrain (legacy)'; wao.addTo(a); wao.addTo(b); }
 wao.addTo(world.plazaMat);
 wao.addTo(grass.material);
 wao.bake(renderer, scene, [grass.group, world.particles]);
@@ -107,7 +110,7 @@ function rebuildPost(): void {
 
 // ---- cascaded shadows: made when switched on, every lit material set up for it
 let csm: CSM | null = null;
-const csmSaved = new Map<THREE.Material, [THREE.Material['onBeforeCompile'], THREE.Material['customProgramCacheKey']]>();
+const csmMaterials = new Set<THREE.Material>();
 function litMaterials(): THREE.Material[] {
   const out = new Set<THREE.Material>();
   scene.traverse((o) => {
@@ -148,34 +151,24 @@ function setCsm(on: boolean): void {
     for (const l of csm.lights) { l.shadow.bias = -0.0003; l.shadow.normalBias = 0.04; }
     resetShadowMaps();
     for (const m of litMaterials()) {
-      const prev = m.onBeforeCompile, prevKey = m.customProgramCacheKey;
-      csmSaved.set(m, [prev, prevKey]);
+      // CSM installs its own onBeforeCompile; the feature layer adopts it as the 'csm' feature.
       csm.setupMaterial(m);
-      const mine = m.onBeforeCompile;
-      m.onBeforeCompile = function (shader, r) {
-        prev.call(this, shader, r);
-        mine.call(this, shader, r);
-      };
-      // three caches programs by the hook's source text, which this wrapper shares across materials: key it by the original hook.
-      const key = 'csm|' + prevKey.call(m);
-      m.customProgramCacheKey = () => key;
-      m.needsUpdate = true;
+      fxAdopt(m, 'csm');
+      csmMaterials.add(m);
     }
     world.sun.visible = false;
   } else if (!on && csm) {
     csm.remove();
     csm.dispose();
     csm = null;
-    for (const [m, [prev, prevKey]] of csmSaved) {
+    for (const m of csmMaterials) {
       const d = (m.defines ??= {}) as Record<string, unknown>;
       delete d.USE_CSM;
       delete d.CSM_CASCADES;
       delete d.CSM_FADE;
-      m.onBeforeCompile = prev;
-      m.customProgramCacheKey = prevKey;
-      m.needsUpdate = true;
+      fx(m).remove('csm');
     }
-    csmSaved.clear();
+    csmMaterials.clear();
     world.sun.visible = true;
   }
 }
@@ -214,6 +207,7 @@ function apply(key: string): void {
       break;
     case 'view':
       wao.uniforms.uWaoDebug.value = v === 'world occlusion' ? 1 : 0;
+      fxPanel.show(v === 'shader features');
       break;
     case 'shadows': {
       const off = v === 'off';
@@ -411,7 +405,7 @@ function frame(): void {
   const hour = Number(s.hour);
   world.update(dt, time, camera, hour, { flowClouds: true });
   mud.update(dt, Number(s.rain));
-  world.flare.visible = world.flare.visible && !!s.flare && s.view === 'final';
+  world.flare.visible = world.flare.visible && !!s.flare && (s.view === 'final' || s.view === 'shader features');
   forest.update(camera, { instancing: !!s.instancing, lod: !!s.lod, impostors: !!s.impostors, lodColours: !!s.lodColours, culling: !!s.culling });
   grass.update(camera, { density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling, wind: !!s.windAnim, windStrength: Number(s.wind), time });
 

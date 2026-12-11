@@ -7,6 +7,7 @@
  * sink its vertices, rebuild per-pixel normals and pool rain water in the ruts.
  */
 import * as THREE from 'three';
+import { fx } from './shaderfx';
 import { MUD } from './world';
 
 const RES = 1024;            // texels across the patch (RDR2: 2048² R16 for its whole mud area)
@@ -92,52 +93,44 @@ export function buildMud(renderer: THREE.WebGLRenderer, scene: THREE.Scene, came
   geo.rotateX(-Math.PI / 2);
   const uniforms = { uDeform: { value: rt.texture }, uWet: { value: 0.35 } };
   const material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.9 });
-  material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', `#include <common>
-        uniform sampler2D uDeform; varying vec2 vMudUv; varying vec3 vMudW;`)
-      .replace('#include <begin_vertex>', `#include <begin_vertex>
-        vMudUv = vec2(position.x / ${SIZE.toFixed(1)} + 0.5, position.z / ${SIZE.toFixed(1)} + 0.5);
+  material.name = 'mud';
+  fx(material).add({
+    id: 'mud',
+    uniforms,
+    requires: ['noise'],
+    worldPos: true,
+    vertex: {
+      head: 'uniform sampler2D uDeform; varying vec2 vMudUv;',
+      position: `vMudUv = vec2(position.x / ${SIZE.toFixed(1)} + 0.5, position.z / ${SIZE.toFixed(1)} + 0.5);
         vec4 dm = texture2D(uDeform, vMudUv);
-        transformed.y += -dm.r * ${DEPTH} + dm.g * ${RIM} * (1.0 - dm.r);
-        vMudW = (modelMatrix * vec4(transformed, 1.0)).xyz;`);
-    shader.fragmentShader = shader.fragmentShader
-      .replace('#include <common>', `#include <common>
-        uniform sampler2D uDeform; uniform float uWet; varying vec2 vMudUv; varying vec3 vMudW;
-        float mHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
-        float mNoise(vec2 p) {
-          vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
-          return mix(mix(mHash(i), mHash(i + vec2(1, 0)), f.x), mix(mHash(i + vec2(0, 1)), mHash(i + vec2(1, 1)), f.x), f.y);
-        }
-        float mudH(vec2 uv) { vec4 d = texture2D(uDeform, uv); return -d.r * ${DEPTH} + d.g * ${RIM} * (1.0 - d.r); }`)
-      .replace('#include <clipping_planes_fragment>', `#include <clipping_planes_fragment>
-        // A ragged edge so the patch blends into the grass instead of ending in a square.
+        transformed.y += -dm.r * ${DEPTH} + dm.g * ${RIM} * (1.0 - dm.r);`,
+    },
+    fragment: {
+      head: `uniform sampler2D uDeform; uniform float uWet; varying vec2 vMudUv;
+        float mudH(vec2 uv) { vec4 d = texture2D(uDeform, uv); return -d.r * ${DEPTH} + d.g * ${RIM} * (1.0 - d.r); }`,
+      discard: `// A ragged edge so the patch blends into the grass instead of ending in a square.
         float edge = min(min(vMudUv.x, 1.0 - vMudUv.x), min(vMudUv.y, 1.0 - vMudUv.y)) * ${SIZE.toFixed(1)};
-        if (edge < 0.15 + 0.9 * mNoise(vMudW.xz * 1.7)) discard;`)
-      .replace('#include <color_fragment>', `#include <color_fragment>
-        float press = texture2D(uDeform, vMudUv).r;
-        float n = mNoise(vMudW.xz * 3.0) * 0.6 + mNoise(vMudW.xz * 11.0) * 0.4;
+        if (edge < 0.15 + 0.9 * fxNoise(vFxWorld.xz * 1.7)) discard;`,
+      color: `float press = texture2D(uDeform, vMudUv).r;
+        float n = fxNoise(vFxWorld.xz * 3.0) * 0.6 + fxNoise(vFxWorld.xz * 11.0) * 0.4;
         vec3 mud = mix(vec3(0.13, 0.075, 0.036), vec3(0.21, 0.135, 0.07), n);
         // Wet mud darkens; deep ruts fill with water when it rains.
         float wetAll = clamp(uWet * 1.2, 0.0, 1.0);
         float pool = smoothstep(0.45, 0.85, press) * smoothstep(0.15, 0.6, uWet);
         mud *= 1.0 - 0.4 * wetAll - 0.3 * press;
-        diffuseColor.rgb = mix(mud, vec3(0.02, 0.022, 0.024), pool * 0.8);`)
-      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        roughnessFactor = mix(0.93 - 0.28 * wetAll, 0.06, pool);`)
-      .replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
-        // Per-pixel normal from the deformation map's slope: the ruts' walls catch the light.
+        diffuseColor.rgb = mix(mud, vec3(0.02, 0.022, 0.024), pool * 0.8);`,
+      roughness: 'roughnessFactor = mix(0.93 - 0.28 * wetAll, 0.06, pool);',
+      normalBegin: `// Per-pixel normal from the deformation map's slope: the ruts' walls catch the light.
         {
           float tx = 1.5 / ${RES}.0, tm = tx * ${SIZE.toFixed(1)} * 2.0;
           float hx = mudH(vMudUv + vec2(tx, 0.0)) - mudH(vMudUv - vec2(tx, 0.0));
           float hz = mudH(vMudUv + vec2(0.0, tx)) - mudH(vMudUv - vec2(0.0, tx));
-          float grain = (mNoise(vMudW.xz * 23.0) - 0.5) * 0.08 * (1.0 - pool);
+          float grain = (fxNoise(vFxWorld.xz * 23.0) - 0.5) * 0.08 * (1.0 - pool);
           vec3 nw = normalize(vec3(-hx / tm + grain, 1.0, -hz / tm + grain));
           normal = normalize((viewMatrix * vec4(nw, 0.0)).xyz);
-        }`);
-  };
-  material.customProgramCacheKey = () => 'mud';
+        }`,
+    },
+  });
   const mesh = new THREE.Mesh(geo, material);
   mesh.position.set(MUD.x, MUD.y, MUD.z);
   mesh.receiveShadow = true;

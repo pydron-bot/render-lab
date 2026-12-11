@@ -4,6 +4,7 @@
  * per tree.
  */
 import * as THREE from 'three';
+import { fx } from './shaderfx';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { heightAt, LAKE, NO_DEPTH, PLAZA_HALF } from './world';
 import { hash2 } from './tex';
@@ -86,12 +87,14 @@ export function buildForest(renderer: THREE.WebGLRenderer): Forest {
   const impostorMat = new THREE.MeshStandardMaterial({ map: rt.texture, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.95 });
   // Light the card like the side of a tree that faces the viewer (half up, half toward the camera), whichever side
   // of the card is showing: a flat up-normal glares at noon, and DoubleSide flips it to face down from behind.
-  impostorMat.onBeforeCompile = (shader) => {
-    shader.fragmentShader = shader.fragmentShader.replace('#include <normal_fragment_begin>', `#include <normal_fragment_begin>
-      normal = normalize( mix( normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz ), normalize( vViewPosition ), 0.6 ) );
-      nonPerturbedNormal = normal;`);
-  };
-  impostorMat.customProgramCacheKey = () => 'impostor';
+  impostorMat.name = 'tree impostor';
+  fx(impostorMat).add({
+    id: 'impostor-normal',
+    fragment: {
+      normalBegin: `normal = normalize( mix( normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz ), normalize( vViewPosition ), 0.6 ) );
+      nonPerturbedNormal = normal;`,
+    },
+  });
   const mat0 = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
   const mat1 = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
 

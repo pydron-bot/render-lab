@@ -293,7 +293,8 @@ export function buildPost(renderer: THREE.WebGLRenderer, scene: THREE.Scene, cam
   composer.setPixelRatio(1);
   composer.setSize(w, h);
 
-  const view = s.view as string;
+  // Show → shader features is an overlay panel on the normal image.
+  const view = s.view === 'shader features' ? 'final' : s.view as string;
   let taa: TAARenderPass | null = null;
   if (s.ssr && view === 'final') {
     const ssr = new SSRPass({ renderer, scene, camera, width: w, height: h, selects: ssrSelects, groundReflector: null });

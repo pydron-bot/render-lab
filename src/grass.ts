@@ -3,6 +3,7 @@
  * skipped), swaying in the vertex shader, thinning with distance.
  */
 import * as THREE from 'three';
+import { fx } from './shaderfx';
 import { heightAt, LAKE, MUD, PLAZA_HALF } from './world';
 import { hash2 } from './tex';
 
@@ -50,11 +51,13 @@ export function buildGrass(): Grass {
   const blade = bladeGeometry();
   const uniforms = { uTime: { value: 0 }, uWind: { value: 1 } };
   const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
-  material.onBeforeCompile = (shader) => {
-    Object.assign(shader.uniforms, uniforms);
-    shader.vertexShader = shader.vertexShader
-      .replace('#include <common>', '#include <common>\nuniform float uTime;\nuniform float uWind;')
-      .replace('#include <project_vertex>', `
+  material.name = 'grass';
+  fx(material).add({
+    id: 'grass-wind',
+    uniforms,
+    vertex: {
+      head: 'uniform float uTime;\nuniform float uWind;',
+      project: `
         vec4 mvPosition = vec4(transformed, 1.0);
         #ifdef USE_INSTANCING
           mvPosition = instanceMatrix * mvPosition;
@@ -70,9 +73,9 @@ export function buildGrass(): Grass {
         mvPosition.xz += push * uWind * tt * tt;
         mvPosition.y -= length(push) * uWind * tt * tt * 0.35;
         mvPosition = modelViewMatrix * mvPosition;
-        gl_Position = projectionMatrix * mvPosition;`);
-  };
-  material.customProgramCacheKey = () => 'grass';
+        gl_Position = projectionMatrix * mvPosition;`,
+    },
+  });
 
   const group = new THREE.Group();
   const chunks: { mesh: THREE.InstancedMesh; centre: THREE.Vector3; max: number }[] = [];

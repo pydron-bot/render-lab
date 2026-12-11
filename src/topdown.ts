@@ -12,6 +12,7 @@
  * top-down height or occlusion map of the world around the player.
  */
 import * as THREE from 'three';
+import { fx } from './shaderfx';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 
 /** Layer 3: drawn only into the top-down map (e.g. every tree as a solid low-poly model). */
@@ -38,7 +39,6 @@ const CHUNK = /* glsl */ `
 uniform sampler2D tTop;
 uniform mat4 uTopMat;
 uniform float uWaoOn, uWaoDebug;
-varying vec3 vWaoW;
 // The world's top surface height at a ground position (or very low outside the map).
 float topH(vec2 xz) {
   vec4 c = uTopMat * vec4(xz.x, 0.0, xz.y, 1.0);
@@ -122,26 +122,19 @@ export function buildWorldOcclusion(): WorldOcclusion {
       hide.forEach((o, i) => { o.visible = vis[i]; });
     },
     addTo(material) {
-      const prev = material.onBeforeCompile, prevKey = material.customProgramCacheKey;
-      material.onBeforeCompile = function (shader, r) {
-        prev.call(this, shader, r);
-        Object.assign(shader.uniforms, uniforms);
-        // World position from the final view-space position, so any vertex animation (grass wind) is included.
-        shader.vertexShader = shader.vertexShader
-          .replace('#include <common>', '#include <common>\nvarying vec3 vWaoW;')
-          .replace('#include <fog_vertex>', '#include <fog_vertex>\nvWaoW = transpose(mat3(viewMatrix)) * (mvPosition.xyz - viewMatrix[3].xyz);');
-        shader.fragmentShader = shader.fragmentShader
-          .replace('#include <common>', `#include <common>\n${CHUNK}`)
-          .replace('#include <aomap_fragment>', `#include <aomap_fragment>
-            // Large-scale occlusion dims the sky light (ambient and reflections); the sun's own shadow map handles direct light.
-            float wao = uWaoOn > 0.5 ? worldOcclusion(vWaoW) : 1.0;
+      fx(material).add({
+        id: 'wao',
+        uniforms,
+        worldPos: true, // the final position, so any vertex animation (grass wind) is included
+        fragment: {
+          head: CHUNK,
+          ao: `// Large-scale occlusion dims the sky light (ambient and reflections); the sun's own shadow map handles direct light.
+            float wao = uWaoOn > 0.5 ? worldOcclusion(vFxWorld) : 1.0;
             reflectedLight.indirectDiffuse *= wao;
-            reflectedLight.indirectSpecular *= wao;`)
-          .replace('#include <dithering_fragment>', '#include <dithering_fragment>\nif (uWaoDebug > 0.5) gl_FragColor = vec4(vec3(wao), 1.0);');
-      };
-      const key = `${prevKey.call(material)}|wao`;
-      material.customProgramCacheKey = () => key;
-      material.needsUpdate = true;
+            reflectedLight.indirectSpecular *= wao;`,
+          output: 'if (uWaoDebug > 0.5) gl_FragColor = vec4(vec3(wao), 1.0);',
+        },
+      });
     },
   };
 }
