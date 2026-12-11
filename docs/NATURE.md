@@ -23,9 +23,12 @@ Render Lab runs on three.js's `WebGLRenderer` (WebGL 2). Everything here is plan
 
 The fix (A1) is a ray-march of our own with jittered strides, a refined hit, view-space thickness and a fallback chain for misses.
 
-## Batch 0: foundations
+## Batch 0: foundations ✅ v0.5.0
 
-Small infrastructure that several batches rely on. Build it first, each with its own debug view.
+Small infrastructure that several batches rely on, each with its own debug view. Shipped in v0.5.0, with these differences from the plan:
+- The blue noise is a 64×64 void-and-cluster texture with a golden-ratio offset per frame, not Heitz's scrambled Sobol tables (no data files to fetch; good enough for ray-march jitter).
+- The history module stores luminance moments, but the variance-guided spatial blur is left for A1, the first effect noisy enough to need it. Its first user is the volumetric light, now at half resolution.
+- The feature layer can't yet build depth materials with a material's vertex features: nothing animated casts shadows today. It lands with B3 (swaying trees).
 
 1. **Shader feature layer.** One `onBeforeCompile` per material, features added and removed by id instead of wrapped around each other, named injection points that **throw** when an anchor is missing, the cache key built from the sorted feature ids, and one shared world-position varying written after the last vertex displacement. Vertex features (wind, displacement, alpha test) are applied to the auto-built depth and distance materials too, so swaying trees cast swaying shadows. Name the injection points after node-material slots (`positionNode`, `normalNode`, `colorNode`, `roughnessNode`, `aoNode`, `outputNode`) so each feature is one unit of porting if the WebGPU track happens. Fixes today's fragile spots: CSM toggling off drops hooks added after it, grass and plaza consume anchors others need, noise is copied three times, `uWet` is declared twice. Plus **Show: shader features** listing each material's features, key and final GLSL. [Serac]
 2. **Shared GLSL library.** Noise, puddle mask, blue-noise lookup, phase functions, wind sampling, declared as requirements by features. [Serac], [RDR2 atmosphere]
