@@ -139,7 +139,7 @@ Order follows Nubis³: build the volumes, march simply, add reprojection, then t
 
 Controls: coverage, type, wind, quality (steps, resolution, trace rate). Budget estimate: ~25 MB and 2–3.5 ms at 1080p on a mid-range GPU; a Phone preset traces 1 pixel in 16 or keeps the flat layer.
 
-## Batch D: detailed texturing on simple geometry
+## Batch D: detailed texturing on simple geometry (✅ D1–D5, D8 shipped in v0.12.0; D6/D7 deferred)
 
 1. **Breaking up tiling.** Hex-tiling with histogram-preserving blending, and the cheaper **tile hiding** (random rotation per cell) as a second option, with a toggle showing the cost difference (up to 4× the samples for hex-tiling). Heitz & Neyret (2018), Mikkelsen (2022), [CoD terrain]
 2. **Terrain material layers.** An integer **index map** (one layer per texel) plus a tint map, layer textures in `DataArrayTexture`s, each pixel blending the 4 surrounding texels by height ("reveal") maps, so the cost stays at 4 samples however many layers exist. Noise UV distortion before the index lookup hides the texel grid; automatic transitions between two layers; triplanar rock on slopes; a distance-faded second sample at a larger scale ("vista UVs") with the tint map as macro colour so the hills don't turn one flat colour. [CoD terrain]

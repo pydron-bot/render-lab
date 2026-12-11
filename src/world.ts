@@ -17,8 +17,14 @@ import { buildStream, type Stream } from './stream';
 import { buildWind, type WindField } from './wind';
 import { buildHeroClusters, type HeroClusters } from './clusters';
 import { buildCloudSystem, type CloudSystem } from './clouds';
+import { buildPbrLibrary, type PbrLibrary } from './pbr-textures';
+import {
+  attachPlazaDetails, attachRockSurface, attachTerrainSurface, attachTravertineSurface,
+  createSurfaceUniforms, type SurfaceUniforms,
+} from './surface';
+import { addPavilionStonework, buildPavilionInterior, type PavilionInterior } from './interior';
 import { LensflareElement, LensflareMesh } from 'three/examples/jsm/objects/LensflareMesh.js';
-import { makeCobble, makeDetail, makeGlow, makeRing, makeWaterNormals, tileFbm } from './tex';
+import { makeDetail, makeGlow, makeRing, makeWaterNormals, tileFbm } from './tex';
 
 /** Layer 1: drawn, but left out of the depth pre-pass (sky, sprites, water). */
 export const NO_DEPTH = 1;
@@ -202,6 +208,9 @@ export interface World {
   wind: WindField;
   clusters: HeroClusters;
   clouds: CloudSystem;
+  pbr: PbrLibrary;
+  surface: SurfaceUniforms;
+  pavilion: PavilionInterior;
   water: WaterMesh;
   cheapWater: THREE.Mesh;
   /** Materials that cascaded shadows can take over (no custom vertex work of their own). */
@@ -303,6 +312,11 @@ export function buildWorld(): World {
   const hemi = new THREE.HemisphereLight(0xbdd6ff, 0x4a4030, 0.6);
   scene.add(hemi);
 
+  // ---- PBR texture library (Batch D: Nano Banana WebP albedos + derived normals, height/reveal, micro-AO & roughness)
+  const pbr = buildPbrLibrary();
+  const surface = createSurfaceUniforms();
+  textures.push(...pbr.allTextures);
+
   // ---- terrain
   const detail = makeDetail();
   textures.push(detail.map, detail.normal);
@@ -310,6 +324,7 @@ export function buildWorld(): World {
   tGeo.rotateX(-Math.PI / 2);
   const tp = tGeo.attributes.position as THREE.BufferAttribute;
   const cols: number[] = [];
+  const biomes: number[] = []; // vec4(alpineW, sandW, rockW, mudW) for D2 multi-layer height-blended terrain
   const grass = new THREE.Color(0x4f6b2c), dry = new THREE.Color(0x8a8450), sand = new THREE.Color(0xa89a74), rock = new THREE.Color(0x6e6a64), mud = new THREE.Color(0x3d3a2c);
   const c = new THREE.Color();
   for (let i = 0; i < tp.count; i++) {
@@ -318,6 +333,9 @@ export function buildWorld(): World {
     tp.setY(i, h);
     const slope = Math.abs(heightAt(x + 2, z) - h) + Math.abs(heightAt(x, z + 2) - h);
     const n = tileFbm(x / 300 + 0.5, z / 300 + 0.5, 4, 3, 30);
+    const alpineW = Math.min(1, Math.max(0, n - 0.36) * 1.7 + smooth(18, 52, h) * 0.55);
+    let sandW = h < -0.10 ? smooth(-0.10, -0.78, h) : 0;
+    let mudW = h < -1.15 ? smooth(-1.15, -2.4, h) : 0;
     c.copy(grass).lerp(dry, Math.max(0, n - 0.4) * 1.6);
     if (h < -0.25) c.lerp(sand, smooth(-0.25, -0.75, h));
     if (h < -1.2) c.lerp(mud, smooth(-1.2, -2.4, h));
@@ -326,21 +344,26 @@ export function buildWorld(): World {
       const st = streamInfoAt(x, z);
       if (st.dist < st.halfW + 1.8) {
         const bank = 1 - smooth(st.halfW * 0.7, st.halfW + 1.8, st.dist);
+        sandW = Math.max(sandW, bank * 0.85);
+        mudW = Math.max(mudW, bank * (1 - smooth(0, st.halfW, st.dist)) * 0.45);
         c.lerp(sand, bank * 0.75);
         c.lerp(mud, bank * (1 - smooth(0, st.halfW, st.dist)) * 0.45);
       }
     }
+    const rockW = Math.min(1, Math.max(smooth(1.05, 2.35, slope), smooth(54, 92, h)));
     c.lerp(rock, smooth(1.2, 2.6, slope));
     c.lerp(rock, smooth(60, 95, h));
     cols.push(c.r, c.g, c.b);
+    biomes.push(alpineW, sandW, rockW, mudW);
   }
   tGeo.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
+  tGeo.setAttribute('aBiome', new THREE.Float32BufferAttribute(biomes, 4));
   tGeo.computeVertexNormals();
-  // Detail UVs: the plane's uv × 280 (a tile every 5 m).
+  // Detail UVs: the plane's uv × 280 (a tile every 5 m), kept for terrainLegacy.
   const uv = tGeo.attributes.uv as THREE.BufferAttribute;
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 280, uv.getY(i) * 280);
-  const terrainMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, map: detail.map, normalMap: detail.normal, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.92 });
-  normalMapped.push([terrainMat, detail.normal]);
+  const terrainMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.90 });
+  attachTerrainSurface(terrainMat, pbr, surface);
   const terrain = new THREE.Mesh(tGeo, terrainMat);
   terrain.receiveShadow = true;
   terrain.name = 'terrain';
@@ -358,6 +381,7 @@ export function buildWorld(): World {
   // + volumetric cloud system (C1–C7: 3D/2D volumes, 256² cloud shadow map, mirror/probe reflection dome).
   const wind = buildWind();
   const clusters = buildHeroClusters(scene, csmMaterials);
+  attachRockSurface(clusters.material, pbr, surface);
   const clouds = buildCloudSystem(scene);
   clouds.addShadowsTo(terrainMat);
   clouds.addShadowsTo(terrainLegacy);
@@ -371,6 +395,7 @@ export function buildWorld(): World {
   crestWater.addCausticsTo(terrainLegacy);
   // Mountain stream & rapids feeding the lake (A5): flow-advected wave particles + boulders + SSR on sloped water.
   const stream = buildStream(scene, wn, detail, notInMirror, csmMaterials);
+  attachRockSurface(stream.rocks.material as THREE.MeshStandardNodeMaterial, pbr, surface);
   // Legacy flat planar water (kept selectable as Water → flat planar).
   const water = new WaterMesh(new THREE.PlaneGeometry(420, 360), {
     waterNormals: wn, sunDirection: new THREE.Vector3(), sunColor: 0xffffff, waterColor: 0x0c2b33, distortionScale: 2.2,
@@ -392,20 +417,19 @@ export function buildWorld(): World {
   cheapWater.visible = false;
   scene.add(cheapWater);
 
-  // ---- the plaza: one flat quad, cobbles by POM, Substrate-style vertical water layer + rain ripples + TLOU2 caustics (A4)
-  const cob = makeCobble();
-  textures.push(cob.albedo, cob.normal, cob.hpr);
+  // ---- the plaza: one flat quad, Nano Banana cobbles by POM + POM self-shadowing (D3), decals (D4),
+  //      close-up micro-normals/AO (D5), Substrate-style vertical water layer + rain ripples + TLOU2 caustics (A4)
+  const cob = pbr.cobble;
   const uPom = uniform(1), uWet = uniform(0.35), uWetCaustics = uniform(1);
   const uPlazaTime = uniform(0);
   const uPlazaSunDir = uniform(new THREE.Vector3(0.5, 0.5, 0.5));
   const uPlazaSunCol = uniform(new THREE.Color(1, 0.9, 0.8));
   const plazaUniforms = { uPom, uWet, uWetCaustics };
-  const plazaMat = new THREE.MeshPhysicalNodeMaterial({ map: cob.albedo, normalMap: cob.normal, roughness: 0.78 });
+  const plazaMat = new THREE.MeshPhysicalNodeMaterial({ map: cob.albedo, normalMap: cob.normal, normalScale: new THREE.Vector2(1.0, 1.0), roughness: 0.72 });
   normalMapped.push([plazaMat, cob.normal]);
   plazaMat.name = 'plaza';
-  clouds.addShadowsTo(plazaMat);
   // Parallax occlusion: step down through the height field along the view ray (tangent space: u = +x, v = -z, up = +y).
-  const hpr = cob.hpr;
+  const hpr = cob.hra;
   const pomUv = Fn(() => {
     const uv0 = uvNode().toVar();
     const gx = dFdx(uv0).toVar(), gy = dFdy(uv0).toVar();
@@ -466,6 +490,7 @@ export function buildWorld(): World {
       normal: (prev) => atPom(prev),
     },
   });
+  attachPlazaDetails(plazaMat, pbr, surface, pomUv, stoneH, uPom);
   fx(plazaMat).add({
     id: 'plaza-wet',
     slots: {
@@ -508,7 +533,8 @@ export function buildWorld(): World {
   const pGeo = new THREE.PlaneGeometry(PLAZA_HALF * 2, PLAZA_HALF * 2);
   pGeo.rotateX(-Math.PI / 2);
   const puv = pGeo.attributes.uv as THREE.BufferAttribute;
-  for (let i = 0; i < puv.count; i++) puv.setXY(i, puv.getX(i) * 12, puv.getY(i) * 12);
+  for (let i = 0; i < puv.count; i++) puv.setXY(i, puv.getX(i) * 11, puv.getY(i) * 11);
+  clouds.addShadowsTo(plazaMat);
   const plaza = new THREE.Mesh(pGeo, plazaMat);
   plaza.position.y = PLAZA_TOP;
   plaza.receiveShadow = true;
@@ -521,8 +547,11 @@ export function buildWorld(): World {
   const plazaCov = clamp(mix(wet.mul(0.18), float(1.0), puddleAt(float(0.5))), 0, 1);
   plazaMat.userData.reflectivity = mix(wet.mul(0.06), float(0.82), puddleAt(float(0.5))).mul(mix(float(0.65), float(1.0), waterFresnel)).mul(smoothstep(0.0, 0.02, plazaCov));
 
-  // ---- static stonework merged into one draw call (kerb, colonnade, benches, plinth, pedestals)
-  const stone = new THREE.MeshStandardNodeMaterial({ color: 0xaaa293, roughness: 0.7 });
+  // ---- static stonework merged into one draw call (kerb, colonnade, benches, plinth, pedestals & D8 pavilion)
+  const stone = new THREE.MeshStandardNodeMaterial({ color: 0xffffff, roughness: 0.68 });
+  stone.name = 'travertine stonework';
+  attachTravertineSurface(stone, pbr, surface);
+  clouds.addShadowsTo(stone);
   const stoneLegacy = skyLit(new THREE.MeshPhongNodeMaterial({ color: 0xaaa293, shininess: 8 }));
   csmMaterials.push(stone);
   const stoneParts: THREE.BufferGeometry[] = [];
@@ -585,6 +614,8 @@ export function buildWorld(): World {
   knotMat.userData.reflectivity = knotLegacy.userData.reflectivity = float(0.35);
 
   pedestal(4, -1.5, 0.6);
+  // Classical travertine pavilion beside the east plaza kerb (merged into the single stonework draw call).
+  addPavilionStonework(addStone, PLAZA_TOP);
   const stoneGeo = mergeGeometries(stoneParts)!;
   for (const g of stoneParts) g.dispose();
   const stoneMesh = new THREE.Mesh(stoneGeo, stone);
@@ -592,6 +623,9 @@ export function buildWorld(): World {
   stoneMesh.name = 'stonework';
   scene.add(stoneMesh);
   dual.push([stoneMesh, stone, stoneLegacy]);
+  // D8 recessed window pane with ray–box interior mapping & animated rain on glass (1 draw call).
+  const pavilion = buildPavilionInterior(scene, pbr.interiorTavern, PLAZA_TOP);
+  csmMaterials.push(pavilion.material);
   const glass = new THREE.MeshPhysicalNodeMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transmission: 1, thickness: 1.2, ior: 1.5, attenuationColor: new THREE.Color(0xbfe8ff), attenuationDistance: 3 });
   const glassMesh = new THREE.Mesh(new THREE.SphereGeometry(0.85, 64, 32), glass);
   glassMesh.position.set(4, PLAZA_TOP + 0.6 + 0.85, -1.5);
@@ -766,7 +800,7 @@ export function buildWorld(): World {
   const dayLight = new THREE.Color(), sunCol = new THREE.Color(), horizonDay = new THREE.Color(0.7, 0.8, 0.95);
 
   const w: World = {
-    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, clouds, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
+    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, clouds, pbr, surface, pavilion, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
     normalMapped, textures,
     showcase: { knot, knotMat, glass, cushion, bubble, bubbleMesh },
     lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor, notInMirror,
@@ -822,10 +856,13 @@ export function buildWorld(): World {
       (stars.material as THREE.PointsNodeMaterial).opacity = smooth(0.3, 0.9, w.night);
       stars.visible = w.night > 0.3;
       stars.position.copy(ctr);
-      // Water & plaza wet layer follow the sun and clock.
+      // Water, plaza wet layer, Batch D surface micro-shadows & pavilion interior follow the sun and clock.
       uPlazaTime.value = time;
       uPlazaSunDir.value.copy(sunDir);
       uPlazaSunCol.value.copy(sun.color);
+      surface.uSunDir.value.copy(sunDir);
+      pavilion.uniforms.uTime.value = time;
+      pavilion.uniforms.uNight.value = w.night;
       water.sunDirection.value.copy(sunDir);
       water.sunColor.value.copy(sunCol).multiplyScalar(w.night > 0.5 ? 0.15 : 1);
       water.time.value = time * 0.6;

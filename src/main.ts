@@ -287,6 +287,22 @@ function apply(key: string): void {
       break;
     case 'normalMaps':
       for (const [m, t] of world.normalMapped) { m.normalMap = v ? t : null; m.needsUpdate = true; }
+      world.surface.uNormalStrength.value = v ? 1 : 0;
+      break;
+    case 'tilingMode':
+      world.surface.uTilingMode.value = v === 'hex-tiling' ? 2 : v === 'tile hiding' ? 1 : 0;
+      break;
+    case 'pomShadows':
+      world.surface.uPomShadows.value = v ? 1 : 0;
+      break;
+    case 'decals':
+      world.surface.uDecals.value = v ? 1 : 0;
+      break;
+    case 'detailNormals':
+      world.surface.uDetailNormals.value = v ? 1 : 0;
+      break;
+    case 'interiorGlass':
+      world.pavilion.uniforms.uInterior.value = v ? 1 : 0;
       break;
     case 'clearcoat':
       sc.knotMat.clearcoat = v ? 1 : 0;
@@ -370,6 +386,7 @@ function apply(key: string): void {
       break;
     case 'rain':
       world.plazaUniforms.uWet.value = Number(v);
+      world.pavilion.uniforms.uWet.value = Number(v);
       break;
     case 'mud':
       mud.setEnabled(!!v);
