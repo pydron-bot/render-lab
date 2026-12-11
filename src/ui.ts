@@ -51,7 +51,7 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
 
   const bar = document.createElement('div');
   bar.id = 'td-bar';
-  bar.innerHTML = `<span id="td-title">GRAPHICS TECH DEMO</span><div id="td-presets"></div><span id="td-stats"></span><span style="flex:1"></span>`;
+  bar.innerHTML = `<span id="td-title">RENDER LAB <small>v${__APP_VERSION__}</small></span><div id="td-presets"></div><span id="td-stats"></span><span style="flex:1"></span>`;
   document.body.appendChild(bar);
   const presets = bar.querySelector('#td-presets')!;
   const presetBtns: HTMLButtonElement[] = [];
