@@ -75,7 +75,7 @@ export const GROUPS: Group[] = [
       { key: 'worldAo', label: 'Top-down world occlusion', kind: 'toggle',
         what: 'Large-scale ambient occlusion from a height map of the world drawn once from straight above. Each ground pixel checks whether something is overhead (a tree crown, the colonnade\'s beam) and how high the world rises around it, and dims its sky light to match. The forest floor and the strip under the colonnade darken, which screen-space AO cannot do: it only sees a metre or so, and only what is on screen. Try Show → world occlusion.',
         seen: 'RDR2 combines baked large-scale AO and a top-down world map with its screen-space AO. Far Cry, Ghost Recon and Horizon keep top-down height or occlusion maps of the world around the player for the same reason.', cost: 'low',
-        costWhy: 'One depth render from above, done once (the world is static), then ~30 texture reads per ground pixel.' },
+        costWhy: 'One depth render from above and a one-time 2D occlusion bake at start-up (the world is static), then one texture read per ground pixel.' },
       { key: 'lamps', label: 'Dynamic lights', kind: 'toggle',
         what: 'Six real point lights in the plaza\'s lamps (they come on at dusk). Each real light costs shader work on every pixel it might touch.',
         seen: 'Street lights, muzzle flashes, car headlights.', cost: 'medium',
@@ -190,7 +190,7 @@ export const GROUPS: Group[] = [
         what: 'The grass sways in the vertex shader: each blade\'s tip is pushed by a moving wave, on the GPU, no CPU work per blade.',
         seen: 'Foliage, flags, cloth and water in every game.', cost: 'low' },
       { key: 'water', label: 'Water', kind: 'select', options: ['planar reflection', 'cheap'],
-        what: 'Planar reflection: the scene is rendered a second time, mirrored under the water, for true reflections, and moving normal maps make the waves. Cheap: only the sky\'s reflection on the same waves.',
+        what: 'Planar reflection: the scene is rendered a second time at half the screen\'s resolution, mirrored under the water, for true reflections, and moving normal maps make the waves. Cheap: only the sky\'s reflection on the same waves.',
         seen: 'Mirrors and calm water in many games.', cost: 'high',
         costWhy: 'A whole second render of the scene.' },
       { key: 'particles', label: 'GPU particles', kind: 'toggle',
@@ -206,18 +206,18 @@ export const GROUPS: Group[] = [
         seen: 'Every modern game; ACES is the film-industry curve, AgX is newer.', cost: 'free' },
       { key: 'exposure', label: 'Exposure', kind: 'slider', min: 0.2, max: 3, step: 0.01, what: 'Like a camera\'s exposure. Games adjust it automatically (eye adaptation).' },
       { key: 'bloom', label: 'Bloom', kind: 'select', options: ['off', 'threshold', 'energy-conserving'],
-        what: 'Bright parts glow and bleed into their surroundings, as in a real lens and eye: the lamps, the neon ring, the sun on the water. "Threshold" (three.js\'s Unreal bloom) blurs only pixels brighter than a cut-off, which here has to change between day and night. "Energy-conserving" has no cut-off: the whole frame is shrunk through 7 half-size levels (13-tap filter) and grown back (3×3 tent), and the result is mixed in at 6%. Bright things glow because they are bright, nothing is added to the image\'s energy, and the same settings work at noon and midnight.',
+        what: 'Bright parts glow and bleed into their surroundings, as in a real lens and eye: the lamps, the neon ring, the sun on the water. "Threshold" (three.js\'s node bloom, at quarter resolution) blurs only pixels brighter than a cut-off, which here has to change between day and night. "Energy-conserving" has no cut-off: the whole frame is shrunk through 7 half-size levels (13-tap filter) and grown back (3×3 tent), and the result is mixed in at 6%. Bright things glow because they are bright, nothing is added to the image\'s energy, and the same settings work at noon and midnight.',
         seen: 'Every game since ~2005. The energy-conserving chain is Call of Duty: Advanced Warfare\'s (SIGGRAPH 2014), and RDR2 uses it: no threshold, 7 levels, mixed through a bloom-intensity mask.', cost: 'medium',
         costWhy: 'A chain of ever smaller copies of the frame: about 1.3× one full-screen pass in total, whichever kind.' },
       { key: 'ssr', label: 'Screen-space reflections', kind: 'toggle',
-        what: 'Reflections traced through the depth buffer: the wet plaza reflects the pillars and the knot. Only what\'s on screen can be reflected, so reflections fade at the edges.',
+        what: 'Reflections traced through the depth buffer (at half resolution) and weighted by each surface\'s reflectivity: puddles mirror the pillars and the knot, wet stone reflects softly, and dry stone skips tracing altogether. Only what\'s on screen can be reflected, so reflections fade at the edges.',
         seen: 'Wet streets in RDR2 and Cyberpunk 2077.', cost: 'very high',
         costWhy: 'Ray-marching the depth buffer per reflective pixel (the slowest effect here).' },
       { key: 'dof', label: 'Depth of field', kind: 'toggle',
         what: 'Blurs what\'s out of focus, like a real lens: focus on the plaza and the hills soften.',
         seen: 'Bokeh DoF in GTA V\'s cutscenes and photo modes.', cost: 'medium' },
       { key: 'motionBlur', label: 'Motion blur', kind: 'toggle',
-        what: 'Camera motion blur: each pixel\'s movement since last frame is worked out from depth and the two cameras, and the image is smeared along it. Orbit fast to see it.',
+        what: 'Velocity-buffer motion blur: each pixel\'s screen movement since last frame is read from the renderer\'s velocity buffer (so moving objects blur too, not only the camera) and the image is smeared along it. Orbit fast to see it.',
         seen: 'Racing games, GTA V, RDR2.', cost: 'medium' },
       { key: 'grade', label: 'Colour grading', kind: 'select', options: ['off', 'warm', 'cool', 'cinematic', 'bleach'],
         what: 'A final colour pass (lift, gamma, gain, saturation, contrast) to give the image a mood, like grading a film.',
@@ -231,9 +231,9 @@ export const GROUPS: Group[] = [
     name: 'Anti-aliasing & resolution',
     controls: [
       { key: 'aa', label: 'Anti-aliasing', kind: 'select', options: ['off', 'FXAA', 'SMAA', 'MSAA 4×', 'TAA'],
-        what: 'Smoothing the jagged stair-step edges. FXAA blurs edges it finds in the final image (cheap, soft). SMAA finds edge shapes more precisely. MSAA samples every edge several times (sharp, pricier). TAA jitters the camera a little every frame and blends frames together; it\'s the cleanest when still (watch the grass and thin poles), and is what most modern games use.',
+        what: 'Smoothing the jagged stair-step edges. FXAA blurs edges it finds in the final image (cheap, soft). SMAA finds edge shapes more precisely. MSAA samples every edge several times (sharp, pricier). TAA (three\'s TRAA) jitters the camera each frame and reprojects previous frames via the velocity buffer, accumulating even while you move — the cleanest option for thin poles and grass.',
         seen: 'GTA V offers FXAA, MSAA and TXAA; RDR2 uses TAA.', cost: 'low',
-        costWhy: 'FXAA/SMAA low; MSAA medium (more memory); TAA here re-renders while you move.' },
+        costWhy: 'FXAA/SMAA low; MSAA medium (more memory); TAA reprojects and blends one history target per frame.' },
       { key: 'renderScale', label: 'Render scale', kind: 'slider', min: 0.25, max: 1.5, step: 0.05,
         what: 'Draws the 3D scene at a fraction (or a multiple) of the screen\'s pixels, then stretches it. Under 1 is how consoles and phones hold frame rate; over 1 is supersampling.',
         seen: 'Resolution scaling, DLSS/FSR/XeSS (which add smart upscaling).', cost: 'free' },
@@ -279,42 +279,3 @@ export const PRESETS: Record<string, Settings> = {
   Ultra: { probe: 'scene, live (1 face/frame)', volumetric: true, shadows: 'soft (PCF)', csm: true, ao: true, lampShadows: 'all lamps, baked', cascadeStagger: true, godrays: true, pom: true, transmission: true,
     grass: 1, water: 'planar reflection', ssr: true, dof: false, motionBlur: false, aa: 'TAA', renderScale: 1.25, dynRes: false },
 };
-
-/**
- * The WebGPU port (docs/WEBGPU.md), while it is under way: controls, or single options of a control, that are not
- * on WebGPURenderer yet, with the stage that brings them back. The panel greys them out and says so in their ⓘ;
- * the setting itself is kept (and saved) so it takes effect again once ported. Emptied by stage 5.
- */
-export const PORT_PENDING: Record<string, { stage: number; options?: string[] }> = {
-  // Empty since stage 4: every control works on the node renderer. Kept until the clean-up (stage 5).
-};
-
-/** Controls that work on WebGPURenderer but behave a little differently from v0.5.0; shown at the top of their ⓘ. */
-export const PORT_NOTES: Record<string, string> = {
-  clouds: 'Now three\'s node sky (SkyMesh): the same sky and cloud model.',
-  water: 'Planar reflection is now three\'s node water (WaterMesh): the mirrored scene is rendered at half the screen\'s resolution rather than a fixed 512 × 512.',
-  ssr: 'Now three\'s node SSR. It follows the reflectivity mask as intended: puddles are near mirrors, wet stone reflects a little, and dry stone hardly at all (v0.5.0 ignored the mask and reflected on dry stone too).',
-  ao: 'Now three\'s node GTAO, followed by its denoise pass. The dust and stars no longer write depth, so they don\'t cast dark specks.',
-  aa: 'TAA is now three\'s TRAA. It keeps accumulating while you move, where v0.5.0 re-rendered the still frame. MSAA, SMAA and FXAA are three\'s node versions.',
-  dof: 'Now three\'s node bokeh depth of field, focused on the point you orbit around.',
-  motionBlur: 'Now reads the renderer\'s velocity buffer, so moving objects blur too, not just the camera.',
-  bloom: 'Threshold is now three\'s node bloom, at quarter resolution. The lamps glow as before, but the thin neon ring\'s halo is narrower. Energy-conserving is the same 7-level chain, written in TSL.',
-  view: 'Normals now shows the normals the lighting really uses (normal maps, grass blades), not a separate pass. Wireframe now works with SSR on. Water, sky and impostors don\'t write depth, as before.',
-};
-
-/** The port stage an option of a control returns in (debug views come back with the effect they show). */
-export function pendingStage(key: string, option?: string): number | null {
-  const p = PORT_PENDING[key];
-  if (!p) return null;
-  if (!p.options) return p.stage;
-  if (option === undefined || !p.options.includes(option)) return null;
-  if (key === 'view') return option === 'world occlusion' || option === 'shader features' ? 2 : option === 'history length' ? 4 : 3;
-  return p.stage;
-}
-
-/** Whether a setting's current value is still waiting for the port (its effect is then off). */
-export function isPending(s: Settings, key: string): boolean {
-  const p = PORT_PENDING[key];
-  if (!p) return false;
-  return p.options ? pendingStage(key, String(s[key])) !== null : true;
-}

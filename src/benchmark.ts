@@ -16,7 +16,9 @@ export interface BenchScenario {
   label: string;
   preset: keyof typeof PRESETS;
   overrides?: Partial<Settings>;
-  /** Warm-up duration before measuring, ms. */
+  /** Minimum rendered frames to wait after switching settings before measuring (skips pipeline compile stalls). */
+  warmFrames: number;
+  /** Minimum wall-clock warm-up time after the first rendered frame, ms (lets temporal history settle). */
   warmMs: number;
   /** Measurement window, ms. */
   measureMs: number;
@@ -78,7 +80,8 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'Phone · dusk',
     preset: 'Phone',
     overrides: { hour: 17.6, rain: 0.35 },
-    warmMs: 1800,
+    warmFrames: 30,
+    warmMs: 800,
     measureMs: 2800,
     pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
   },
@@ -87,7 +90,8 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'Medium · dusk',
     preset: 'Medium',
     overrides: { hour: 17.6, rain: 0.35 },
-    warmMs: 1800,
+    warmFrames: 30,
+    warmMs: 800,
     measureMs: 2800,
     pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
   },
@@ -96,7 +100,8 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'High · dusk',
     preset: 'High',
     overrides: { hour: 17.6, rain: 0.35 },
-    warmMs: 2000,
+    warmFrames: 30,
+    warmMs: 1000,
     measureMs: 2800,
     pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
   },
@@ -105,7 +110,8 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'Ultra · dusk (static)',
     preset: 'Ultra',
     overrides: { hour: 17.6, rain: 0.35 },
-    warmMs: 2200,
+    warmFrames: 36,
+    warmMs: 1200,
     measureMs: 3000,
     pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
   },
@@ -114,7 +120,8 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'Ultra · dusk (orbit)',
     preset: 'Ultra',
     overrides: { hour: 17.6, rain: 0.35 },
-    warmMs: 1200,
+    warmFrames: 20,
+    warmMs: 600,
     measureMs: 3200,
     pose(u, pos, target) {
       // Smooth 90° sweep across plaza, colonnade, water, and forest.
@@ -129,7 +136,8 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'Ultra · rain POM+SSR',
     preset: 'Ultra',
     overrides: { hour: 17.6, rain: 0.85 },
-    warmMs: 1500,
+    warmFrames: 24,
+    warmMs: 800,
     measureMs: 3000,
     pose: fixedPose(8.5, 1.6, -9.5, -1.5, 1.8, 9.5),
   },
@@ -138,7 +146,8 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'Ultra · night lamps',
     preset: 'Ultra',
     overrides: { hour: 23.0, rain: 0.35 },
-    warmMs: 1800,
+    warmFrames: 24,
+    warmMs: 900,
     measureMs: 3000,
     pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
   },
@@ -190,13 +199,13 @@ export function formatBenchReport(report: BenchReport, baseline: BenchReport | n
   L.push(`backend ${env.backend} · adapter ${JSON.stringify(env.adapter ?? 'n/a')}${env.featureLevel ? ` · ${env.featureLevel}` : ''}`);
   L.push(`screen ${env.screen} · window ${env.window} · dpr ${env.dpr} · buffer ${env.drawingBuffer} · cores ${env.cores ?? '?'}`);
   L.push('');
-  const hdr = 'scenario'.padEnd(23) + 'fps'.padStart(6) + '1%lo'.padStart(6) + 'ms'.padStart(6) + 'p95'.padStart(6)
-    + 'max'.padStart(6) + 'cpu'.padStart(6) + 'gpu'.padStart(6) + 'draws'.padStart(6) + 'bound'.padStart(10);
+  const hdr = 'scenario'.padEnd(23) + 'fps'.padStart(6) + '1%lo'.padStart(6) + 'ms'.padStart(7) + 'p95'.padStart(7)
+    + 'max'.padStart(8) + 'cpu'.padStart(6) + 'gpu'.padStart(6) + 'draws'.padStart(6) + 'bound'.padStart(10);
   L.push(hdr);
   for (const r of report.rows) {
     let line = r.label.slice(0, 22).padEnd(23)
-      + f1(r.avgFps).padStart(6) + f1(r.low1Fps).padStart(6) + f1(r.avgMs).padStart(6) + f1(r.p95).padStart(6)
-      + f1(r.maxMs).padStart(6) + f1(r.cpuMs).padStart(6) + f1(r.gpuMs).padStart(6) + f0(r.draws).padStart(6)
+      + f1(r.avgFps).padStart(6) + f1(r.low1Fps).padStart(6) + f1(r.avgMs).padStart(7) + f1(r.p95).padStart(7)
+      + f1(r.maxMs).padStart(8) + f1(r.cpuMs).padStart(6) + f1(r.gpuMs).padStart(6) + f0(r.draws).padStart(6)
       + r.bound.padStart(10);
     const b = baseline?.rows.find((x) => x.id === r.id);
     if (b && baseline !== report) {
@@ -234,11 +243,53 @@ export class BenchmarkRunner {
   private drawsAcc = 0;
   private trisAcc = 0;
   private sampleFrames = 0;
+  private renderedFrames = 0;
+  private frameWaiters: (() => void)[] = [];
 
   constructor(private readonly hooks: BenchHooks) {}
 
   cancel(): void {
     this.cancelFlag = true;
+    const waiters = this.frameWaiters.splice(0);
+    for (const w of waiters) w();
+  }
+
+  /** Wait until `minFrames` rendered frames AND `minMs` after the first post-switch frame have elapsed. */
+  private waitWarmup(minFrames: number, minMs: number): Promise<void> {
+    return new Promise((resolve) => {
+      const startFrame = this.renderedFrames;
+      let steadyStart = 0;
+      const check = () => {
+        if (this.cancelFlag) { resolve(); return; }
+        const doneFrames = this.renderedFrames - startFrame;
+        // Start the wall-clock timer AFTER two rendered frames have completed, so preset-switch shader compiles
+        // and one-shot probe bakes cannot exhaust the warm-up timer on their own.
+        if (doneFrames >= 2 && steadyStart === 0) steadyStart = performance.now();
+        if (doneFrames >= minFrames && steadyStart > 0 && performance.now() - steadyStart >= minMs) {
+          resolve();
+          return;
+        }
+        this.frameWaiters.push(check);
+      };
+      this.frameWaiters.push(check);
+    });
+  }
+
+  /** Wait until at least `minMs` has elapsed and at least `minFrames` frames have been recorded. */
+  private waitMeasure(minMs: number, minFrames = 30): Promise<void> {
+    return new Promise((resolve) => {
+      const startFrame = this.renderedFrames;
+      const startTime = performance.now();
+      const check = () => {
+        if (this.cancelFlag) { resolve(); return; }
+        if (this.renderedFrames - startFrame >= minFrames && performance.now() - startTime >= minMs) {
+          resolve();
+          return;
+        }
+        this.frameWaiters.push(check);
+      };
+      this.frameWaiters.push(check);
+    });
   }
 
   /** Called once per frame from the main loop while running; positions camera deterministically and records draw counts. */
@@ -252,13 +303,20 @@ export class BenchmarkRunner {
     }
   }
 
-  /** Called after rendering each frame while running to accumulate draw/triangle counts during measurement windows. */
+  /** Called after rendering each frame while running to advance frame-based waits and accumulate draw counts. */
   afterRender(): void {
-    if (!this.running || !this.measuring) return;
-    const st = this.hooks.getDrawStats();
-    this.drawsAcc += st.draws;
-    this.trisAcc += st.tris;
-    this.sampleFrames++;
+    if (!this.running) return;
+    this.renderedFrames++;
+    if (this.measuring) {
+      const st = this.hooks.getDrawStats();
+      this.drawsAcc += st.draws;
+      this.trisAcc += st.tris;
+      this.sampleFrames++;
+    }
+    if (this.frameWaiters.length) {
+      const waiters = this.frameWaiters.splice(0);
+      for (const w of waiters) w();
+    }
   }
 
   async run(scenarios: BenchScenario[] = BENCH_SCENARIOS): Promise<BenchReport | null> {
@@ -273,7 +331,6 @@ export class BenchmarkRunner {
     this.cancelFlag = false;
     controls.enabled = false;
     const rows: BenchRow[] = [];
-    const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
     try {
       for (let i = 0; i < scenarios.length; i++) {
@@ -298,7 +355,7 @@ export class BenchmarkRunner {
         this.poseStart = performance.now();
         this.poseDuration = sc.warmMs;
         this.measuring = false;
-        await sleep(sc.warmMs);
+        await this.waitWarmup(sc.warmFrames, sc.warmMs);
         if (this.cancelFlag) break;
 
         this.status = `[${i + 1}/${scenarios.length}] ${sc.label} — measuring…`;
@@ -311,7 +368,7 @@ export class BenchmarkRunner {
         this.sampleFrames = 0;
         this.measuring = true;
         const cap = diag.beginCapture();
-        await sleep(sc.measureMs);
+        await this.waitMeasure(sc.measureMs);
         this.measuring = false;
         const snap = diag.endCapture(cap);
         if (this.cancelFlag) break;

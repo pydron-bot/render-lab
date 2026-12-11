@@ -25,7 +25,7 @@ interface Agg { gpu: number; gpuFrames: Set<string>; cpu: number; draws: number;
 export interface PassRow { label: string; gpu: number | null; cpu: number; draws: number; tris: number; calls: number }
 interface Window { frames: number; frameMs: number[]; cpu: number; cpuLogic: number; gpuTotals: number[] }
 interface SweepRow { key: string; from: string; to: string; frameMs: number; p95: number; cpu: number; gpu: number | null }
-export interface CaptureHandle { win: Window; agg: Map<string, Agg> }
+export interface CaptureHandle { win: Window; agg: Map<string, Agg>; uids: Set<string> }
 export interface CaptureResult extends Window { passes: PassRow[] }
 
 /** Node names for the label chain. */
@@ -136,6 +136,7 @@ export class Diagnostics extends THREE.InspectorBase {
     }
     const label = `${section} › ${what}`;
     this.uidLabel.set(uid, label);
+    this.capture?.uids.add(uid);
     const info = this.r.info.render;
     this.open.push({ uid, label, t0: performance.now(), draws0: info.drawCalls, tris0: info.triangles, childCpu: 0, childDraws: 0, childTris: 0 });
   }
@@ -193,7 +194,7 @@ export class Diagnostics extends THREE.InspectorBase {
 
   /** Start a dedicated measurement window (used by benchmark mode) capturing frames and per-pass breakdown. */
   beginCapture(): CaptureHandle {
-    const h: CaptureHandle = { win: { frames: 0, frameMs: [], cpu: 0, cpuLogic: 0, gpuTotals: [] }, agg: new Map() };
+    const h: CaptureHandle = { win: { frames: 0, frameMs: [], cpu: 0, cpuLogic: 0, gpuTotals: [] }, agg: new Map(), uids: new Set() };
     this.capture = h;
     return h;
   }
@@ -227,7 +228,7 @@ export class Diagnostics extends THREE.InspectorBase {
       const a = this.aggFor(label);
       a.gpu += ms;
       a.gpuFrames.add(frameTag);
-      if (this.capture) {
+      if (this.capture && this.capture.uids.has(uid)) {
         const ca = this.aggForMap(this.capture.agg, label);
         ca.gpu += ms;
         ca.gpuFrames.add(frameTag);

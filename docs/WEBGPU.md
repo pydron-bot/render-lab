@@ -37,7 +37,7 @@ Why now, in brief (the longer case is in [NATURE.md § WebGPU](NATURE.md#webgpu)
 2. ✅ **Feature layer as node materials** (done; see [Stage 2 results](#stage-2-results-feature-layer)). Rewrite `shaderfx.ts` around node slots; port grass wind, impostor lighting, plaza parallax and wetness, world occlusion and mud. Show → shader features works again.
 3. ✅ **Post chain** (done; see [Stage 3 results](#stage-3-results-post-chain)). `RenderPipeline` with MRT. three's nodes for GTAO, SSR (with our reflectivity mask), TRAA, SMAA/FXAA, DoF, motion blur, god rays; our own fog, grade, lens and depth view in TSL; energy-conserving and threshold bloom; the NaN/inf clamp. Debug views (wireframe, normals, depth, AO only).
 4. ✅ **Our own effects** (done; see [Stage 4 results](#stage-4-results-our-own-effects)). Volumetric light (both qualities) with the history module, Show → history length, blue noise, GPU timing per section.
-5. **Clean-up and release (0.6.0).** Delete the GLSL paths, update the README layout table, changelog, and the ⓘ texts that mention WebGL. Measure both backends on one machine and note the numbers here.
+5. ✅ **Clean-up and release (0.6.0)** (done; see [Stage 5 results](#stage-5-results-clean-up-performance-and-release-060)). Delete the GLSL paths, update the README layout table, changelog, and the ⓘ texts that mention WebGL. Measure on real hardware and note the numbers here.
 
 Then the Nature plan resumes at **Batch A, written in TSL from the start**: wave cascades and the boat's wake as compute passes, and A1 judged against three's `SSRNode` (which may already cover the jittered, refined trace; the fallback chain and fail-dark are ours to add).
 
@@ -156,4 +156,26 @@ Done: volumetric light in TSL (`volumetric.ts`), at both qualities, with the his
 **Diagnostics** (Settings → Diagnostics, or `?diag`), added for the performance gap reported on desktop and phone (35–50 fps on High where v0.5.0 held 60 on Ultra). It is an inspector on the renderer (three's `renderer.inspector` hook), told about every render pass with the id its GPU time is stored under. Per pass it records who asked for it (the innermost node running `updateBefore()`: the scene pass, the pre-pass, a shadow map and the pass it was for, the water mirror, bloom, GTAO…), the CPU time spent issuing it, its draws and triangles (nested passes subtracted) and its GPU time. These are rolled up over 2 s windows with the frame-time spread, pipeline compiles, the adapter and the feature level. "Run sweep" turns each costly setting off in turn (2.5 s warm-up, 3 s measured) and ranks what each saves. "Copy report" puts it all on the clipboard as text plus JSON. This is how the double shadows were found. The rest of the gap needs a report from a real GPU, since SwiftShader's timings say nothing about one.
 
 **Phones:** the top bar no longer runs off the screen. The presets and the settings button share the first row, the backend and a short line of stats (fps, ms, cpu, gpu) the second; tapping the stats shows the rest. The page covers the notch area (`viewport-fit=cover`) with the bar and panel inset from it. In landscape the panel opens at the side rather than as a short sheet.
+
+## Stage 5 results (clean-up, performance and release 0.6.0)
+
+Done: deleted the unused WebGL/GLSL files (`post-webgl.ts`, old `bloom.ts` and `history.ts`, `BLUE_NOISE_GLSL`), renamed `bloom-node.ts` → `bloom.ts` and `history-node.ts` → `history.ts`, removed `PORT_PENDING` / `PORT_NOTES` UI scaffolding, folded the updated descriptions into `features.ts`, updated `README.md`, `CHANGELOG.md`, `docs/PLAN.md`, and bumped `package.json` to `0.6.0`.
+
+**Performance tuning (from real-GPU Diagnostics on NVIDIA Blackwell, WebGPU `core`, Ultra @ `2090×1415`):**
+Before tuning, Ultra ran at 39 fps (`24.3 ms`, `p95 28.7 ms`, `max 77.0 ms`), heavily CPU-bound (`23.5 ms` CPU vs `10.9 ms` GPU) across ~903 actual draw calls/frame. Root causes found and fixed:
+- *CSM cascades 0 & 1 rendered 3× per frame*: `VolShadow`'s `MeshBasicNodeMaterial` had `lights = true` (three r186 default), triggering live shadow passes in `pre`, and `water.onBeforeRender` did not hold shadows for `WaterMesh`'s `virtualCamera`. Setting `depthOnly.lights = false` and sharing `holdShadows()` across `prePass`, `water`, `volumetric`, and `probe` eliminated both duplicate shadow passes.
+- *Draw calls*: raised grass chunk size `8 m → 24 m`, hid grass in the water mirror and volumetric sun depth map, and merged static stonework (41 → 1), lamp poles (6 → 1), lamp heads (6 → 1) and wooden wheel parts (8 → 1).
+- *GPU passes*: pre-baked 29-tap top-down world occlusion once into a 2D map (1 tap/pixel, skipped when off); set `SSRNode` and `GTAONode` to `resolutionScale = 0.5`; removed the `0.004` dry-plaza SSR floor; added a 25–35 m distance fade on plaza POM; switched `prePass` to unlit depth-only when normals/SSR are off; skipped `EnergyBloomNode`'s full-res copy pass when the input is already texture-backed; stopped rebuilding the post pipeline on `resize()` and collapsed `applyAll()` to a single rebuild.
+
+| Metric (Ultra @ `2090×1415`, Blackwell WebGPU) | Before | After |
+| --- | ---: | ---: |
+| Frame time / FPS | `24.3 ms` (39 fps, 4/83 slow) | **`16.7 ms` (60 fps locked, 0/120 slow)** |
+| CPU (render) | `23.5 ms` (`23.4 ms`) | **`10.4 ms` (`10.2 ms`)** |
+| GPU | `10.9 ms` | **`6.6 ms`** |
+| Total draws (incl. `VolShadow`) | ~903 | **`219`** |
+| `SSRNode` / `GTAONode` GPU | `3.9 ms` / `1.7 ms` | **`0.8–1.2 ms` / `0.4–0.5 ms`** |
+
+**Benchmark mode** (`src/benchmark.ts`, `?bench` or Diagnostics → Run benchmark): 7 deterministic preset/camera/time scenarios with frame-count warm-up (so preset-switch shader compiles don't pollute measurements), isolated per-capture GPU timestamps, Copy report (text + JSON), and localStorage baseline comparison.
+
+**Release bundle size:** 1,181 kB (gzip 362 kB) for v0.6.0 (including Diagnostics and Benchmark mode).
 

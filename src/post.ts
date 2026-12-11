@@ -22,7 +22,7 @@ import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
 import { smaa } from 'three/examples/jsm/tsl/display/SMAANode.js';
 import { fxaa } from 'three/examples/jsm/tsl/display/FXAANode.js';
 import type { Settings } from './features';
-import { EnergyBloomNode } from './bloom-node';
+import { EnergyBloomNode } from './bloom';
 import { holdShadows, NO_DEPTH } from './world';
 import { advanceBlueNoise } from './bluenoise';
 import { VolShadow, VolumetricLightNode, volumetricFull, type VolUniforms } from './volumetric';

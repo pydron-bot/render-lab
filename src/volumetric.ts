@@ -16,7 +16,7 @@ import {
   uniform, vec3, vec4,
 } from 'three/tsl';
 import { blueNoiseNode } from './bluenoise';
-import { TemporalHistory } from './history-node';
+import { TemporalHistory } from './history';
 import { holdShadows } from './world';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */

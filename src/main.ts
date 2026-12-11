@@ -5,7 +5,7 @@ import { BenchmarkRunner } from './benchmark';
 import './gpu-leaks';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
-import { DEFAULTS, PRESETS, isPending, type Settings } from './features';
+import { DEFAULTS, PRESETS, type Settings } from './features';
 import { buildWorld, heightAt, NO_DEPTH, TRANSMISSIVE, PLAZA_HALF, PLAZA_TOP } from './world';
 import { buildForest } from './trees';
 import { buildGrass } from './grass';
@@ -175,7 +175,7 @@ const TONE: Record<string, THREE.ToneMapping> = {
 };
 const maxAniso = renderer.getMaxAnisotropy();
 
-/** Push one setting into the scene. Settings still waiting for the WebGPU port (PORT_PENDING) are kept but not applied. */
+/** Push one setting into the scene. */
 function apply(key: string): void {
   const v = s[key];
   const sc = world.showcase;
@@ -449,7 +449,7 @@ function frame(): void {
   const hour = Number(s.hour);
   world.update(dt, time, camera, hour, { flowClouds: true });
   mud.update(dt, Number(s.rain));
-  world.flare.visible = world.flare.visible && !!s.flare && (s.view === 'final' || s.view === 'shader features' || isPending(s, 'view'));
+  world.flare.visible = world.flare.visible && !!s.flare && (s.view === 'final' || s.view === 'shader features');
   forest.update(camera, { instancing: !!s.instancing, lod: !!s.lod, impostors: !!s.impostors, lodColours: !!s.lodColours, culling: !!s.culling });
   grass.update(camera, { density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling, wind: !!s.windAnim, windStrength: Number(s.wind), time });
 

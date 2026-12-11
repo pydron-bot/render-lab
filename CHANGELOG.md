@@ -4,40 +4,23 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
-## Unreleased: WebGPU port (ships as 0.6.0)
-The [WebGPU plan](docs/WEBGPU.md), stage by stage. The version stays at 0.5.0 until the port is complete.
+## 0.6.0 — 2026-12-11
+Complete port from `WebGLRenderer` + GLSL to three.js's `WebGPURenderer` + TSL (with automatic WebGL 2 fallback; see [docs/WEBGPU.md](docs/WEBGPU.md)).
 
-**Stage 1: renderer and scene.**
-- **`WebGPURenderer`**, on WebGPU where the browser has it and on its built-in WebGL 2 backend elsewhere. `?backend=webgl` forces the WebGL 2 backend for comparison. The top bar shows which one is running (blue WebGPU, yellow WebGL 2).
-- Every material is its node version. The sky, water and lens flare are three's node versions of the same objects (`SkyMesh`, `WaterMesh`, `LensflareMesh`), and CSM is `CSMShadowNode`. The probe, lamp shadows (off / one live / all baked / all live, with sizes by distance) and the staggered cascades work as before.
-- A short "Starting the renderer… / Compiling shaders…" message while start-up compiles every pipeline ahead of the first frame.
-- **Not ported yet, greyed out in the panel** with the stage that brings them back (your settings are kept): wetness, wind, mud, parallax and world occlusion (stage 2, now back); AO, fog, god rays, bloom, SSR, DoF, motion blur, grade, lens, FXAA / SMAA / TAA and the debug views (stage 3, now back); volumetric light (stage 4, now back). GPU time shows the frame total only; the per-section breakdown returns in stage 4.
-- Differences from v0.5.0, noted in the ⓘ texts: the clouds and the water's waves move on the renderer's clock, so pausing time no longer stops them, and the water's mirror image is half the screen's resolution rather than 512 × 512. The water's mirror image now shows the sky (v0.5.0's lake reflected the hills on black). The glass sphere and the bubble are left out of it and out of the reflection probe (on the node renderer, drawing them into those as well broke the screen copy they refract and blacked out the water).
-- Lambert and Phong materials (grass, and every surface with PBR off) take the sky's light as before through a small environment node (`skylight.ts`). Their node versions treat the sky only as a reflection, which left the grass black.
+**Highlights & stage 5 (performance, benchmark mode, clean-up):**
+- **WebGPU everywhere with WebGL 2 fallback:** single TSL codebase compiling to WGSL on WebGPU and GLSL on WebGL 2 (`?backend=webgl` forces the fallback; top bar badge shows the active backend).
+- **Major CPU & GPU performance optimizations** (on desktop Blackwell WebGPU Ultra @ `2090×1415`: **39 → 60 fps locked**, CPU **23.5 → 10.4 ms**, GPU **10.9 → 6.6 ms**, draws **~903 → 219**):
+  - Fixed triple-rendered CSM cascades (`VolShadow` unlit `depthOnly` no longer triggers live shadow maps; `WaterMesh` holds live shadows while drawing its mirror; `probe.ts` uses the cached shadow holder).
+  - Consolidated grass chunks (`8 m → 24 m`) and skipped grass in the water mirror and volumetric sun depth map; merged 41 static stone meshes, 6 lamp poles, 6 lamp heads, and 8 wooden wheel parts by material.
+  - Pre-baked 29-tap top-down world occlusion once at startup into a 2D texture (1 lookup per ground pixel, skipped when toggled off); ran GTAO and SSR at half resolution (`0.5×`) and removed the dry-plaza SSR reflectivity floor; added distance fade to plaza POM; skipped full-res bloom copy when input is already texture-backed; stopped tearing down the post chain on `resize()` / dynamic resolution and collapsed preset changes to a single post-chain rebuild.
+- **Deterministic benchmark mode** (`src/benchmark.ts`): Settings → Benchmark, Diagnostics → Run benchmark, `?bench` in the URL, or `td.bench()`. Runs 7 fixed preset/camera/time scenarios with frame-based warm-up and isolated GPU timestamps, reports avg FPS, 1% low, p95, max, CPU/GPU/draws and top passes, and supports saving/diffing a localStorage baseline.
+- **Clean-up:** removed the unused WebGL/GLSL post, bloom, history and blue-noise code (`post-webgl.ts`, old `bloom.ts` and `history.ts`), renamed `bloom-node.ts` → `bloom.ts` and `history-node.ts` → `history.ts`, removed port-pending UI scaffolding, and updated all ⓘ texts and README layout.
 
-**Stage 2: the shader feature layer on node materials.**
-- `shaderfx.ts` composes features from node-material slots (colour, normal, roughness, position, AO, output) instead of GLSL hooks.
-- Back on both backends: grass wind, plaza parallax and wetness, top-down world occlusion (and Show → world occlusion), deformable mud, and the impostors' lighting. Wetness, Wind, Vertex animation, Top-down world occlusion, Deformable mud and Parallax occlusion are no longer greyed out.
-- **Show → shader features** works again. It lists each extended material, its features and the slots they fill, with a link that logs the WGSL or GLSL three built for it.
-- The puddles show only the probe and the sky until SSR returns in stage 3.
-
-**Stage 3: the post chain.**
-- `post.ts` is a `RenderPipeline` on both backends. three's nodes do GTAO (denoised), SSR, TRAA, depth of field, threshold bloom, SMAA and FXAA. Fog, god rays, motion blur, grade, lens, the depth view, the NaN/inf clamp and the energy-conserving bloom are written in TSL.
-- Back on both backends: every effect but volumetric light, and the wireframe, normals, depth and AO only views. Only volumetric light, its quality and Show → history length are still greyed out (stage 4).
-- **SSR follows the reflectivity mask** (puddles, wet stone, the knot), now a node on each material. v0.5.0 ignored it and reflected on dry stone too.
-- GTAO no longer draws dark specks around the dust and stars: normals come from a pre-pass that skips them.
-- Wireframe and normals views work with SSR on (broken in v0.5.0). Normals shows the lighting's own normals (normal maps, grass blades).
-- Motion blur follows the velocity buffer, so moving objects blur too. TAA keeps accumulating while the camera moves.
-- Threshold bloom runs at quarter resolution so the lamps glow as before. The neon ring's halo is narrower than in v0.5.0.
-
-**Stage 4: our own effects.**
-- **Volumetric light** is back on both backends, at both qualities: full res every frame, or half res with history (the history module, now on node materials). Show → history length works again. Nothing in the panel is greyed out any more.
-- **GPU time per section** (pre / main / env): click or tap the stats in the top bar.
-- **Diagnostics** (Settings → Diagnostics, or `?diag`): GPU time, CPU time, draws and triangles for every render pass, named by what drew it. Also frame-time spread, pipeline compiles and the GPU adapter. A sweep turns each costly setting off in turn and measures what it saves on your machine. "Copy report" gives text to paste into an issue.
-- **Faster:** every shadow map was drawn twice a frame (once more for the normals pre-pass). Now once.
-- **Fix:** the water's waves moved 1.7× too fast (back to v0.5.0's speed).
-- **Fix:** memory. The node renderer kept a whole shader builder for every lamp-lit material (1.5 GB of heap at Ultra, now ~160 MB), compiled a separate shader for every material under CSM (259 programs at Ultra, now 81), and leaked textures and shaders on every setting change, so the tab crashed after a few. All three are fixed.
-- **Phones:** the top bar fits. The presets and settings button are on one row; the backend and a short line of stats are on the next (tap for more). The page fills the notch area with the controls inset from it. In landscape the settings open at the side.
+**Stages 1–4 summary:**
+- **Stage 1 (renderer & scene):** `WebGPURenderer`, node materials, `SkyMesh`, `WaterMesh`, `LensflareMesh`, `CSMShadowNode`, `skylight.ts` irradiance for Lambert/Phong, async start-up shader compilation.
+- **Stage 2 (feature layer):** `shaderfx.ts` on node-material slots (`position`, `color`, `normal`, `roughness`, `ao`, `output`) with grass wind, impostor lighting, plaza parallax & wetness, world occlusion, deformable mud, and Show → shader features.
+- **Stage 3 (post chain):** `RenderPipeline` with MRT, pre-pass normals + reflectivity mask, three's GTAO (denoised), SSR, TRAA, DoF, threshold bloom, SMAA/FXAA, and TSL fog, god rays, motion blur, grade, lens, NaN/inf clamp and energy-conserving bloom.
+- **Stage 4 (our own effects, diagnostics & memory):** TSL volumetric light (full-res and half-res + `TemporalHistory`), blue noise, per-section GPU timing, per-pass Diagnostics (`?diag`) + setting sweep, phone top-bar/panel layout, and fixes for three r186 shader-builder / CSM / texture leaks (`gpu-leaks.ts`).
 
 ## 0.5.0 — 2026-12-11
 Nature plan Batch 0: foundations for the batches after it.
