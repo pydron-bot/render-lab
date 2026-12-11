@@ -5,8 +5,8 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  abs, attribute, cameraPosition, clamp, Discard, dot, float, Fn, length, max, mix,
-  normalize, positionWorld, pow, screenCoordinate, select, sin, smoothstep, texture, uniform, uv, vec2, vec3, vec4,
+  abs, attribute, cameraPosition, cameraViewMatrix, clamp, cross, Discard, dot, float, Fn, length, log2, max, mix,
+  normalWorldGeometry, normalize, positionWorld, pow, screenCoordinate, select, sin, smoothstep, texture, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { heightAt, LAKE, NO_DEPTH, PLAZA_HALF, streamInfoAt } from './world';
@@ -15,78 +15,12 @@ import { TOPDOWN } from './topdown';
 import { fx } from './shaderfx';
 import { bayer4, buildOctImpostor, type OctImpostor } from './impostor';
 import type { WindField } from './wind';
+import type { PbrLibrary } from './pbr-textures';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 export type Season = 'Summer' | 'Autumn' | 'Winter' | 'Spring';
-
-/** Procedurally bake a 256² mip-flooded alpha-tested multi-leaf cluster card texture (used by broadleaf crowns). */
-function makeLeafClusterTex(): THREE.DataTexture {
-  const S = 256;
-  const data = new Uint8Array(S * S * 4);
-  // Pre-fill background RGB with leaf-green bleed colour (alpha = 0) so mipmaps never produce black halos!
-  for (let i = 0; i < S * S; i++) {
-    data[i * 4] = 88;
-    data[i * 4 + 1] = 128;
-    data[i * 4 + 2] = 52;
-    data[i * 4 + 3] = 0;
-  }
-  // Draw ~22 overlapping organic maple/birch leaf ovals radiating from twig centre.
-  const leaves: { cx: number; cy: number; rx: number; ry: number; ang: number; shade: number }[] = [];
-  for (let k = 0; k < 24; k++) {
-    const a = (k / 24) * Math.PI * 2 + (hash2(k, 3) - 0.5) * 0.45;
-    const r = 0.08 + hash2(k, 7) * 0.28;
-    leaves.push({
-      cx: 0.5 + Math.cos(a) * r,
-      cy: 0.5 + Math.sin(a) * r,
-      rx: 0.11 + hash2(k, 11) * 0.07,
-      ry: 0.07 + hash2(k, 13) * 0.05,
-      ang: a + (hash2(k, 17) - 0.5) * 0.6,
-      shade: 0.72 + hash2(k, 19) * 0.45,
-    });
-  }
-  for (let y = 0; y < S; y++) {
-    const py = (y + 0.5) / S;
-    for (let x = 0; x < S; x++) {
-      const px = (x + 0.5) / S;
-      let cov = 0;
-      let shade = 0.9;
-      for (const lf of leaves) {
-        const dx = px - lf.cx, dy = py - lf.cy;
-        const c = Math.cos(lf.ang), s = Math.sin(lf.ang);
-        const lx = (dx * c + dy * s) / lf.rx;
-        const ly = (-dx * s + dy * c) / lf.ry;
-        // Slight pointed tip & organic lobe.
-        const d2 = lx * lx + ly * ly * (1 + 0.25 * lx);
-        if (d2 < 1.0) {
-          const edge = Math.min(1, (1.0 - d2) * 3.8);
-          if (edge > cov) {
-            cov = edge;
-            // Subtle central leaf vein brightening
-            const vein = Math.max(0, 1 - Math.abs(ly) * 6) * 0.14;
-            shade = lf.shade + vein;
-          }
-        }
-      }
-      if (cov > 0.01) {
-        const idx = (y * S + x) * 4;
-        data[idx] = Math.min(255, Math.round(96 * shade));
-        data[idx + 1] = Math.min(255, Math.round(142 * shade));
-        data[idx + 2] = Math.min(255, Math.round(56 * shade));
-        data[idx + 3] = Math.min(255, Math.round(cov * 255));
-      }
-    }
-  }
-  const tex = new THREE.DataTexture(data, S, S, THREE.RGBAFormat, THREE.UnsignedByteType);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  tex.minFilter = THREE.LinearMipmapLinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.generateMipmaps = true;
-  tex.needsUpdate = true;
-  tex.name = 'broadleaf: leaf cluster';
-  return tex;
-}
 
 /** Paint colour + aFoliage(leafMask, trunkBend, branchBend, crownAO) onto any part geometry before merging. */
 function tagPart(
@@ -146,15 +80,24 @@ function tagPart(
   return g;
 }
 
+/** Scale existing geometry UVs cleanly before merging. */
+function scaleUv(g: THREE.BufferGeometry, sx: number, sy: number): void {
+  const u = g.attributes.uv as THREE.BufferAttribute | undefined;
+  if (!u) return;
+  for (let i = 0; i < u.count; i++) u.setXY(i, u.getX(i) * sx, u.getY(i) * sy);
+}
+
 /** Species 0: Alpine conifer with tapered grooved bark trunk & tiered organic drooping needle whorls. */
 function buildConifer(detail: 0 | 1): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const bark = new THREE.Color(0x4a3425);
-  const needles = [new THREE.Color(0x1e3c20), new THREE.Color(0x234627), new THREE.Color(0x29522e), new THREE.Color(0x315d34), new THREE.Color(0x39683b)];
+  // Neutral-warm multipliers tuned so Nano Banana bark & spruce bough textures match deep alpine pine tones 1:1 with impostors.
+  const bark = new THREE.Color(0xc2b2a2);
+  const needles = [new THREE.Color(0x6c8a66), new THREE.Color(0x769670), new THREE.Color(0x82a47a), new THREE.Color(0x8eb286), new THREE.Color(0x98bc90)];
 
   const trunk = new THREE.CylinderGeometry(0.08, 0.26, 6.2, detail === 0 ? 8 : 5, 1, true);
   trunk.translate(0, 3.1, 0);
-  parts.push(tagPart(trunk, bark, 0.22, 0, 10.5, 5.5, 2.5));
+  scaleUv(trunk, 2.0, 4.5);
+  parts.push(tagPart(trunk, bark, 0.16, 0, 10.5, 5.5, 2.5, true));
   trunk.dispose();
 
   const tiers = detail === 0 ? 5 : 2;
@@ -179,7 +122,8 @@ function buildConifer(detail: 0 | 1): THREE.BufferGeometry {
     }
     cone.translate(0, yBase + h * 0.5, 0);
     cone.computeVertexNormals();
-    parts.push(tagPart(cone, needles[Math.min(needles.length - 1, detail === 0 ? i : i * 2 + 1)], 0.25, 1, 10.5, 5.5, 2.5));
+    scaleUv(cone, Math.max(2.2, r * 2.15), Math.max(1.4, h * 1.05));
+    parts.push(tagPart(cone, needles[Math.min(needles.length - 1, detail === 0 ? i : i * 2 + 1)], 0.20, 1, 10.5, 5.5, 2.5, true));
     cone.dispose();
   }
   const merged = mergeGeometries(parts)!;
@@ -190,8 +134,8 @@ function buildConifer(detail: 0 | 1): THREE.BufferGeometry {
 /** Species 1: Broadleaf birch/maple with recursive L-system branching trunk & alpha-tested leaf cluster cards. */
 function buildBroadleaf(detail: 0 | 1): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  const barkCol = new THREE.Color(0x5b4a3c);
-  const leafCols = [new THREE.Color(0x5a8c3c), new THREE.Color(0x6b9e42), new THREE.Color(0x7aad4a), new THREE.Color(0x4d7d34)];
+  const barkCol = new THREE.Color(0xd2c2b2);
+  const leafCols = [new THREE.Color(0xd8e8c8), new THREE.Color(0xe6f2d4), new THREE.Color(0xcce2bc), new THREE.Color(0xd2e4c2)];
 
   // Helper to add a tapered branch cylinder from `a` to `b`.
   const addBranch = (a: THREE.Vector3, b: THREE.Vector3, r0: number, r1: number, segs: number) => {
@@ -199,10 +143,11 @@ function buildBroadleaf(detail: 0 | 1): THREE.BufferGeometry {
     const len = dir.length();
     const cyl = new THREE.CylinderGeometry(r1, r0, len, segs, 1, false);
     cyl.translate(0, len * 0.5, 0);
+    scaleUv(cyl, Math.max(1, r0 * 7), Math.max(1, len * 0.9));
     const q = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.clone().normalize());
     cyl.applyQuaternion(q);
     cyl.translate(a.x, a.y, a.z);
-    parts.push(tagPart(cyl, barkCol, 0.18, 0, 9.2, 5.8, 3.2));
+    parts.push(tagPart(cyl, barkCol, 0.14, 0, 9.2, 5.8, 3.2, true));
     cyl.dispose();
   };
 
@@ -311,9 +256,13 @@ const SEASON_CFG: Record<Season, { conifer: number; broadleaf: number; leafPrese
   Winter: { conifer: 0xb0c8d4, broadleaf: 0xc2b298, leafPresence: 0.0 },
 };
 
-export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Forest {
-  const leafTex = makeLeafClusterTex();
+export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr: PbrLibrary): Forest {
+  const leafTex = pbr.broadleafCard;
   const leafTexNode = texture(leafTex);
+  const barkAlbNode = texture(pbr.bark.albedo);
+  const barkNrmNode = texture(pbr.bark.normal);
+  const coniferAlbNode = texture(pbr.coniferBough.albedo);
+  const coniferNrmNode = texture(pbr.coniferBough.normal);
 
   const conifer0 = buildConifer(0), conifer1 = buildConifer(1);
   const broad0 = buildBroadleaf(0), broad1 = buildBroadleaf(1);
@@ -397,14 +346,14 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
     cells.push({ sphere, indices });
   }
 
-  // ---- Build 8×8 Hemi-Octahedral Impostors for both species (B4)
+  // ---- Build 8×8 Hemi-Octahedral Impostors for both species (B4) using photographic bark & foliage maps
   const impostors: [OctImpostor, OctImpostor] = [
     buildOctImpostor({
-      name: 'conifer', sourceGeo: conifer0, leafMap: null,
-      radius: 5.5, centerY: 5.1, bleedColor: 0x264b2a, wind, maxInstances: Math.max(1, maxPerSpecies[0]), deciduous: false,
+      name: 'conifer', sourceGeo: conifer0, leafMap: null, barkMap: pbr.bark.albedo, foliageMap: pbr.coniferBough.albedo,
+      radius: 5.5, centerY: 5.1, bleedColor: 0x2a4d2c, wind, maxInstances: Math.max(1, maxPerSpecies[0]), deciduous: false,
     }),
     buildOctImpostor({
-      name: 'broadleaf', sourceGeo: broad0, leafMap: leafTex,
+      name: 'broadleaf', sourceGeo: broad0, leafMap: leafTex, barkMap: pbr.bark.albedo, foliageMap: null,
       radius: 5.2, centerY: 4.9, bleedColor: 0x5c8b3d, wind, maxInstances: Math.max(1, maxPerSpecies[1]), deciduous: true,
     }),
   ];
@@ -446,13 +395,20 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
       },
     });
 
-    // B1/B2/B5: Seasonal palette, alpha-tested leaf cards & winter leaf drop, Bayer LOD dither, crown AO & backlit SSS.
+    // B1/B2/B5: Photorealistic bark/bough/leaf maps, seasonal palette, winter leaf drop, Bayer LOD dither, crown AO & backlit SSS.
     fx(mat).add({
       id: 'foliage-lit',
       slots: {
         color: (prev) => Fn(() => {
           const isLeaf = aFol.x.greaterThan(0.5);
-          const cardSample = isBroad ? leafTexNode.sample(uv()) : vec4(1);
+          const camDist = length(cameraPosition.sub(positionWorld));
+          const mip = clamp(log2(max(camDist.mul(0.035), 1.0)), 0.0, 2.2);
+          const u = uv();
+          // Sample textures with explicit distance mip so WGSL control flow stays 100% uniform across Discard.
+          const barkRgb = barkAlbNode.sample(u).level(mip).rgb;
+          const cardSample = isBroad
+            ? leafTexNode.sample(u).level(mip)
+            : vec4(coniferAlbNode.sample(u).level(mip).rgb, 1.0);
 
           // Strictly complementary Bayer 4×4 dither for smooth LOD cross-fade:
           // fade >= 0 (fading in, weight f) drops thr >= f (keeps thr < f); fade < 0 (fading out, -f) drops thr < f (keeps thr >= f).
@@ -463,21 +419,40 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
 
           // Winter leaf drop + alpha test on broadleaf leaf cards (wood bark stays intact in Winter!).
           const winterDrop = isBroad
-            ? isLeaf.and(uLeafPresence.lessThan(0.05).or(cardSample.a.lessThan(mix(float(0.95), float(0.40), uLeafPresence))))
+            ? isLeaf.and(uLeafPresence.lessThan(0.05).or(cardSample.a.lessThan(mix(float(0.95), float(0.38), uLeafPresence))))
             : float(0).greaterThan(1);
           Discard(dropLod.or(winterDrop));
 
           // Seasonal foliage palette: vivid gold/orange/crimson per-tree variety on broadleaf maples in Autumn.
-          const autumnCol = mix(vec3(1.15, 0.72, 0.16), vec3(0.92, 0.28, 0.14), aMeta.w);
+          const autumnCol = mix(vec3(1.18, 0.72, 0.16), vec3(0.96, 0.28, 0.14), aMeta.w);
           const seasonMul = isBroad
             ? mix(tintU.rgb, autumnCol, uBroadAutumn)
-            : tintU.rgb.mul(mix(vec3(0.92, 0.96, 0.92), vec3(1.06, 1.04, 0.96), aMeta.w));
-          const baseRgb = select(isLeaf, prev.rgb.mul(cardSample.rgb).mul(seasonMul), prev.rgb);
+            : tintU.rgb.mul(mix(vec3(0.88, 0.94, 0.88), vec3(1.12, 1.08, 0.96), aMeta.w));
+          const leafCol = prev.rgb.mul(cardSample.rgb).mul(seasonMul).mul(1.18);
+          const woodCol = prev.rgb.mul(barkRgb).mul(1.12);
+          const baseRgb = select(isLeaf, leafCol, woodCol);
 
           // Show → LOD colours (LOD0 green, LOD1 yellow, active dither blend band bright cyan).
           const inBlend = fadeAbs.lessThan(0.99);
           const dbg = select(inBlend, vec3(0.15, 0.92, 0.98), vec3(lodCol.r, lodCol.g, lodCol.b));
           return vec4(mix(baseRgb, dbg, uLodDebug), 1);
+        })(),
+        normal: () => Fn(() => {
+          const isLeaf = aFol.x.greaterThan(0.5);
+          const camDist = length(cameraPosition.sub(positionWorld));
+          const nFade = float(1.0).sub(smoothstep(24.0, 58.0, camDist));
+          const mip = clamp(log2(max(camDist.mul(0.035), 1.0)), 0.0, 2.0);
+          const u = uv();
+          const bN = barkNrmNode.sample(u).level(mip).xy.mul(2.0).sub(1.0);
+          const fN = isBroad ? vec2(0.0) : coniferNrmNode.sample(u).level(mip).xy.mul(2.0).sub(1.0);
+          const nXY = select(isLeaf, fN.mul(0.55), bN.mul(0.85)).mul(nFade);
+          // Orthonormal cylindrical tangent frame built from normalWorldGeometry (never normalWorld!).
+          const Nw = normalWorldGeometry;
+          const upRef = select(abs(Nw.y).greaterThan(0.92), vec3(1, 0, 0), vec3(0, 1, 0));
+          const T = normalize(cross(upRef, Nw));
+          const B = cross(Nw, T);
+          const pertW = normalize(Nw.add(T.mul(nXY.x)).add(B.mul(nXY.y)));
+          return normalize(cameraViewMatrix.mul(vec4(pertW, 0)).xyz);
         })(),
         ao: (prev) => prev.mul(aFol.w),
         // B2: Energy-conserving thin-slab backlit translucency (sunlit needles & leaves glow toward the dusk sun).
@@ -558,6 +533,8 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
   const order = new Int32Array(N);
   const d2Arr = new Float32Array(N);
   let baked = false;
+  let needRebake = false;
+  pbr.ready.then(() => { needRebake = true; });
 
   return {
     group,
@@ -566,13 +543,15 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
       lod1Meshes[0].mat, lod1Meshes[1].mat,
       impostors[0].material, impostors[1].material,
     ],
-    // Keep impostor RenderTargetTextures out of world.textures so anisotropy/mipmap toggles never touch them.
-    textures: [leafTex],
+    // Textures are owned and managed in pbr.allTextures; keep impostor RenderTargetTextures separate.
+    textures: [],
     update(camera, o) {
-      if (!baked) {
+      if (!baked || needRebake) {
+        const force = baked && needRebake;
         baked = true;
-        impostors[0].bake(renderer);
-        impostors[1].bake(renderer);
+        needRebake = false;
+        impostors[0].bake(renderer, force);
+        impostors[1].bake(renderer, force);
       }
 
       // Update per-frame lighting, wind & season uniforms.
@@ -743,7 +722,6 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
     dispose() {
       conifer0.dispose(); conifer1.dispose();
       broad0.dispose(); broad1.dispose();
-      leafTex.dispose();
       for (const l of lod0Meshes) { l.mesh.geometry.dispose(); l.mat.dispose(); }
       for (const l of lod1Meshes) { l.mesh.geometry.dispose(); l.mat.dispose(); }
       for (const imp of impostors) imp.dispose();

@@ -9,11 +9,13 @@
 import * as THREE from 'three/webgpu';
 import {
   attribute, cameraPosition, cameraViewMatrix, clamp, cos, dFdx, dFdy, dot, float, floor, Fn, fract,
-  If, int, length, Loop, max, mix, normalWorldGeometry, normalize, positionWorld, pow, sin, smoothstep,
+  If, int, length, Loop, max, min, mix, normalWorldGeometry, normalize, positionWorld, pow, sin, smoothstep,
   sqrt, texture, uniform, uv as uvNode, vec2, vec3, vec4,
 } from 'three/tsl';
 import { fx, fxNoise } from './shaderfx';
 import type { PbrArrayMaps, PbrLibrary, PbrMaterialMaps } from './pbr-textures';
+import { TERRAIN_HALF, TERRAIN_SIZE } from './terrain-lod';
+import { VT_PAGE_WORLD, VT_WORLD_HALF, VT_WORLD_SPAN, type TerrainVT } from './terrain-vt';
 
 /** Loose TSL node alias (validated by building shaders on both WebGPU & WebGL 2). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -231,9 +233,10 @@ function sampleTriplanarArrayAlbedoHra(
   pX: N, dxX: N, dyX: N,
   pY: N, dxY: N, dyY: N,
   pZ: N, dxZ: N, dyZ: N,
+  geomN: N = normalWorldGeometry,
 ): { albedo: N; hra: N } {
   const lay = int(layer);
-  const bwRaw = pow(normalWorldGeometry.abs(), vec3(4.0));
+  const bwRaw = pow(geomN.abs(), vec3(4.0));
   const bw = bwRaw.div(max(bwRaw.x.add(bwRaw.y).add(bwRaw.z), 1e-4));
 
   const uvX = pX.mul(scale), ddxX = dxX.mul(scale), ddyX = dyX.mul(scale);
@@ -263,9 +266,10 @@ function sampleTriplanarArrayNormal(
   pX: N, dxX: N, dyX: N,
   pY: N, dxY: N, dyY: N,
   pZ: N, dxZ: N, dyZ: N,
+  geomN: N = normalWorldGeometry,
 ): N {
   const lay = int(layer);
-  const bwRaw = pow(normalWorldGeometry.abs(), vec3(4.0));
+  const bwRaw = pow(geomN.abs(), vec3(4.0));
   const bw = bwRaw.div(max(bwRaw.x.add(bwRaw.y).add(bwRaw.z), 1e-4));
 
   const uvX = pX.mul(scale), ddxX = dxX.mul(scale), ddyX = dyX.mul(scale);
@@ -417,15 +421,18 @@ export function attachTerrainSurface(
   terrainMat: THREE.MeshStandardNodeMaterial,
   pbr: PbrLibrary,
   surf: SurfaceUniforms,
+  opts?: { biomeNode?: N; geomNormalNode?: N; vt?: TerrainVT },
 ): void {
   terrainMat.vertexColors = false;
-  const aBiome = attribute<'vec4'>('aBiome', 'vec4'); // x=alpine, y=sand, z=rock, w=mud
+  const aBiome = opts?.biomeNode ?? attribute<'vec4'>('aBiome', 'vec4'); // x=alpine, y=sand, z=rock, w=mud
+  const geomN = (opts?.geomNormalNode ?? normalWorldGeometry) as THREE.Node<'vec3'>;
+  const vt = opts?.vt;
 
   const grassCol = new THREE.Color(0x3f5d24);
   const alpineCol = new THREE.Color(0x6d633b);
   const sandCol = new THREE.Color(0x9b8b69);
 
-  // Pass 1 (inside `Fn`): Blended multi-layer Albedo + Roughness (returns `vec4(rgb, roughness)`).
+  // Pass 1 (inside `Fn`): Blended multi-layer Albedo + Roughness (or 2-tap D6 Virtual Texture lookup when active).
   const tColRough = Fn(() => {
     const wp = positionWorld.toVar();
     const uvTile = wp.xz.mul(0.22).toVar();
@@ -437,71 +444,118 @@ export function attachTerrainSurface(
     const pZ = wp.xy, dxZ = dFdx(pZ).toVar(), dyZ = dFdy(pZ).toVar();
     const dpx = dFdx(wp.xz).toVar(), dpy = dFdy(wp.xz).toVar();
 
-    // Distort vertex-interpolated biome boundaries with world noise to hide the 5 m vertex grid
-    const nBorder = fxNoise(wp.xz.mul(0.14)).sub(0.5).mul(0.32)
-      .add(fxNoise(wp.xz.mul(0.42).add(19.3)).sub(0.5).mul(0.14)).toVar();
-    const wAlpine = clamp(aBiome.x.add(nBorder.mul(smoothstep(0.0, 0.25, aBiome.x.mul(float(1).sub(aBiome.x)).mul(4)))), 0.0, 1.0).toVar();
-    const wSand = clamp(aBiome.y.add(nBorder.mul(0.65).mul(smoothstep(0.0, 0.2, aBiome.y.mul(float(1).sub(aBiome.y)).mul(4)))), 0.0, 1.0).toVar();
-    const wRock = clamp(aBiome.z.add(nBorder.mul(0.55).mul(smoothstep(0.0, 0.2, aBiome.z.mul(float(1).sub(aBiome.z)).mul(4)))), 0.0, 1.0).toVar();
-    const wMud = clamp(aBiome.w, 0.0, 1.0).toVar();
+    const finAlb = vec3(0.25, 0.35, 0.16).toVar();
+    const finRough = float(0.88).toVar();
 
-    // Layer 0: Lush meadow grass (base, layer 0 in terrainArray)
-    const g0 = emitTiledArrayAlbedoHra(pbr.terrainArray, 0, grassCol, uvTile, ddx, ddy, surf.uTilingMode);
-    const finAlb = g0.alb.toVar();
-    const finH = g0.h.toVar();
-    const finRough = g0.rough.toVar();
+    const runDirect = () => {
+      // Distort vertex-interpolated biome boundaries with world noise to hide the 5 m vertex grid
+      const nBorder = fxNoise(wp.xz.mul(0.14)).sub(0.5).mul(0.32)
+        .add(fxNoise(wp.xz.mul(0.42).add(19.3)).sub(0.5).mul(0.14)).toVar();
+      const wAlpine = clamp(aBiome.x.add(nBorder.mul(smoothstep(0.0, 0.25, aBiome.x.mul(float(1).sub(aBiome.x)).mul(4)))), 0.0, 1.0).toVar();
+      const wSand = clamp(aBiome.y.add(nBorder.mul(0.65).mul(smoothstep(0.0, 0.2, aBiome.y.mul(float(1).sub(aBiome.y)).mul(4)))), 0.0, 1.0).toVar();
+      const wRock = clamp(aBiome.z.add(nBorder.mul(0.55).mul(smoothstep(0.0, 0.2, aBiome.z.mul(float(1).sub(aBiome.z)).mul(4)))), 0.0, 1.0).toVar();
+      const wMud = clamp(aBiome.w, 0.0, 1.0).toVar();
 
-    // Layer 1: Dry alpine / pine-needle earth (layer 1, skipped where wAlpine ≈ 0)
-    If(wAlpine.greaterThan(0.01), () => {
-      const a1 = emitTiledArrayAlbedoHra(pbr.terrainArray, 1, alpineCol, uvTile, ddx, ddy, surf.uTilingMode);
-      const b = heightReveal(wAlpine, a1.h, 1.6).toVar();
-      const borderRim = b.mul(float(1.0).sub(b)).mul(4.0);
-      finAlb.assign(mix(finAlb, a1.alb, b).mul(float(1.0).sub(borderRim.mul(0.08))));
-      finH.assign(mix(finH, a1.h, b));
-      finRough.assign(mix(finRough, a1.rough, b));
-    });
+      // Layer 0: Lush meadow grass (base, layer 0 in terrainArray)
+      const g0 = emitTiledArrayAlbedoHra(pbr.terrainArray, 0, grassCol, uvTile, ddx, ddy, surf.uTilingMode);
+      finAlb.assign(g0.alb);
+      const finH = g0.h.toVar();
+      finRough.assign(g0.rough);
 
-    // Layer 2: Lakeshore damp sand & river pebbles (layer 2, skipped where wSand ≈ 0)
-    If(wSand.greaterThan(0.01), () => {
-      const s2 = emitTiledArrayAlbedoHra(pbr.terrainArray, 2, sandCol, uvTile.mul(1.25), ddx.mul(1.25), ddy.mul(1.25), surf.uTilingMode);
-      const b = heightReveal(wSand, s2.h, 1.85).toVar();
-      const borderRim = b.mul(float(1.0).sub(b)).mul(4.0);
-      finAlb.assign(mix(finAlb, s2.alb, b).mul(float(1.0).sub(borderRim.mul(0.12))));
-      finH.assign(mix(finH, s2.h, b));
-      finRough.assign(mix(finRough, s2.rough, b));
-    });
+      // Layer 1: Dry alpine / pine-needle earth (layer 1, skipped where wAlpine ≈ 0)
+      If(wAlpine.greaterThan(0.01), () => {
+        const a1 = emitTiledArrayAlbedoHra(pbr.terrainArray, 1, alpineCol, uvTile, ddx, ddy, surf.uTilingMode);
+        const b = heightReveal(wAlpine, a1.h, 1.6).toVar();
+        const borderRim = b.mul(float(1.0).sub(b)).mul(4.0);
+        finAlb.assign(mix(finAlb, a1.alb, b).mul(float(1.0).sub(borderRim.mul(0.08))));
+        finH.assign(mix(finH, a1.h, b));
+        finRough.assign(mix(finRough, a1.rough, b));
+      });
 
-    // Layer 3: Stratified granite cliff rock — triplanar projected on slopes & mountain ridges (layer 3)
-    If(wRock.greaterThan(0.01), () => {
-      const r3 = sampleTriplanarArrayAlbedoHra(pbr.terrainArray, 3, 0.16, pX, dxX, dyX, pY, dxY, dyY, pZ, dxZ, dyZ);
-      const b = heightReveal(wRock, r3.hra.x, 1.9).toVar();
-      finAlb.assign(mix(finAlb, r3.albedo, b));
-      finH.assign(mix(finH, r3.hra.x, b));
-      finRough.assign(mix(finRough, r3.hra.z, b));
-    });
+      // Layer 2: Lakeshore damp sand & river pebbles (layer 2, skipped where wSand ≈ 0)
+      If(wSand.greaterThan(0.01), () => {
+        const s2 = emitTiledArrayAlbedoHra(pbr.terrainArray, 2, sandCol, uvTile.mul(1.25), ddx.mul(1.25), ddy.mul(1.25), surf.uTilingMode);
+        const b = heightReveal(wSand, s2.h, 1.85).toVar();
+        const borderRim = b.mul(float(1.0).sub(b)).mul(4.0);
+        finAlb.assign(mix(finAlb, s2.alb, b).mul(float(1.0).sub(borderRim.mul(0.12))));
+        finH.assign(mix(finH, s2.h, b));
+        finRough.assign(mix(finRough, s2.rough, b));
+      });
 
-    // Deep lakebed / stream silt tinting
-    If(wMud.greaterThan(0.01), () => {
-      finAlb.assign(mix(finAlb, vec3(0.18, 0.16, 0.11), wMud.mul(0.72)));
-      finRough.assign(mix(finRough, 0.55, wMud.mul(0.6)));
-    });
+      // Layer 3: Stratified granite cliff rock — triplanar projected on slopes & mountain ridges (layer 3)
+      If(wRock.greaterThan(0.01), () => {
+        const r3 = sampleTriplanarArrayAlbedoHra(pbr.terrainArray, 3, 0.16, pX, dxX, dyX, pY, dxY, dyY, pZ, dxZ, dyZ, geomN);
+        const b = heightReveal(wRock, r3.hra.x, 1.9).toVar();
+        finAlb.assign(mix(finAlb, r3.albedo, b));
+        finH.assign(mix(finH, r3.hra.x, b));
+        finRough.assign(mix(finRough, r3.hra.z, b));
+      });
 
-    // Macro Vista UVs: distance-faded large-scale variation so distant valley hills stay rich & natural
-    const camDist = length(cameraPosition.sub(wp)).toVar();
-    const vistaFade = smoothstep(28.0, 145.0, camDist).toVar();
-    const macroNoise = fxNoise(wp.xz.mul(0.014)).mul(0.65).add(fxNoise(wp.xz.mul(0.042).add(7.1)).mul(0.35)).toVar();
-    If(vistaFade.greaterThan(0.01), () => {
-      const vGrass = texture(pbr.terrainArray.albedo, uvVista).depth(int(0)).grad(vdx, vdy).rgb;
-      const vAlpine = texture(pbr.terrainArray.albedo, uvVista).depth(int(1)).grad(vdx, vdy).rgb;
-      const vCol = mix(vGrass, vAlpine, clamp(wAlpine.add(macroNoise.sub(0.45).mul(0.6)), 0, 1));
-      finAlb.assign(mix(finAlb, finAlb.mul(0.55).add(vCol.mul(0.55)), vistaFade.mul(0.58)));
-    });
-    finAlb.mulAssign(mix(0.84, 1.14, macroNoise));
+      // Deep lakebed / stream silt tinting
+      If(wMud.greaterThan(0.01), () => {
+        finAlb.assign(mix(finAlb, vec3(0.18, 0.16, 0.11), wMud.mul(0.72)));
+        finRough.assign(mix(finRough, 0.55, wMud.mul(0.6)));
+      });
 
-    // D4: Projected terrain moss decals near cliff & stream mouth
-    const tDec = emitDecalLoop(pbr.decalMoss, TERRAIN_DECALS, wp.xz, dpx, dpy, finH, surf.uDecals).toVar();
-    finAlb.assign(mix(finAlb, tDec.rgb, tDec.a));
-    finRough.assign(mix(finRough, 0.92, tDec.a));
+      // Macro Vista UVs: distance-faded large-scale variation so distant valley hills stay rich & natural
+      const camDist = length(cameraPosition.sub(wp)).toVar();
+      const vistaFade = smoothstep(28.0, 145.0, camDist).toVar();
+      const macroNoise = fxNoise(wp.xz.mul(0.014)).mul(0.65).add(fxNoise(wp.xz.mul(0.042).add(7.1)).mul(0.35)).toVar();
+      If(vistaFade.greaterThan(0.01), () => {
+        const vGrass = texture(pbr.terrainArray.albedo, uvVista).depth(int(0)).grad(vdx, vdy).rgb;
+        const vAlpine = texture(pbr.terrainArray.albedo, uvVista).depth(int(1)).grad(vdx, vdy).rgb;
+        const vCol = mix(vGrass, vAlpine, clamp(wAlpine.add(macroNoise.sub(0.45).mul(0.6)), 0, 1));
+        finAlb.assign(mix(finAlb, finAlb.mul(0.55).add(vCol.mul(0.55)), vistaFade.mul(0.58)));
+      });
+      finAlb.mulAssign(mix(0.84, 1.14, macroNoise));
+
+      // D4: Projected terrain moss decals near cliff & stream mouth
+      const tDec = emitDecalLoop(pbr.decalMoss, TERRAIN_DECALS, wp.xz, dpx, dpy, finH, surf.uDecals).toVar();
+      finAlb.assign(mix(finAlb, tDec.rgb, tDec.a));
+      finRough.assign(mix(finRough, 0.92, tDec.a));
+    };
+
+    if (vt) {
+      If(vt.uEnabled.greaterThan(0.5), () => {
+        // D6: Virtual Texture fast path — 2 texture reads total (32×32 indirection + 1024² page atlas).
+        const vtUv = wp.xz.add(VT_WORLD_HALF).div(VT_WORLD_SPAN).toVar();
+        const inGrid = vtUv.x.greaterThanEqual(0.0).and(vtUv.x.lessThan(1.0))
+          .and(vtUv.y.greaterThanEqual(0.0)).and(vtUv.y.lessThan(1.0));
+        const indir = texture(vt.indirTex, clamp(vtUv, 0.0, 0.9999)).level(float(0)).toVar();
+        const resident = inGrid.and(indir.a.greaterThan(0.5));
+        const loc = fract(wp.xz.add(VT_WORLD_HALF).div(VT_PAGE_WORLD)).toVar();
+
+        const atlasUv = vec2(0.0).toVar();
+        If(resident, () => {
+          const slotOrigin = floor(indir.xy.mul(8.0)).div(8.0);
+          // Map [0..1] into inner [4..124]/1024 of the 128×128 page slot (4 px border prevents edge bleed)
+          atlasUv.assign(slotOrigin.add(vec2(4.0 / 1024.0).add(loc.mul(120.0 / 1024.0))));
+        }).Else(() => {
+          // Whole-valley fallback occupies bottom-left 256×256 quadrant (x ∈ [0, 0.25], y ∈ [0.75, 1.0])
+          const fbUv = clamp(wp.xz.add(TERRAIN_HALF).div(TERRAIN_SIZE), 0.002, 0.998);
+          atlasUv.assign(vec2(fbUv.x.mul(0.25), float(0.75).add(fbUv.y.mul(0.25))));
+        });
+
+        const smp = texture(vt.atlasTex, atlasUv).level(float(0));
+        finAlb.assign(smp.rgb);
+        finRough.assign(smp.a);
+
+        // `Show → terrain VT pages` overlay: green = resident high-res 16 m page, amber = whole-valley fallback, white = page grid.
+        If(vt.uDebug.greaterThan(0.5), () => {
+          const edge = min(min(loc.x, float(1.0).sub(loc.x)), min(loc.y, float(1.0).sub(loc.y)));
+          const gridLine = float(1.0).sub(smoothstep(0.0, 0.025, edge));
+          const tileTint = vec3(0.95, 0.55, 0.12).toVar();
+          If(resident, () => {
+            tileTint.assign(mix(vec3(0.10, 0.82, 0.38), vec3(0.12, 0.72, 0.95), fract(indir.x.mul(7.0).add(indir.y.mul(13.0)))));
+          });
+          finAlb.assign(mix(mix(finAlb, tileTint, 0.55), vec3(1.0, 1.0, 1.0), gridLine.mul(0.85)));
+        });
+      }).Else(() => {
+        runDirect();
+      });
+    } else {
+      runDirect();
+    }
 
     return vec4(finAlb, clamp(finRough, 0.15, 0.98));
   })().toVar('tColRough');
@@ -540,12 +594,12 @@ export function attachTerrainSurface(
         finNrm.assign(mix(finNrm, vec3(sN.x, 0.0, sN.y), wSand));
       });
       If(wRock.greaterThan(0.05), () => {
-        const rN = sampleTriplanarArrayNormal(pbr.terrainArray, 3, 0.16, pX, dxX, dyX, pY, dxY, dyY, pZ, dxZ, dyZ);
+        const rN = sampleTriplanarArrayNormal(pbr.terrainArray, 3, 0.16, pX, dxX, dyX, pY, dxY, dyY, pZ, dxZ, dyZ, geomN);
         finNrm.assign(mix(finNrm, rN, wRock));
       });
     });
 
-    const worldN = normalize(normalWorldGeometry.add(finNrm.mul(float(0.85).mul(nFade)))).toVar();
+    const worldN = normalize(geomN.add(finNrm.mul(float(0.85).mul(nFade)))).toVar();
     // Use representative valley mid-albedo so `tNrmAo` never pulls `tColRough` into `NORMAL` scope!
     const aoNear = mix(float(1.0), computeMicroAo(finAo, vec3(0.32, 0.36, 0.22), worldN, surf.uSunDir, surf.uDetailNormals), nFade);
     return vec4(worldN, aoNear);

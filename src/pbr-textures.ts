@@ -34,6 +34,14 @@ export interface PbrLibrary {
   terrainArray: PbrArrayMaps;
   cobble: PbrMaterialMaps;
   travertine: PbrMaterialMaps;
+  /** Seamless pine/birch tree bark PBR maps. */
+  bark: PbrMaterialMaps;
+  /** Seamless conifer spruce/pine bough needles PBR maps. */
+  coniferBough: PbrMaterialMaps;
+  /** Clamped RGBA mip-flooded birch/maple broadleaf cluster card texture. */
+  broadleafCard: THREE.DataTexture;
+  /** Seamless vertical meadow grass blade vein texture. */
+  grassBlade: THREE.DataTexture;
   /** RGBA moss & lichen patch decal (alpha in A, clamped). */
   decalMoss: THREE.DataTexture;
   /** 1-point perspective candlelit tavern/study interior atlas (clamped). */
@@ -52,7 +60,7 @@ interface LoadSpec {
   baseRgb: [number, number, number];
   baseRough: number;
   normalStrength: number;
-  heightMode: 'grass' | 'alpine' | 'sand' | 'rock' | 'cobble' | 'travertine';
+  heightMode: 'grass' | 'alpine' | 'sand' | 'rock' | 'cobble' | 'travertine' | 'bark' | 'conifer';
   roughRange: [number, number];
 }
 
@@ -176,6 +184,12 @@ function populatePbrSet(img: HTMLImageElement, set: PbrMaterialMaps, spec: LoadS
       } else if (spec.heightMode === 'travertine') {
         // Ashlar blocks sit proud of recessed dark mortar joints and pores
         h = lum;
+      } else if (spec.heightMode === 'bark') {
+        // Bark ridges stand proud of dark vertical fissures
+        h = lum * 1.15;
+      } else if (spec.heightMode === 'conifer') {
+        // Sunlit needle tips stand proud of dark inner bough shadows
+        h = lum * 0.72 + Math.max(0, gf - rf * 0.65) * 1.35;
       }
       rawH[dstRow + x] = h;
     }
@@ -320,13 +334,15 @@ function texUrl(file: string): string {
   return new URL(`textures/${file}`, document.baseURI).href;
 }
 
-const SPECS: Record<'grass' | 'alpine' | 'sand' | 'rock' | 'cobble' | 'travertine', LoadSpec> = {
+const SPECS: Record<'grass' | 'alpine' | 'sand' | 'rock' | 'cobble' | 'travertine' | 'bark' | 'conifer', LoadSpec> = {
   grass:      { file: 'terrain-grass.webp',    size: 512, baseRgb: [72, 102, 42],   baseRough: 0.88, normalStrength: 3.4, heightMode: 'grass',      roughRange: [0.78, 0.96] },
   alpine:     { file: 'terrain-alpine.webp',   size: 512, baseRgb: [118, 108, 66],  baseRough: 0.90, normalStrength: 3.2, heightMode: 'alpine',     roughRange: [0.80, 0.96] },
   sand:       { file: 'terrain-sand.webp',     size: 512, baseRgb: [164, 146, 114], baseRough: 0.78, normalStrength: 3.6, heightMode: 'sand',       roughRange: [0.62, 0.88] },
   rock:       { file: 'terrain-rock.webp',     size: 512, baseRgb: [116, 110, 102], baseRough: 0.84, normalStrength: 5.2, heightMode: 'rock',       roughRange: [0.70, 0.94] },
   cobble:     { file: 'plaza-cobble.webp',     size: 512, baseRgb: [122, 120, 116], baseRough: 0.72, normalStrength: 7.2, heightMode: 'cobble',     roughRange: [0.54, 0.92] },
   travertine: { file: 'stone-travertine.webp', size: 512, baseRgb: [198, 186, 162], baseRough: 0.66, normalStrength: 4.2, heightMode: 'travertine', roughRange: [0.52, 0.84] },
+  bark:       { file: 'tree-bark.webp',        size: 512, baseRgb: [92, 72, 56],    baseRough: 0.90, normalStrength: 6.2, heightMode: 'bark',       roughRange: [0.80, 0.96] },
+  conifer:    { file: 'leaf-conifer.webp',     size: 512, baseRgb: [46, 78, 38],    baseRough: 0.82, normalStrength: 4.6, heightMode: 'conifer',    roughRange: [0.68, 0.92] },
 };
 
 function makeDataArrayTex(
@@ -364,6 +380,8 @@ export function buildPbrLibrary(): PbrLibrary {
   const rock = fillPlaceholderSet(SPECS.rock);
   const cobble = fillPlaceholderSet(SPECS.cobble);
   const travertine = fillPlaceholderSet(SPECS.travertine);
+  const bark = fillPlaceholderSet(SPECS.bark);
+  const coniferBough = fillPlaceholderSet(SPECS.conifer);
 
   // Pack the 4 terrain layers into 3 DataArrayTextures (grass=0, alpine=1, sand=2, rock=3)
   const arrBytes = 512 * 512 * 4 * 4;
@@ -377,6 +395,19 @@ export function buildPbrLibrary(): PbrLibrary {
   copyIntoArrayLayer(terrainArray, 2, sand);
   copyIntoArrayLayer(terrainArray, 3, rock);
 
+  const broadleafCard = makePlaceholderTex(512, [92, 134, 54, 255], true, true);
+  // Seed broadleafCard placeholder with a soft circular leaf blob so initial frame before WebP loads isn't square
+  {
+    const d = broadleafCard.image.data as Uint8Array;
+    for (let y = 0; y < 512; y++) {
+      for (let x = 0; x < 512; x++) {
+        const r = Math.hypot((x + 0.5) / 512 - 0.5, (y + 0.5) / 512 - 0.5);
+        d[(y * 512 + x) * 4 + 3] = r < 0.42 ? 255 : 0;
+      }
+    }
+    broadleafCard.needsUpdate = true;
+  }
+  const grassBlade = makePlaceholderTex(512, [96, 136, 52, 255], true, false);
   const decalMoss = makePlaceholderTex(512, [48, 72, 30, 0], true, true);
   const interiorTavern = makePlaceholderTex(1024, [96, 62, 34, 255], true, true);
   const microNormal = makeMicroDetailNormal(256);
@@ -388,6 +419,8 @@ export function buildPbrLibrary(): PbrLibrary {
     [rock, SPECS.rock, 3],
     [cobble, SPECS.cobble, -1],
     [travertine, SPECS.travertine, -1],
+    [bark, SPECS.bark, -1],
+    [coniferBough, SPECS.conifer, -1],
   ];
 
   const tasks: Promise<void>[] = entries.map(([set, spec, arrLayer]) =>
@@ -399,6 +432,12 @@ export function buildPbrLibrary(): PbrLibrary {
       .catch((e) => console.warn('[pbr-textures]', e)),
   );
   tasks.push(
+    loadImage(texUrl('leaf-broadleaf.webp'))
+      .then((img) => populatePlainTex(img, broadleafCard, 512))
+      .catch((e) => console.warn('[pbr-textures]', e)),
+    loadImage(texUrl('grass-blade.webp'))
+      .then((img) => populatePlainTex(img, grassBlade, 512))
+      .catch((e) => console.warn('[pbr-textures]', e)),
     loadImage(texUrl('decal-moss.webp'))
       .then((img) => populatePlainTex(img, decalMoss, 512))
       .catch((e) => console.warn('[pbr-textures]', e)),
@@ -415,11 +454,14 @@ export function buildPbrLibrary(): PbrLibrary {
     terrainArray.albedo, terrainArray.normal, terrainArray.hra,
     cobble.albedo, cobble.normal, cobble.hra,
     travertine.albedo, travertine.normal, travertine.hra,
-    decalMoss, interiorTavern, microNormal,
+    bark.albedo, bark.normal, bark.hra,
+    coniferBough.albedo, coniferBough.normal, coniferBough.hra,
+    broadleafCard, grassBlade, decalMoss, interiorTavern, microNormal,
   ];
 
   return {
     grass, alpine, sand, rock, terrainArray, cobble, travertine,
+    bark, coniferBough, broadleafCard, grassBlade,
     decalMoss, interiorTavern, microNormal,
     allTextures,
     ready: Promise.all(tasks).then(() => undefined),

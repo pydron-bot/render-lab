@@ -15,14 +15,15 @@
 import * as THREE from 'three/webgpu';
 import { skyLit } from './skylight';
 import {
-  attribute, cameraPosition, clamp, dot, float, Fn, length, max, min, mix, normalize, positionGeometry,
-  positionWorld, pow, sin, smoothstep, sqrt, uniform, vec2, vec3, vec4,
+  attribute, cameraPosition, clamp, dot, float, Fn, fract, length, max, min, mix, normalize, positionGeometry,
+  positionWorld, pow, sin, smoothstep, sqrt, texture, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
 import { fx } from './shaderfx';
 import { heightAt, LAKE, MUD, PLAZA_HALF, streamInfoAt } from './world';
 import { hash2, tileFbm } from './tex';
 import type { WindField } from './wind';
 import type { Season } from './trees';
+import type { PbrLibrary } from './pbr-textures';
 
 const CHUNK = 24;
 const PER_CHUNK = 14400;
@@ -32,9 +33,9 @@ const NEAR_IDX = [0, 1, 3, 0, 3, 2, 2, 3, 5, 2, 5, 4, 4, 5, 6]; // 3 segments, 5
 const FAR_IDX = [0, 1, 6];                                      // 1 segment, 1 tri (same 7-vertex buffer!)
 
 function bladeGeometry(): THREE.BufferGeometry {
-  // Tapered curved blade: 3 segments, 7 verts, rounded normals tilted ±32° across width.
+  // Tapered curved blade: 3 segments, 7 verts, rounded normals tilted ±32° across width + UVs for vein texture.
   const H = 0.64, W = 0.056;
-  const pts: number[] = [], cols: number[] = [], nrm: number[] = [];
+  const pts: number[] = [], cols: number[] = [], nrm: number[] = [], uvs: number[] = [];
   const rows = [0, 0.34, 0.68, 1];
   rows.forEach((t, i) => {
     const w = W * (1 - t) ** 0.78;
@@ -43,22 +44,25 @@ function bladeGeometry(): THREE.BufferGeometry {
       pts.push(-w, t * H, bend, w, t * H, bend);
       // Rounded cross-section normals: left edge tilts -X, right edge tilts +X.
       nrm.push(-0.52, 0.76, 0.39, 0.52, 0.76, 0.39);
+      uvs.push(0, t, 1, t);
     } else {
       pts.push(0, t * H, bend);
       nrm.push(0, 0.85, 0.52);
+      uvs.push(0.5, 1);
     }
   });
   const nv = pts.length / 3;
   // Vertex colour stores vertical root→tip gradient (multiplied by per-instance terrain-matched colour).
   for (let i = 0; i < nv; i++) {
     const t = pts[i * 3 + 1] / H;
-    const k = 0.48 + 0.62 * t;
+    const k = 0.52 + 0.60 * t;
     cols.push(k, k * (0.98 + 0.08 * t), k * (0.88 + 0.12 * t));
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(cols, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(nrm, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
   g.setIndex(NEAR_IDX);
   return g;
 }
@@ -98,10 +102,11 @@ export interface Grass {
   total(): number;
 }
 
-export function buildGrass(wind: WindField): Grass {
+export function buildGrass(wind: WindField, pbr: PbrLibrary): Grass {
   const blade = bladeGeometry();
   const nearIndex = new THREE.Uint16BufferAttribute(NEAR_IDX, 1);
   const farIndex = new THREE.Uint16BufferAttribute(FAR_IDX, 1);
+  const bladeTexNode = texture(pbr.grassBlade);
 
   const uWindOn = uniform(1);
   const uDistLodOn = uniform(1);
@@ -143,11 +148,19 @@ export function buildGrass(wind: WindField): Grass {
     },
   });
 
-  // B2 + B6: Seasonal meadow tint + Marschner-like back-lit transmission & tilted specular sheen on grass tips.
+  // B2 + B6: Photographic grass blade fibre detail, seasonal meadow tint, Marschner-like back-lit transmission & specular sheen.
   fx(material).add({
     id: 'grass-lit',
     slots: {
-      color: (prev) => vec4(prev.rgb.mul(uSeasonCol), prev.a),
+      color: (prev) => Fn(() => {
+        const u = uv();
+        // Pick a deterministic horizontal slice of the botanical grass texture per blade root so blades vary naturally.
+        const sliceX = fract(root.x.mul(0.37).add(root.z.mul(0.71)));
+        const bladeSample = bladeTexNode.sample(vec2(sliceX.add(u.x.mul(0.12)), u.y)).rgb;
+        // Blend photographic blade vein contrast with terrain-matched root/instance tint (keeping bright natural saturation).
+        const detailMul = mix(vec3(0.68), bladeSample.mul(1.72), 0.58);
+        return vec4(prev.rgb.mul(detailMul).mul(uSeasonCol), prev.a);
+      })(),
       emissive: (prev) => Fn(() => {
         const tt = clamp(positionGeometry.y.div(0.64), 0, 1).toVar();
         const sunUp = smoothstep(-0.04, 0.16, uSunDir.y).mul(float(1).sub(uNight));

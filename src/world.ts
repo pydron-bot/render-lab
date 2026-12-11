@@ -18,6 +18,8 @@ import { buildWind, type WindField } from './wind';
 import { buildHeroClusters, type HeroClusters } from './clusters';
 import { buildCloudSystem, type CloudSystem } from './clouds';
 import { buildPbrLibrary, type PbrLibrary } from './pbr-textures';
+import { buildQuadtreeTerrain, buildTerrainMaps, type QuadtreeTerrain, type TerrainMaps } from './terrain-lod';
+import { buildTerrainVT, type TerrainVT } from './terrain-vt';
 import {
   attachPlazaDetails, attachRockSurface, attachTerrainSurface, attachTravertineSurface,
   createSurfaceUniforms, type SurfaceUniforms,
@@ -210,6 +212,10 @@ export interface World {
   clouds: CloudSystem;
   pbr: PbrLibrary;
   surface: SurfaceUniforms;
+  terrain: THREE.Mesh;
+  terrainMaps: TerrainMaps;
+  terrainVT: TerrainVT;
+  quadtreeTerrain: QuadtreeTerrain;
   pavilion: PavilionInterior;
   water: WaterMesh;
   cheapWater: THREE.Mesh;
@@ -362,13 +368,27 @@ export function buildWorld(): World {
   // Detail UVs: the plane's uv × 280 (a tile every 5 m), kept for terrainLegacy.
   const uv = tGeo.attributes.uv as THREE.BufferAttribute;
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 280, uv.getY(i) * 280);
+  const terrainMaps = buildTerrainMaps();
+  const terrainVT = buildTerrainVT(pbr, terrainMaps);
+  const quadtreeTerrain = buildQuadtreeTerrain(terrainMaps);
+
   const terrainMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.90 });
-  attachTerrainSurface(terrainMat, pbr, surface);
+  attachTerrainSurface(terrainMat, pbr, surface, { vt: terrainVT });
   const terrain = new THREE.Mesh(tGeo, terrainMat);
   terrain.receiveShadow = true;
   terrain.name = 'terrain';
   scene.add(terrain);
   csmMaterials.push(terrainMat);
+
+  attachTerrainSurface(quadtreeTerrain.material, pbr, surface, {
+    biomeNode: quadtreeTerrain.vBiome,
+    geomNormalNode: quadtreeTerrain.vWorldNormal,
+    vt: terrainVT,
+  });
+  quadtreeTerrain.mesh.visible = false;
+  scene.add(quadtreeTerrain.mesh);
+  csmMaterials.push(quadtreeTerrain.material);
+
   const terrainLegacy = skyLit(new THREE.MeshLambertNodeMaterial({ vertexColors: true, map: detail.map }));
   dual.push([terrain, terrainMat, terrainLegacy]);
 
@@ -384,6 +404,7 @@ export function buildWorld(): World {
   attachRockSurface(clusters.material, pbr, surface);
   const clouds = buildCloudSystem(scene);
   clouds.addShadowsTo(terrainMat);
+  clouds.addShadowsTo(quadtreeTerrain.material);
   clouds.addShadowsTo(terrainLegacy);
   // Rowing boat (A3): 4-point buoyancy, hull water mask, 256² ping-pong wave-equation wake.
   const boat = buildBoat(scene, csmMaterials);
@@ -392,6 +413,7 @@ export function buildWorld(): World {
   const crestWater = buildCrestWater(scene, wn, notInMirror, boat.wake, [clouds.reflectionDome]);
   scene.add(crestWater.mesh);
   crestWater.addCausticsTo(terrainMat);
+  crestWater.addCausticsTo(quadtreeTerrain.material);
   crestWater.addCausticsTo(terrainLegacy);
   // Mountain stream & rapids feeding the lake (A5): flow-advected wave particles + boulders + SSR on sloped water.
   const stream = buildStream(scene, wn, detail, notInMirror, csmMaterials);
@@ -800,11 +822,11 @@ export function buildWorld(): World {
   const dayLight = new THREE.Color(), sunCol = new THREE.Color(), horizonDay = new THREE.Color(0.7, 0.8, 0.95);
 
   const w: World = {
-    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, clouds, pbr, surface, pavilion, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
+    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, clouds, pbr, surface, terrain, terrainMaps, terrainVT, quadtreeTerrain, pavilion, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
     normalMapped, textures,
     showcase: { knot, knotMat, glass, cushion, bubble, bubbleMesh },
     lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor, notInMirror,
-    groundMeshes: [terrain, plaza],
+    groundMeshes: [terrain, quadtreeTerrain.mesh, plaza],
     captureEnv(renderer) {
       pmrem ??= new THREE.PMREMGenerator(renderer);
       envRT?.dispose();

@@ -6,7 +6,7 @@ Index of Render Lab's feature plans. Each plan lists its source, what is done (w
 | --- | --- | --- |
 | [RDR2](RDR2.md) | Red Dead Redemption 2 frame study | Batches 1 (v0.3.0) and 2 (v0.4.0) done; three candidates unscheduled |
 | [WebGPU](WEBGPU.md) | Port to `WebGPURenderer` + TSL (WebGL 2 fallback built in) | ✅ Done (v0.6.0) — all 5 stages shipped, legacy GLSL removed, benchmark mode & perf pass included |
-| [Nature](NATURE.md) | 29 SIGGRAPH talks summarised in [papers](papers/README.md), plus HZD, Ghost of Tsushima, Crytek | 0 foundations done (v0.5.0); ✅ Batch A complete (v0.7.0–v0.9.1); ✅ Batch B foliage, wind, octahedral impostors, smooth LOD & hero cluster-LOD cliff complete (v0.10.0); ✅ Batch C volumetric clouds complete (v0.11.0); ✅ Batch D surface detail (D1–D5, D8) complete (v0.12.0; D6/D7 deferred; next: Batch E atmosphere and lights). Batches: A water + boat + SSR fix, B foliage + smooth LOD, C volumetric clouds, D surface detail, E atmosphere and lights, F indirect light, G materials, H performance |
+| [Nature](NATURE.md) | 29 SIGGRAPH talks summarised in [papers](papers/README.md), plus HZD, Ghost of Tsushima, Crytek | 0 foundations done (v0.5.0); ✅ Batch A complete (v0.7.0–v0.9.1); ✅ Batch B foliage, wind, octahedral impostors, smooth LOD & hero cluster-LOD cliff complete (v0.10.0); ✅ Batch C volumetric clouds complete (v0.11.0); ✅ Batch D complete (v0.12.0–v0.13.0: D1–D8 + Nano Banana foliage textures, D6 virtual texture & D7 quadtree LOD; next: Batch E atmosphere and lights). Batches: A water + boat + SSR fix, B foliage + smooth LOD, C volumetric clouds, D surface detail, E atmosphere and lights, F indirect light, G materials, H performance |
 
 ## WebGPU / TSL performance guardrails
 
@@ -34,8 +34,8 @@ Lessons from the v0.6.0 port and real-GPU profiling (before tuning, Ultra was CP
    - Avoid duplicate full-res copies (`convertToTexture`) and never feed an un-baked multi-step TSL expression into two consumers (e.g. `bloom(color)` + `color.add(bloom)` would run fog + god rays twice). If a `TempNode` skips a copy by reading an upstream `PassTextureNode` directly, sample that `PassTextureNode` inside its first `quad.render()` in `updateBefore()` so three runs the upstream pass first.
    - Keep `prePass` on an unlit depth-only `overrideMaterial` whenever neither normals nor SSR are needed.
    - Register every render target, material and node created in `buildPost()` with `own(...)` so `dispose()` and `dropRenderObjects()` free them cleanly; keep `src/gpu-leaks.ts` imported.
-5. **Verify every batch across all 5 presets with Diagnostics and Benchmark mode before shipping.**
-   - Before committing/tagging any new version, exercise **all 5 quality presets** (`Phone`, `Low`, `Medium`, `High`, `Ultra`) on hardware WebGPU (plus WebGL 2 fallback parity) and confirm **0 console / WebGPU validation errors** and no dropped pipelines (especially `Ultra` with `csm` + `all lamps, baked`/`live`).
+5. **Verify every batch across all 5 presets (errors + visual inspection) with Diagnostics and Benchmark mode before shipping.**
+   - Before committing/tagging any new version, exercise **all 5 quality presets** (`Phone`, `Low`, `Medium`, `High`, `Ultra`) on hardware WebGPU (plus WebGL 2 fallback parity), capture a screenshot of each preset (plus close-up shots of any newly changed features), **visually inspect every screenshot**, and confirm **0 console / WebGPU validation errors**, no visual regressions, and no dropped pipelines (especially `Ultra` with `csm` + `all lamps, baked`/`live`).
    - Check `?diag` on real hardware (CPU vs GPU split, per-pass draw counts, and `pipelines (+0)` steady state — watch for surprise shadow passes or unintended `RTTNode` copies).
    - Run `?bench` (desktop, `?bench=Phone` on mobile, `?backend=webgl&bench` for fallback parity) and use **Save baseline** before/after to track `Δ fps`, `Δ cpu`, `Δ gpu`, and `Δ draws`.
 

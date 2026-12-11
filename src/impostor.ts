@@ -66,8 +66,8 @@ export interface OctImpostor {
   uLeafPresence: { value: number };
   uLodTint: { value: THREE.Color };
   uLodDebug: { value: number };
-  /** Bake the 8×8 albedo & normal atlases once (call on first frame once WebGPU pipelines exist). */
-  bake(renderer: THREE.WebGPURenderer): void;
+  /** Bake (or re-bake when `force = true`) the 8×8 albedo & normal atlases. */
+  bake(renderer: THREE.WebGPURenderer, force?: boolean): void;
   dispose(): void;
 }
 
@@ -77,6 +77,10 @@ export interface ImpostorSpec {
   sourceGeo: THREE.BufferGeometry;
   /** Optional leaf alpha map (if source tree uses alpha-tested leaf cards). */
   leafMap?: THREE.Texture | null;
+  /** Optional seamless bark texture for trunks/branches during atlas baking. */
+  barkMap?: THREE.Texture | null;
+  /** Optional seamless foliage texture (e.g. conifer boughs) for non-alpha foliage during baking. */
+  foliageMap?: THREE.Texture | null;
   /** Bounding sphere radius covering the full tree (m). */
   radius: number;
   /** Vertical centre of the tree's bounding sphere (m). */
@@ -92,14 +96,14 @@ export interface ImpostorSpec {
 }
 
 export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
-  const { name, sourceGeo, leafMap, radius, centerY, bleedColor, wind, maxInstances, deciduous } = spec;
+  const { name, sourceGeo, leafMap, barkMap, foliageMap, radius, centerY, bleedColor, wind, maxInstances, deciduous } = spec;
 
   const albedoRT = new THREE.RenderTarget(ATLAS, ATLAS, { type: THREE.UnsignedByteType, depthBuffer: true });
   // Disable mipmaps on the 8×8 atlas so distant impostors never bleed across neighbouring 128×128 tile borders!
   albedoRT.texture.minFilter = THREE.LinearFilter;
   albedoRT.texture.magFilter = THREE.LinearFilter;
   albedoRT.texture.generateMipmaps = false;
-  albedoRT.texture.colorSpace = THREE.LinearSRGBColorSpace;
+  albedoRT.texture.colorSpace = THREE.SRGBColorSpace;
   albedoRT.texture.name = `impostor albedo: ${name}`;
 
   const normalRT = new THREE.RenderTarget(ATLAS, ATLAS, { type: THREE.UnsignedByteType, depthBuffer: true });
@@ -108,23 +112,42 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
   normalRT.texture.generateMipmaps = false;
   normalRT.texture.name = `impostor normal: ${name}`;
 
-  // Bake scene 1: unlit albedo + alpha (with optional leaf card alpha test + leaf mask encoded in alpha > 0.5).
+  // Bake scene 1: unlit textured albedo + alpha (samples bark on trunks and leaf/bough maps on foliage).
+  const aFolBake = attribute<'vec4'>('aFoliage', 'vec4');
+  const vColBake = attribute<'vec3'>('color', 'vec3');
   const bakeAlbedoMat = new THREE.MeshBasicNodeMaterial({
-    vertexColors: true,
-    map: leafMap ?? null,
-    alphaTest: leafMap ? 0.42 : 0,
     side: THREE.DoubleSide,
   });
   bakeAlbedoMat.lights = false;
+  bakeAlbedoMat.colorNode = Fn(() => {
+    const isLeaf = aFolBake.x.greaterThan(0.5);
+    const bRgb = barkMap ? texture(barkMap, uv()).level(float(0)).rgb : vec3(1);
+    const fSmp = leafMap
+      ? texture(leafMap, uv()).level(float(0))
+      : foliageMap
+        ? vec4(texture(foliageMap, uv()).level(float(0)).rgb, 1)
+        : vec4(1);
+    if (leafMap) Discard(isLeaf.and(fSmp.a.lessThan(0.42)));
+    const texRgb = select(isLeaf, fSmp.rgb, bRgb);
+    const boost = select(isLeaf, float(1.18), float(1.12));
+    const linCol = clamp(vColBake.mul(texRgb).mul(boost), 0.0, 1.0);
+    // Encode sRGB into the 8-bit atlas so dark spruce needles never lose shadow precision and match LOD0/LOD1 1:1.
+    return vec4(linCol.pow(vec3(1.0 / 2.2)), 1);
+  })();
 
   // Bake scene 2: object-space surface normal packed into [0, 1] RGB (with same leaf alpha test).
   const bakeNormalMat = new THREE.MeshBasicNodeMaterial({
-    map: leafMap ?? null,
-    alphaTest: leafMap ? 0.42 : 0,
     side: THREE.DoubleSide,
   });
   bakeNormalMat.lights = false;
-  bakeNormalMat.colorNode = normalize(normalLocal).mul(0.5).add(0.5);
+  bakeNormalMat.colorNode = Fn(() => {
+    if (leafMap) {
+      const isLeaf = aFolBake.x.greaterThan(0.5);
+      const a = texture(leafMap, uv()).level(float(0)).a;
+      Discard(isLeaf.and(a.lessThan(0.42)));
+    }
+    return vec4(normalize(normalLocal).mul(0.5).add(0.5), 1);
+  })();
 
   const bakeMeshA = new THREE.Mesh(sourceGeo, bakeAlbedoMat);
   const bakeMeshN = new THREE.Mesh(sourceGeo, bakeNormalMat);
@@ -138,8 +161,8 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
   const prevClear = new THREE.Color();
   let baked = false;
 
-  function bake(renderer: THREE.WebGPURenderer): void {
-    if (baked) return;
+  function bake(renderer: THREE.WebGPURenderer, force = false): void {
+    if (baked && !force) return;
     baked = true;
     const prevTarget = renderer.getRenderTarget();
     const prevAuto = renderer.autoClear;

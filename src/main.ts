@@ -112,21 +112,21 @@ controls.autoRotateSpeed = 0.35;
 // ---- the world
 const world = buildWorld();
 const scene = world.scene;
-const forest = buildForest(renderer, world.wind);
+const forest = buildForest(renderer, world.wind, world.pbr);
 scene.add(forest.group);
-const grass = buildGrass(world.wind);
+const grass = buildGrass(world.wind, world.pbr);
 scene.add(grass.group);
 // Skip instanced grass in the water's planar reflection (saves ~15–80 draws per frame in the mirror pass).
 world.notInMirror.push(grass.group);
 world.textures.push(...forest.textures);
 const mud = buildMud(renderer, scene, camera, controls);
-// Top-down world occlusion: terrain (both materials), plaza and grass read the height map. It is baked on the first
-// frame, once the scene's pipelines exist (a bake during start-up comes out empty on WebGPU).
+// Top-down world occlusion: terrain (both static + quadtree + legacy), plaza and grass read the height map.
 const wao = buildWorldOcclusion();
 for (const [mesh, a, b] of world.dual) if (mesh.name === 'terrain') {
   a.name ||= 'terrain'; b.name ||= 'terrain (legacy)';
   wao.addTo(a as THREE.NodeMaterial); wao.addTo(b as THREE.NodeMaterial);
 }
+wao.addTo(world.quadtreeTerrain.material);
 wao.addTo(world.plazaMat);
 wao.addTo(grass.material);
 world.clouds.addShadowsTo(grass.material);
@@ -327,6 +327,15 @@ function apply(key: string): void {
     case 'tilingMode':
       world.surface.uTilingMode.value = v === 'hex-tiling' ? 2 : v === 'tile hiding' ? 1 : 0;
       break;
+    case 'terrainVt':
+      world.terrainVT.uEnabled.value = v ? 1 : 0;
+      break;
+    case 'terrainLod': {
+      const useQt = v === 'quadtree LOD' && !!s.pbr;
+      world.terrain.visible = !useQt;
+      world.quadtreeTerrain.mesh.visible = useQt;
+      break;
+    }
     case 'pomShadows':
       world.surface.uPomShadows.value = v ? 1 : 0;
       break;
@@ -414,6 +423,8 @@ function apply(key: string): void {
       wao.uniforms.uWaoDebug.value = v === 'world occlusion' ? 1 : 0;
       world.crestWater.setDebugCascades(v === 'water cascades');
       world.clusters.setDebug(v === 'clusters' ? 'clusters' : v === 'LOD error' ? 'error' : 'off');
+      world.terrainVT.uDebug.value = v === 'terrain VT pages' ? 1 : 0;
+      world.quadtreeTerrain.uLodDebug.value = v === 'terrain LOD' ? 1 : 0;
       fxPanel.show(v === 'shader features');
       break;
     case 'pom':
@@ -681,6 +692,13 @@ function frame(): void {
     sunDir: world.sunDir, sunColor: world.sun.color, night: world.night,
   });
   world.clusters.update(camera, renderer.getDrawingBufferSize(bufSize).y || innerHeight, !!s.lod);
+  const useQtTerrain = (s.terrainLod === 'quadtree LOD' || s.view === 'terrain LOD') && !!s.pbr;
+  world.terrain.visible = !useQtTerrain;
+  world.quadtreeTerrain.update(camera, {
+    enabled: useQtTerrain,
+    culling: !!s.culling,
+    lodDebug: s.view === 'terrain LOD',
+  });
 
   if (csmSun) {
     // The CSM light points along the key light (the moon's direction at night) and takes its colour.
@@ -704,6 +722,7 @@ function frame(): void {
   // 'pre': the boat wake, water cascades & caustics, the air's shadow map (drawn in post.update) and a live probe's cube face.
   renderer.info.reset();
   gpu.begin('pre');
+  world.terrainVT.update(renderer, camera, !!s.terrainVt || s.view === 'terrain VT pages', s.view === 'terrain VT pages');
   world.boat.updateWake(renderer);
   world.crestWater.update(renderer, camera, time, Number(s.wind), Number(s.rain), world.sunDir, world.sun.color, world.night);
   world.clouds.update(renderer, camera, time, Number(s.wind), Number(s.rain), world.sunDir, world.sun.color, world.night, {
