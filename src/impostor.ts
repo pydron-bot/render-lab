@@ -342,7 +342,7 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
     // Optional Show → LOD colours (cyan when inside active cross-fade band, red for pure impostor).
     const inBlend = fadeAbs.lessThan(0.99);
     const dbg = select(inBlend, vec3(0.15, 0.92, 0.98), uLodTint);
-    rgb = mix(rgb, dbg, uLodDebug);
+    rgb = mix(rgb, dbg as N, uLodDebug);
     return vec4(rgb, 1);
   })();
 

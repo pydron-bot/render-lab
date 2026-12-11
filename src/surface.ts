@@ -35,6 +35,8 @@ export interface SurfaceUniforms {
   uNormalStrength: N & { value: number };
   /** Live sun direction (world space, normalised) for POM self-shadowing & micro-shadowing. */
   uSunDir: N & { value: THREE.Vector3 };
+  /** E10: Snow cover accumulation (0..1) on upward-facing surfaces. */
+  uSnow: N & { value: number };
 }
 
 export function createSurfaceUniforms(): SurfaceUniforms {
@@ -45,6 +47,7 @@ export function createSurfaceUniforms(): SurfaceUniforms {
     uDetailNormals: uniform(1),
     uNormalStrength: uniform(1),
     uSunDir: uniform(new THREE.Vector3(0.5, 0.5, 0.5)),
+    uSnow: uniform(0),
   };
 }
 
@@ -557,6 +560,17 @@ export function attachTerrainSurface(
       runDirect();
     }
 
+    // E10: Snow accumulation on upward-facing terrain above the lake waterline
+    If(surf.uSnow.greaterThan(0.005), () => {
+      const sNoise = fxNoise(wp.xz.mul(0.09)).mul(0.32).add(fxNoise(wp.xz.mul(0.38)).mul(0.18));
+      const upMask = smoothstep(0.45, 0.86, geomN.y.add(sNoise.sub(0.2)));
+      const dryLand = smoothstep(-0.35, 0.25, wp.y);
+      const sMask = clamp(upMask.mul(dryLand).mul(surf.uSnow).mul(1.35), 0.0, 1.0);
+      const snowAlb = mix(vec3(0.76, 0.82, 0.90), vec3(0.92, 0.95, 0.98), sNoise);
+      finAlb.assign(mix(finAlb, snowAlb, sMask));
+      finRough.assign(mix(finRough, 0.42, sMask));
+    });
+
     return vec4(finAlb, clamp(finRough, 0.15, 0.98));
   })().toVar('tColRough');
 
@@ -691,6 +705,10 @@ export function attachPlazaDetails(
         col = mix(col, mossCol, mortarMoss.mul(0.78));
         col = mix(col, pDecal.rgb, pDecal.a);
         col = col.mul(pomShadow);
+        // E10: Snow settling into cobble mortar & across the plaza when Weather = Snow
+        const pSnowNoise = fxNoise(wp.xz.mul(0.55));
+        const pSnow = clamp(heightReveal(surf.uSnow.mul(0.92), float(1.0).sub(stoneH).add(pSnowNoise.mul(0.25)), 1.4), 0.0, 1.0);
+        col = mix(col, vec3(0.84, 0.89, 0.95), pSnow.mul(smoothstep(0.01, 0.12, surf.uSnow)));
         return vec4(col, prev.a);
       },
       roughness: (prev) => {
@@ -744,7 +762,10 @@ export function attachTravertineSurface(
   fx(stoneMat).add({
     id: 'travertine-d',
     slots: {
-      color: () => vec4(alb, 1.0),
+      color: () => {
+        const upSnow = smoothstep(0.55, 0.88, normalWorldGeometry.y).mul(surf.uSnow);
+        return vec4(mix(alb, vec3(0.86, 0.90, 0.96), upSnow.mul(0.92)), 1.0);
+      },
       normal: () => viewN,
       roughness: () => clamp(mix(tri.hra.z, 0.88, patMask.mul(0.5)), 0.38, 0.94),
       ao: (prev) => prev.mul(microAo),

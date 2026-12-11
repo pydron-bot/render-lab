@@ -30,6 +30,9 @@ import { dfgApprox, RefinedSSRNode, type SSRDebug } from './ssr';
 import type { TopDownFallback } from './topdown';
 import { VolShadow, VolumetricLightNode, volumetricFull, type VolUniforms } from './volumetric';
 import { CLOUD_BASE, VolumetricCloudsNode, type CloudSystem } from './clouds';
+import { campfireSmokeMarch, FroxelFogNode, type FroxelUniforms, type TerrainShadowMap } from './froxels';
+import { TERRAIN_HALF, TERRAIN_SIZE } from './terrain-lod';
+import type { ExtraLights } from './lights-e';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -48,6 +51,19 @@ export interface PostFrame {
   underwater?: number;
   /** Camera submersion depth beneath the live wave surface, m (0 when above water). */
   underwaterDepth?: number;
+  /** Atmosphere-derived horizon & zenith sky colours (E1). */
+  horizonColor?: THREE.Color;
+  zenithColor?: THREE.Color;
+  /** Weather & Batch E live scalars. */
+  snow?: number;
+  wind?: number;
+  fogMul?: number;
+  fireIntensity?: number;
+  smokeOn?: boolean;
+  smokeMoment?: boolean;
+  terrainShadowsOn?: boolean;
+  froxelPhase?: string;
+  nightLook?: string;
 }
 
 export interface Post {
@@ -61,7 +77,7 @@ export interface Post {
 }
 
 /** The settings that change which passes are in the chain (anything else is a uniform). */
-export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'ssrQuality', 'dof', 'bloom', 'clouds', 'fog', 'volumetric', 'volQuality', 'godrays', 'motionBlur', 'grade', 'lens', 'view'];
+export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'ssrQuality', 'dof', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'nightLook', 'motionBlur', 'grade', 'lens', 'view'];
 
 const GRADES: Record<string, { lift: number[]; gamma: number[]; gain: number[]; sat: number; contrast: number }> = {
   off: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 1, contrast: 1 },
@@ -205,6 +221,99 @@ class BilateralAoNode extends THREE.TempNode {
 }
 
 /**
+ * E9: Half-resolution 8-step screen-space contact shadows toward the sun (isolated RenderTarget pass like GodRaysNode:
+ * 4× faster, never re-evaluated by downstream nodes, strictly clamped to [0.58, 1.0], uniform WGSL/GLSL control flow).
+ */
+class ContactShadowsNode extends THREE.TempNode {
+  static get type(): string { return 'ContactShadowsNode'; }
+  private readonly rt: THREE.RenderTarget;
+  private readonly mat = new THREE.NodeMaterial();
+  private readonly size = new THREE.Vector2();
+  private lastW = 0;
+  private lastH = 0;
+
+  constructor(
+    private readonly depthTex: N,
+    private readonly uProj: N,
+    private readonly uProjInv: N,
+    private readonly uViewMat: N,
+    private readonly uSunDir: N,
+    private readonly uUnderNight: N,
+    private readonly uUnderWater: N,
+  ) {
+    super('vec4');
+    this.rt = new THREE.RenderTarget(1, 1, { type: THREE.UnsignedByteType, depthBuffer: false });
+    this.rt.texture.minFilter = this.rt.texture.magFilter = THREE.LinearFilter;
+    this.rt.texture.generateMipmaps = false;
+    this.rt.texture.name = 'contact shadows';
+    this.updateBeforeType = THREE.NodeUpdateType.FRAME;
+  }
+
+  updateBefore(frame: THREE.NodeFrame): undefined {
+    const renderer = frame.renderer as THREE.Renderer;
+    postState = THREE.RendererUtils.resetRendererState(renderer, postState);
+    renderer.getDrawingBufferSize(this.size);
+    const w = Math.max(1, Math.round(this.size.x * 0.5));
+    const h = Math.max(1, Math.round(this.size.y * 0.5));
+    if (w !== this.lastW || h !== this.lastH) {
+      this.lastW = w;
+      this.lastH = h;
+      this.rt.setSize(w, h);
+    }
+    renderer.autoClear = false;
+    postQuad.material = this.mat;
+    renderer.setRenderTarget(this.rt);
+    postQuad.render(renderer);
+    THREE.RendererUtils.restoreRendererState(renderer, postState);
+    return undefined;
+  }
+
+  setup(builder: THREE.NodeBuilder): N {
+    const shared = context((builder as N).getSharedContext());
+    this.mat.contextNode = shared;
+    this.mat.fragmentNode = Fn(() => {
+      const d0 = this.depthTex.sample(screenUV).r.toVar();
+      const isSky = d0.greaterThanEqual(0.9995);
+      const vp0 = getViewPosition(screenUV, select(isSky, float(0.9999), d0), this.uProjInv).toVar();
+      const viewDist = length(vp0).toVar();
+      const sunV = normalize(this.uViewMat.mul(vec4(this.uSunDir, 0.0)).xyz.add(vec3(0, 1e-4, 0))).toVar();
+      const px = screenUV.mul(vec2(640.0, 360.0));
+      const jitter = fract(float(52.9829189).mul(fract(dot(px, vec2(0.06711056, 0.00583715)))));
+      const occ = float(0.0).toVar();
+      const stepSize = float(0.07).toVar();
+      Loop(8, ({ i }) => {
+        const distS = float(i).add(0.45).add(jitter.mul(0.55)).mul(stepSize);
+        const sp = vp0.add(sunV.mul(distS));
+        const clip = this.uProj.mul(vec4(sp, 1.0));
+        const invW = float(1.0).div(max(abs(clip.w), 1e-3));
+        const pUv = vec2(clip.x.mul(invW).mul(0.5).add(0.5), float(0.5).sub(clip.y.mul(invW).mul(0.5)));
+        const inSc = clip.w.greaterThan(0.05).and(pUv.x.greaterThan(0.004)).and(pUv.x.lessThan(0.996)).and(pUv.y.greaterThan(0.004)).and(pUv.y.lessThan(0.996));
+        const cUv = clamp(pUv, vec2(0.004), vec2(0.996));
+        const sd = this.depthTex.sample(cUv).r;
+        const sVp = getViewPosition(cUv, select(sd.greaterThanEqual(1), float(0.9999), sd), this.uProjInv);
+        const dz = sVp.z.sub(sp.z);
+        const hit = inSc.and(sd.lessThan(0.9995)).and(dz.greaterThan(0.02)).and(dz.lessThan(0.26));
+        occ.assign(max(occ, select(hit, float(1.0), float(0.0))));
+      });
+      const nearFade = float(1.0).sub(smoothstep(18.0, 32.0, viewDist))
+        .mul(smoothstep(0.02, 0.14, this.uSunDir.y))
+        .mul(float(1.0).sub(this.uUnderNight))
+        .mul(float(1.0).sub(this.uUnderWater));
+      const factor = select(isSky, float(1.0), clamp(float(1.0).sub(occ.mul(0.38).mul(nearFade)), 0.58, 1.0));
+      return vec4(factor, factor, factor, 1.0);
+    })();
+    this.mat.needsUpdate = true;
+    return texture(this.rt.texture, screenUV);
+  }
+
+  dispose(): void {
+    this.rt.dispose();
+    this.mat.dispose();
+    super.dispose();
+  }
+}
+
+/**
  * Half-resolution 24-step screen-space god rays (radial sun-shaft march).
  * Runs at W/2×H/2 (~6.7× fewer depth fetches than 40 full-res steps) and skips GPU execution entirely when
  * the sun is off-screen or below the horizon (`uGodStrength <= 0.001`).
@@ -305,27 +414,38 @@ class SurfaceSsrNode extends THREE.Node {
   }
 }
 
+export interface BatchEPostDeps {
+  terrainShadow: TerrainShadowMap;
+  extraLights: ExtraLights;
+}
+
 export function buildPost(
   renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings,
   volHide: THREE.Object3D[] = [], topFallback: TopDownFallback | null = null, clouds: CloudSystem | null = null,
+  batchE: BatchEPostDeps | null = null,
 ): Post {
-  // Show → shader features is an overlay panel, world occlusion / water cascades / clusters / LOD error are drawn by
-  // the materials themselves, and history length replaces the finished image at the end.
-  const view = ['shader features', 'history length', 'world occlusion', 'water cascades', 'clusters', 'LOD error'].includes(String(s.view)) ? 'final' : String(s.view);
+  // Show → shader features is an overlay panel, world occlusion / water cascades / clusters / LOD error / terrain VT & LOD
+  // are drawn by the materials themselves, and history length replaces the finished image at the end.
+  const view = ['shader features', 'history length', 'world occlusion', 'water cascades', 'clusters', 'LOD error', 'terrain VT pages', 'terrain LOD'].includes(String(s.view)) ? 'final' : String(s.view);
   // Show → SSR hits / SSR steps: the refined trace's debug output, whatever the SSR settings.
   const ssrDebug: SSRDebug = view === 'SSR hits' ? 'hits' : view === 'SSR steps' ? 'steps' : 'off';
   const cloudCostView = view === 'cloud cost';
+  const froxelSliceView = view === 'froxel slices';
+  const lightCellView = view === 'lights per cell';
   const final = view === 'final';
   const taaOn = s.aa === 'TAA';
   const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
   const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
-  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView) || view === 'AO only';
+  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView) || view === 'AO only';
   const motionOn = !!s.motionBlur && final;
-  const needNormal = aoOn || ssrOn || view === 'normals';
+  const extraLightsOn = !!batchE && ((s.festoonLights !== 'off' || !!s.areaLights) && final || lightCellView);
+  const needNormal = aoOn || ssrOn || view === 'normals' || extraLightsOn;
   const needVelocity = taaOn || motionOn;
   const volOn = !!s.volumetric && final;
   const volHistory = volOn && s.volQuality !== 'full res, every frame';
   const cloudsOn = !!clouds && ((s.clouds === 'volumetric' && final) || cloudCostView);
+  const froxelOn = (!!s.froxelFog && final) || froxelSliceView;
+  const contactOn = !!s.contactShadows && final;
 
   const cap = s.bloom === 'energy-conserving' ? 60 : 3;
   // Everything this chain creates that holds GPU resources (render targets, materials), disposed with it: a
@@ -340,7 +460,7 @@ export function buildPost(
   // layer (sky, water, impostor cards, stars, dust, distant lights, flare), as v0.5.0's depth pre-pass did. In the
   // scene pass the dust motes and stars would write their depth and normals over what is behind them, and GTAO
   // turned every mote into a black block.
-  const needDepth = needNormal || final || cloudCostView || view === 'depth' || view === 'quad utilisation';
+  const needDepth = needNormal || final || cloudCostView || froxelSliceView || lightCellView || view === 'depth' || view === 'quad utilisation';
   let prePass: ReturnType<typeof pass> | null = null;
   if (needDepth) {
     prePass = own(pass(scene, camera));
@@ -380,15 +500,24 @@ export function buildPost(
   let color: N = scenePass.getTextureNode('output');
 
   // ---- per-frame uniforms
+  const uProj = uniform(new THREE.Matrix4()), uViewMat = uniform(new THREE.Matrix4());
   const uProjInv = uniform(new THREE.Matrix4()), uCamWorld = uniform(new THREE.Matrix4()), uCamPos = uniform(new THREE.Vector3());
   const uSunDir = uniform(new THREE.Vector3()), uFogCol = uniform(new THREE.Color()), uSunCol = uniform(new THREE.Color());
+  const uSkyCol = uniform(new THREE.Color(0.35, 0.45, 0.65));
   const uDensity = uniform(0.012), uFalloff = uniform(0.09);
   const uSunUv = uniform(new THREE.Vector2()), uGodCol = uniform(new THREE.Color()), uGodStrength = uniform(0), uAspect = uniform(1);
   const uMotion = uniform(1), uTime = uniform(0), uFocus = uniform(20);
   const uNear = uniform(camera.near);
   const uVolMat = uniform(new THREE.Matrix4()), uVolStrength = uniform(0);
   const uUnderWater = uniform(0), uUnderDepth = uniform(0), uUnderNight = uniform(0);
+  const uRain = uniform(0.35), uSnow = uniform(0), uWind = uniform(1), uFireIntensity = uniform(1);
+  const uSmokeOn = uniform(1), uSmokeMoment = uniform(1), uTerrainShOn = uniform(1), uPurkinje = uniform(0);
+  const uFroxelLog = uniform(0.78), uFroxelPhase = uniform(1);
   const vu: VolUniforms = { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos, sunDir: uSunDir, sunCol: uSunCol, density: uDensity, volMat: uVolMat, strength: uVolStrength };
+  const fu: FroxelUniforms = {
+    uProjInv, uCamWorld, uCamPos, uSunDir, uSunCol, uFogCol, uTime, uRain, uNight: uUnderNight, uSnow,
+    uLogBlend: uFroxelLog, uPhaseMode: uFroxelPhase, uFireIntensity,
+  };
 
   // ---- screen-space reflections, refined (ssr.ts): Hi-Z closest-depth trace at half res, roughness-driven ray
   // length & smoothness early-out, variable ray count (VRRT), top-down height-map fallback on misses, firefly clamp
@@ -472,6 +601,60 @@ export function buildPost(
 
   color = finite(color, cap);
 
+  // ---- E5 (long-range terrain shadows beyond CSM) + E9 (half-res 8-step screen-space contact shadows)
+  let contactNode: ContactShadowsNode | null = null;
+  if (contactOn) {
+    contactNode = own(new ContactShadowsNode(depthOf(), uProj, uProjInv, uViewMat, uSunDir, uUnderNight, uUnderWater));
+  }
+  if ((contactNode || batchE) && final) {
+    const c = color;
+    const tsTex = batchE?.terrainShadow.texture ?? null;
+    const cSh = contactNode as N;
+    color = Fn(() => {
+      const d0 = depthOf().r.toVar();
+      const isSky = d0.greaterThanEqual(0.9995);
+      const vp0 = getViewPosition(screenUV, select(isSky, float(0.9999), d0), uProjInv).toVar();
+      const wp0 = uCamWorld.mul(vec4(vp0, 1.0)).xyz.toVar();
+      const camDist = length(wp0.sub(uCamPos)).toVar();
+      const shade = float(1.0).toVar();
+
+      // E5: Long-range terrain horizon shadow map fades in smoothly past 70 m where CSM ends (0 extra scene samplers!)
+      if (tsTex) {
+        const sunUp = smoothstep(0.02, 0.14, uSunDir.y).mul(float(1.0).sub(uUnderNight));
+        const farFade = smoothstep(65.0, 125.0, camDist).mul(uTerrainShOn).mul(sunUp);
+        const tUv = wp0.xz.add(TERRAIN_HALF).div(TERRAIN_SIZE);
+        const inB = tUv.x.greaterThan(0).and(tUv.x.lessThan(1)).and(tUv.y.greaterThan(0)).and(tUv.y.lessThan(1));
+        const tSh = texture(tsTex, clamp(tUv, 0.002, 0.998)).level(float(0)).r;
+        shade.mulAssign(mix(float(1.0), select(inB, tSh, float(1.0)), farFade));
+      }
+      if (cSh) {
+        shade.mulAssign(cSh.r);
+      }
+      return select(isSky, c, vec4(c.rgb.mul(shade), c.a));
+    })();
+  }
+
+  // ---- E6 (Pavilion & Neon Area Lights) + E7 (Clustered / Stochastic Festoon String Lights)
+  if (extraLightsOn && batchE) {
+    const c = color;
+    color = Fn(() => {
+      const d0 = depthOf().r.toVar();
+      const isSky = d0.greaterThanEqual(0.9995);
+      const vp0 = getViewPosition(screenUV, select(isSky, float(0.9999), d0), uProjInv).toVar();
+      const wp0 = uCamWorld.mul(vec4(vp0, 1.0)).xyz.toVar();
+      const nView: N = normalize(normal!.rgb.add(vec3(0, 0, 1e-4)));
+      const worldN = normalize(uCamWorld.mul(vec4(nView, 0.0)).xyz);
+      const viewDir = normalize(uCamPos.sub(wp0));
+      // Approximate diffuse reflectance from lit frame so extra lights tint stonework & cobbles naturally
+      const approxAlb = clamp(c.rgb.mul(0.85).add(vec3(0.22)), 0.18, 0.92);
+      const extra = batchE.extraLights.evalLights({
+        wp: wp0, worldN, viewDir, albedo: approxAlb, screenUv: screenUV, time: uTime, cellDebug: lightCellView,
+      });
+      if (lightCellView) return vec4(mix(c.rgb.mul(0.35), extra as N, 0.72) as N, 1.0);
+      return select(isSky, c, vec4(c.rgb.add(extra.mul(float(1.0).sub(uUnderWater))), c.a));
+    })();
+  }
+
   // ---- volumetric clouds (Batch C): quarter-res checkerboard march + half-res temporal reprojection,
   // composited cleanly onto sky pixels (or in front of scenery when flying inside the cloud deck) before fog & god rays.
   let cloudsNode: VolumetricCloudsNode | null = null;
@@ -491,7 +674,7 @@ export function buildPost(
   const volShadow = volOn ? own(new VolShadow(renderer)) : null;
   const volNode = volHistory ? own(new VolumetricLightNode(vu, volShadow!.depth, depthOf())) : null;
   if (volOn) {
-    const c = color, baseFog = !!s.fog;
+    const c = color, baseFog = !!s.fog && !froxelOn;
     const L: N = volNode ?? volumetricFull(vu, volShadow!.depth, depthOf());
     color = Fn(() => {
       const d = depthOf().r;
@@ -513,8 +696,22 @@ export function buildPost(
     })();
   }
 
+  // ---- E2: 3D Froxel Volumetric Fog (64×36×32 packed atlas: lake basin mist + sun/lamp/campfire scattering)
+  let froxelNode: FroxelFogNode | null = null;
+  if (froxelOn) {
+    froxelNode = own(new FroxelFogNode(fu, depthOf(), clouds, batchE?.terrainShadow.texture ?? null, froxelSliceView));
+    const c = color, fr = froxelNode as N;
+    color = froxelSliceView ? vec4(fr.rgb, 1.0) : Fn(() => {
+      const fv = fr.toVar();
+      const dry = float(1.0).sub(uUnderWater);
+      const trans = mix(float(1.0), clamp(fv.a, 0.0, 1.0), dry);
+      const scat = fv.rgb.mul(dry);
+      return vec4(c.rgb.mul(trans).add(scat), c.a);
+    })();
+  }
+
   // ---- exponential height fog with a glow toward the sun, integrated along each pixel's ray.
-  if (s.fog && final && !volOn) {
+  if (s.fog && final && !volOn && !froxelOn) {
     const c = color;
     color = Fn(() => {
       const d = depthOf().r;
@@ -542,6 +739,27 @@ export function buildPost(
     color = Fn(() => {
       const add = select(uGodStrength.greaterThan(0.001), uGodCol.mul(rays.r).mul(uGodStrength), vec3(0));
       return vec4(c.rgb.add(add), c.a);
+    })();
+  }
+
+  // ---- E3 + E4: Lakeside campfire volumetric smoke plume (tight AABB march, Moment vs Beer self-shadowing)
+  if (final) {
+    const c = color;
+    color = Fn(() => {
+      const d = depthOf().r.toVar();
+      const isSky = d.greaterThanEqual(0.9995);
+      const vp = getViewPosition(screenUV, select(isSky, float(0.9999), d), uProjInv).toVar();
+      const wp = uCamWorld.mul(vec4(vp, 1.0)).xyz;
+      const ray = wp.sub(uCamPos);
+      const rawDist = length(ray).toVar();
+      const dir = ray.div(max(rawDist, 1e-4));
+      const sceneDist = select(isSky, float(2000.0), rawDist);
+      const sm = campfireSmokeMarch({
+        camPos: uCamPos, dir, sceneDist, sunDir: uSunDir, sunCol: uSunCol, skyCol: uSkyCol,
+        time: uTime, wind: uWind, enabled: uSmokeOn.mul(float(1.0).sub(uUnderWater)),
+        momentShadow: uSmokeMoment, fireIntensity: uFireIntensity, screenUv: screenUV,
+      }).toVar();
+      return vec4(c.rgb.mul(sm.a).add(sm.rgb), c.a);
     })();
   }
 
@@ -696,7 +914,7 @@ export function buildPost(
   // ---- tone mapping and the output colour space, then display-space touches.
   color = renderOutput(color);
   const grade = GRADES[String(s.grade)] ?? GRADES.off;
-  if ((s.grade !== 'off' || s.lens) && final) {
+  if ((s.grade !== 'off' || s.lens || s.nightLook === 'Purkinje') && final) {
     const lens = !!s.lens;
     const src = lens ? own(convertToTexture(color)) as N : null;
     const c0 = color;
@@ -720,6 +938,10 @@ export function buildPost(
       const l = dot(c, vec3(0.2126, 0.7152, 0.0722));
       c.assign(mix(vec3(l), c, grade.sat));
       c.assign(c.sub(0.5).mul(grade.contrast).add(0.5));
+      // E8: Scotopic Purkinje night shift (desaturates dark shadows toward cool silver-blue rod vision while keeping warm lights)
+      const purkWeight = uPurkinje.mul(smoothstep(0.35, 0.9, uUnderNight)).mul(float(1.0).sub(smoothstep(0.18, 0.65, l)));
+      const rodCol = vec3(l.mul(0.72), l.mul(0.88), l.mul(1.22));
+      c.assign(mix(c, rodCol, purkWeight.mul(0.75)));
       if (lens) {
         const v = smoothstep(0.85, 0.25, length(cc.mul(vec2(uAspect, 1))).mul(0.9));
         c.mulAssign(mix(0.55, 1, v));
@@ -752,8 +974,10 @@ export function buildPost(
   return {
     pipeline,
     scenePass,
-    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, clouds: cloudsNode, renderOutput, vec4, vec3, float }; },
+    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, clouds: cloudsNode, froxel: froxelNode, renderOutput, vec4, vec3, float }; },
     update(f) {
+      uProj.value.copy(camera.projectionMatrix);
+      uViewMat.value.copy(camera.matrixWorldInverse);
       uProjInv.value.copy(camera.projectionMatrixInverse);
       uCamWorld.value.copy(camera.matrixWorld);
       uCamPos.value.copy(camera.position);
@@ -763,11 +987,34 @@ export function buildPost(
       uTime.value = f.time;
       uFocus.value = f.focus;
       const el = f.sunDir.y, day = 1 - f.night;
-      fogA.setRGB(0.42, 0.5, 0.62);
-      fogB.setRGB(0.55, 0.42, 0.33);
-      uFogCol.value.copy(fogA).lerp(fogB, smooth(0.35, 0.03, el)).multiplyScalar(0.025 + 0.9 * day);
+      if (f.horizonColor) {
+        // Tone-compress HDR sky LUT radiance into natural physical fog scattering colour (~0.35-0.62 range)
+        const h = f.horizonColor;
+        uFogCol.value.setRGB(
+          (h.r / (1 + h.r)) * 0.62,
+          (h.g / (1 + h.g)) * 0.62,
+          (h.b / (1 + h.b)) * 0.62,
+        ).multiplyScalar(0.04 + 0.96 * day);
+      } else {
+        fogA.setRGB(0.42, 0.5, 0.62);
+        fogB.setRGB(0.55, 0.42, 0.33);
+        uFogCol.value.copy(fogA).lerp(fogB, smooth(0.35, 0.03, el)).multiplyScalar(0.025 + 0.9 * day);
+      }
+      if (f.zenithColor) {
+        const z = f.zenithColor;
+        uSkyCol.value.setRGB(z.r / (1 + z.r), z.g / (1 + z.g), z.b / (1 + z.b));
+      }
       uSunCol.value.copy(f.sunColor).multiplyScalar(day * smooth(-0.05, 0.1, el) * 0.8);
-      uDensity.value = 0.0015 + 0.003 * f.rain;
+      uDensity.value = (0.0015 + 0.003 * f.rain) * (f.fogMul ?? 1.0);
+      uRain.value = f.rain;
+      uSnow.value = f.snow ?? 0;
+      uWind.value = f.wind ?? 1;
+      uFireIntensity.value = f.fireIntensity ?? 1;
+      uSmokeOn.value = f.smokeOn === false ? 0 : 1;
+      uSmokeMoment.value = f.smokeMoment === false ? 0 : 1;
+      uTerrainShOn.value = f.terrainShadowsOn === false ? 0 : 1;
+      uFroxelPhase.value = f.froxelPhase === 'dual-lobe HG' ? 0 : 1;
+      uPurkinje.value = f.nightLook === 'Purkinje' ? 1 : 0;
       if (volShadow) {
         // The air's shadow map: centred ~45 m ahead of the camera, where shafts are seen.
         camera.getWorldDirection(ahead);

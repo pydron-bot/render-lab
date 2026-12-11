@@ -12,6 +12,8 @@ import { buildForest, type Season } from './trees';
 import { buildGrass } from './grass';
 import { buildProbe } from './probe';
 import { buildPost, CHAIN_KEYS, type Post } from './post';
+import type { AtmosphereMode, RayleighSpace, WeatherMode } from './atmosphere';
+import type { FestoonMode } from './lights-e';
 import { buildUi } from './ui';
 import { buildMud } from './mud';
 import { buildWorldOcclusion } from './topdown';
@@ -170,7 +172,10 @@ function resize(fromWindow = false): void {
 
 function rebuildPost(): void {
   post?.dispose();
-  post = buildPost(renderer, scene, camera, s, [grass.group], wao.fallback, world.clouds);
+  post = buildPost(renderer, scene, camera, s, [grass.group], wao.fallback, world.clouds, {
+    terrainShadow: world.terrainShadow,
+    extraLights: world.extraLights,
+  });
 }
 
 // ---- shadows
@@ -282,8 +287,16 @@ function apply(key: string): void {
       world.lodLights.visible = !!v;
       break;
     case 'sky':
-      world.sky.visible = !!v;
-      world.flatSky.visible = !v;
+    case 'atmosphere': {
+      const mode = String(s.atmosphere ?? (s.sky ? 'physical (Hillaire)' : 'flat'));
+      world.atmosphere.skyMesh.visible = mode === 'physical (Hillaire)';
+      world.sky.visible = mode === 'Preetham';
+      world.flatSky.visible = mode === 'flat';
+      lastEnvSun.set(9, 9, 9);
+      break;
+    }
+    case 'rayleighSpace':
+      lastEnvSun.set(9, 9, 9);
       break;
     case 'clouds':
       // Migrate older saved boolean settings (`true` → `'volumetric'`, `false` → `'off'`).
@@ -676,10 +689,52 @@ function frame(): void {
   const hour = Number(s.hour);
   const season = (String(s.season) as Season) || 'Summer';
   world.update(dt, time, camera, hour, { flowClouds: true });
-  world.boat.step(dt, time, Number(s.wind));
-  world.wind.update(dt, time, s.windAnim ? Number(s.wind) : 0, camera, world.boat.motor);
-  world.stream.update(time, Number(s.wind), world.sunDir, world.sun.color, world.night);
-  mud.update(dt, Number(s.rain));
+  // Detect live camera submersion early so atmosphere/auto-exposure/post share the exact same value.
+  const camGround = heightAt(camera.position.x, camera.position.z);
+  const inLakeBasin = camGround < WATER_Y + 0.05 && Math.hypot(camera.position.x - LAKE.x, (camera.position.z - LAKE.z) * 0.8) < LAKE.r + 8;
+  const surfY = s.water === 'waves (Crest)' ? evalWaterHeight(camera.position.x, camera.position.z, time, Number(s.wind)) : WATER_Y;
+  const subDepth = inLakeBasin ? surfY - camera.position.y : -1;
+  const tSub = Math.max(0, Math.min(1, (subDepth + 0.08) / 0.22));
+  const underwater = tSub * tSub * (3 - 2 * tSub);
+
+  // Batch E1 + E8 + E10: Hillaire atmosphere LUTs, weather state machine (snow/rain/rainbow), and EV auto-exposure.
+  const atmoMode = (String(s.atmosphere ?? 'physical (Hillaire)') as AtmosphereMode);
+  world.atmosphere.update({
+    dt, time, sunDir: world.sunDir, night: world.night,
+    mode: atmoMode,
+    rayleighSpace: (String(s.rayleighSpace ?? 'LMS') as RayleighSpace),
+    weatherMode: (String(s.weather ?? 'Manual') as WeatherMode),
+    manualRain: Number(s.rain),
+    manualWind: Number(s.wind),
+    manualCloudCov: Number(s.cloudCoverage ?? 0.48),
+    manualCloudType: Number(s.cloudType ?? 0.62),
+    manualSnow: Number(s.snowCover ?? 0),
+    underwater,
+    autoExposureOn: !!s.autoExposure,
+    manualExposure: Number(s.exposure),
+  });
+  const effRain = world.atmosphere.weather.rain;
+  const effWind = world.atmosphere.weather.wind;
+  const effSnow = world.atmosphere.weather.snow;
+  world.surface.uSnow.value = effSnow;
+  world.plazaUniforms.uWet.value = effRain;
+  world.pavilion.uniforms.uWet.value = effRain;
+  renderer.toneMappingExposure = world.atmosphere.autoExposure;
+  // Sync sky dome visibility cleanly (Hillaire vs Preetham vs flat)
+  world.sky.visible = atmoMode === 'Preetham';
+  world.flatSky.visible = atmoMode === 'flat';
+  // E3 campfire + E6/E7 area & clustered festoon lights
+  world.campfire.update(time, world.night, !!s.campfireSmoke);
+  world.extraLights.update(camera, world.night, world.sunDir.y, {
+    festoon: (String(s.festoonLights ?? 'clustered') as FestoonMode),
+    areaLights: !!s.areaLights,
+    sphereNewton: s.sphereSpec !== 'representative point',
+  });
+
+  world.boat.step(dt, time, effWind);
+  world.wind.update(dt, time, s.windAnim ? effWind : 0, camera, world.boat.motor);
+  world.stream.update(time, effWind, world.sunDir, world.sun.color, world.night);
+  mud.update(dt, effRain);
   world.flare.visible = world.flare.visible && !!s.flare && (s.view === 'final' || s.view === 'shader features');
   forest.update(camera, {
     instancing: !!s.instancing, lod: !!s.lod, smoothLod: !!s.smoothLod, impostors: !!s.impostors,
@@ -688,7 +743,7 @@ function frame(): void {
   });
   grass.update(camera, {
     density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling,
-    wind: !!s.windAnim, windStrength: Number(s.wind), time, season,
+    wind: !!s.windAnim, windStrength: effWind, time, season,
     sunDir: world.sunDir, sunColor: world.sun.color, night: world.night,
   });
   world.clusters.update(camera, renderer.getDrawingBufferSize(bufSize).y || innerHeight, !!s.lod);
@@ -722,27 +777,30 @@ function frame(): void {
   // 'pre': the boat wake, water cascades & caustics, the air's shadow map (drawn in post.update) and a live probe's cube face.
   renderer.info.reset();
   gpu.begin('pre');
+  world.terrainShadow.update(renderer, world.sunDir, !!s.terrainShadows);
   world.terrainVT.update(renderer, camera, !!s.terrainVt || s.view === 'terrain VT pages', s.view === 'terrain VT pages');
   world.boat.updateWake(renderer);
-  world.crestWater.update(renderer, camera, time, Number(s.wind), Number(s.rain), world.sunDir, world.sun.color, world.night);
-  world.clouds.update(renderer, camera, time, Number(s.wind), Number(s.rain), world.sunDir, world.sun.color, world.night, {
+  world.crestWater.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night);
+  world.clouds.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night, {
     volumetric: s.clouds === 'volumetric' || s.view === 'cloud cost',
-    coverage: Number(s.cloudCoverage ?? 0.48),
-    type: Number(s.cloudType ?? 0.62),
+    coverage: world.atmosphere.weather.cloudCoverage,
+    type: world.atmosphere.weather.cloudType,
     phase: String(s.cloudPhase ?? 'Horizon (Nubis)'),
     noise: String(s.cloudNoise ?? 'Alligator (Nubis³)'),
     shadows: !!s.cloudShadows,
   });
-  // Detect live camera submersion beneath the lake's animated wave surface for the underwater view shader.
-  const camGround = heightAt(camera.position.x, camera.position.z);
-  const inLakeBasin = camGround < WATER_Y + 0.05 && Math.hypot(camera.position.x - LAKE.x, (camera.position.z - LAKE.z) * 0.8) < LAKE.r + 8;
-  const surfY = s.water === 'waves (Crest)' ? evalWaterHeight(camera.position.x, camera.position.z, time, Number(s.wind)) : WATER_Y;
-  const subDepth = inLakeBasin ? surfY - camera.position.y : -1;
-  const tSub = Math.max(0, Math.min(1, (subDepth + 0.08) / 0.22));
-  const underwater = tSub * tSub * (3 - 2 * tSub);
   post!.update({
-    dt, time, sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, rain: Number(s.rain),
+    dt, time, sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, rain: effRain,
     focus: camera.position.distanceTo(controls.target), underwater, underwaterDepth: Math.max(0, subDepth),
+    horizonColor: atmoMode === 'physical (Hillaire)' ? world.atmosphere.horizonColor : undefined,
+    zenithColor: world.atmosphere.zenithColor,
+    snow: effSnow, wind: effWind, fogMul: world.atmosphere.weather.fogMul,
+    fireIntensity: world.campfire.fireIntensity,
+    smokeOn: !!s.campfireSmoke,
+    smokeMoment: s.smokeShadows !== 'Beer',
+    terrainShadowsOn: !!s.terrainShadows,
+    froxelPhase: String(s.froxelPhase ?? 'Cornette-Shanks'),
+    nightLook: String(s.nightLook ?? 'Purkinje'),
   });
 
   // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).

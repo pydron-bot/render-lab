@@ -20,6 +20,9 @@ import { buildCloudSystem, type CloudSystem } from './clouds';
 import { buildPbrLibrary, type PbrLibrary } from './pbr-textures';
 import { buildQuadtreeTerrain, buildTerrainMaps, type QuadtreeTerrain, type TerrainMaps } from './terrain-lod';
 import { buildTerrainVT, type TerrainVT } from './terrain-vt';
+import { buildAtmosphere, type AtmosphereSystem } from './atmosphere';
+import { buildCampfire, buildTerrainShadowMap, type Campfire, type TerrainShadowMap } from './froxels';
+import { buildExtraLights, type ExtraLights } from './lights-e';
 import {
   attachPlazaDetails, attachRockSurface, attachTerrainSurface, attachTravertineSurface,
   createSurfaceUniforms, type SurfaceUniforms,
@@ -216,6 +219,10 @@ export interface World {
   terrainMaps: TerrainMaps;
   terrainVT: TerrainVT;
   quadtreeTerrain: QuadtreeTerrain;
+  atmosphere: AtmosphereSystem;
+  campfire: Campfire;
+  terrainShadow: TerrainShadowMap;
+  extraLights: ExtraLights;
   pavilion: PavilionInterior;
   water: WaterMesh;
   cheapWater: THREE.Mesh;
@@ -371,6 +378,10 @@ export function buildWorld(): World {
   const terrainMaps = buildTerrainMaps();
   const terrainVT = buildTerrainVT(pbr, terrainMaps);
   const quadtreeTerrain = buildQuadtreeTerrain(terrainMaps);
+  const atmosphere = buildAtmosphere(scene, NO_DEPTH);
+  const campfire = buildCampfire(scene);
+  const terrainShadow = buildTerrainShadowMap(terrainMaps);
+  const extraLights = buildExtraLights(scene);
 
   const terrainMat = new THREE.MeshStandardNodeMaterial({ roughness: 0.90 });
   attachTerrainSurface(terrainMat, pbr, surface, { vt: terrainVT });
@@ -822,7 +833,7 @@ export function buildWorld(): World {
   const dayLight = new THREE.Color(), sunCol = new THREE.Color(), horizonDay = new THREE.Color(0.7, 0.8, 0.95);
 
   const w: World = {
-    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, clouds, pbr, surface, terrain, terrainMaps, terrainVT, quadtreeTerrain, pavilion, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
+    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, clouds, pbr, surface, terrain, terrainMaps, terrainVT, quadtreeTerrain, atmosphere, campfire, terrainShadow, extraLights, pavilion, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
     normalMapped, textures,
     showcase: { knot, knotMat, glass, cushion, bubble, bubbleMesh },
     lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor, notInMirror,
