@@ -75,7 +75,10 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
     // Low detail, opaque only: no grass, particles, sprites or flare; the cheap water (no mirror render inside a probe).
     const vis = hide.map((o) => o.visible);
     for (const o of hide) o.visible = false;
+    const crest = world.crestWater.mesh.visible;
     const water = world.water.visible;
+    const cheap = world.cheapWater.visible;
+    world.crestWater.mesh.visible = false;
     world.water.visible = false;
     world.cheapWater.visible = true;
     // As in the sky capture: no sun disc and a weaker halo (the sun's light comes from the directional light).
@@ -103,8 +106,9 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
     renderer.setRenderTarget(prevTarget, prevFace, prevMip);
     su.showSunDisc.value = disc;
     su.mieCoefficient.value = mie;
+    world.crestWater.mesh.visible = crest;
     world.water.visible = water;
-    world.cheapWater.visible = !water;
+    world.cheapWater.visible = cheap;
     hide.forEach((o, i) => { o.visible = vis[i]; });
   }
 

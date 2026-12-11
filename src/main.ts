@@ -262,9 +262,17 @@ function apply(key: string): void {
         t.needsUpdate = true;
       }
       break;
-    case 'water':
-      world.water.visible = v === 'planar reflection';
-      world.cheapWater.visible = !world.water.visible;
+    case 'water': {
+      // Older saved settings stored 'planar reflection' for the default quality water; migrate to 'waves (Crest)'.
+      if (v === 'planar reflection') s.water = 'waves (Crest)';
+      const mode = String(s.water);
+      world.crestWater.mesh.visible = mode === 'waves (Crest)';
+      world.water.visible = mode === 'flat planar';
+      world.cheapWater.visible = mode === 'cheap';
+      break;
+    }
+    case 'waterCaustics':
+      world.crestWater.setCaustics(!!v);
       break;
     case 'particles':
       world.particles.visible = !!v;
@@ -287,6 +295,7 @@ function apply(key: string): void {
       break;
     case 'view':
       wao.uniforms.uWaoDebug.value = v === 'world occlusion' ? 1 : 0;
+      world.crestWater.setDebugCascades(v === 'water cascades');
       fxPanel.show(v === 'shader features');
       break;
     case 'pom':
@@ -486,9 +495,10 @@ function frame(): void {
 
   const cpuLogicEnd = performance.now();
   camera.updateProjectionMatrix();
-  // 'pre': the air's shadow map (drawn in post.update) and a live probe's cube face.
+  // 'pre': the water cascades & caustics, the air's shadow map (drawn in post.update) and a live probe's cube face.
   renderer.info.reset();
   gpu.begin('pre');
+  world.crestWater.update(renderer, camera, time, Number(s.wind), world.sunDir, world.sun.color, world.night);
   post!.update({ dt, time, sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, rain: Number(s.rain), focus: camera.position.distanceTo(controls.target) });
 
   // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).

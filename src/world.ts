@@ -10,6 +10,7 @@ import { skyLit } from './skylight';
 import { fx, fxNoise } from './shaderfx';
 import { SkyMesh } from 'three/examples/jsm/objects/SkyMesh.js';
 import { WaterMesh } from './water-mesh';
+import { buildCrestWater, type CrestWater } from './water';
 import { LensflareElement, LensflareMesh } from 'three/examples/jsm/objects/LensflareMesh.js';
 import { makeCobble, makeDetail, makeGlow, makeRing, makeWaterNormals, tileFbm } from './tex';
 
@@ -110,6 +111,7 @@ export interface World {
   sunDir: THREE.Vector3;
   /** 0 day … 1 full night. */
   night: number;
+  crestWater: CrestWater;
   water: WaterMesh;
   cheapWater: THREE.Mesh;
   /** Materials that cascaded shadows can take over (no custom vertex work of their own). */
@@ -245,13 +247,20 @@ export function buildWorld(): World {
   terrain.name = 'terrain';
   scene.add(terrain);
   csmMaterials.push(terrainMat);
-  dual.push([terrain, terrainMat, skyLit(new THREE.MeshLambertNodeMaterial({ vertexColors: true, map: detail.map }))]);
+  const terrainLegacy = skyLit(new THREE.MeshLambertNodeMaterial({ vertexColors: true, map: detail.map }));
+  dual.push([terrain, terrainMat, terrainLegacy]);
 
   // ---- water
   const wn = makeWaterNormals();
   textures.push(wn);
-  // three's node version of the same water: a planar reflection (now at half the screen's resolution rather than
-  // 512²) under moving normal maps. Its waves run on the demo's clock at v0.5.0's rate (water-mesh.ts).
+  // Objects hidden while any water planar reflection renders (filled below as those meshes are built).
+  const notInMirror: THREE.Object3D[] = [];
+  // Multi-resolution Crest lake water (default) + geometric refracted caustics on the lake bed.
+  const crestWater = buildCrestWater(scene, wn, notInMirror);
+  scene.add(crestWater.mesh);
+  crestWater.addCausticsTo(terrainMat);
+  crestWater.addCausticsTo(terrainLegacy);
+  // Legacy flat planar water (kept selectable as Water → flat planar).
   const water = new WaterMesh(new THREE.PlaneGeometry(420, 360), {
     waterNormals: wn, sunDirection: new THREE.Vector3(), sunColor: 0xffffff, waterColor: 0x0c2b33, distortionScale: 2.2,
   });
@@ -259,6 +268,7 @@ export function buildWorld(): World {
   water.rotation.x = -Math.PI / 2;
   water.position.set(LAKE.x, WATER_Y, LAKE.z + 40);
   water.layers.set(NO_DEPTH);
+  water.visible = false;
   scene.add(water);
   const cheapWater = new THREE.Mesh(
     new THREE.PlaneGeometry(420, 360),
@@ -453,7 +463,7 @@ export function buildWorld(): World {
   // view camera whose framebuffer copy would land outside the smaller mirror target; and the point sprites (stars,
   // distant lights, particles, added below), whose size is in screen pixels and so doubles in the half-size mirror.
   // Unlike v0.5.0's mirror (layer 0 only, on black), it does show the sky.
-  const notInMirror: THREE.Object3D[] = [glassMesh, bubbleMesh, stars];
+  notInMirror.push(glassMesh, bubbleMesh, stars);
   const shown: boolean[] = [];
   let restoreMirrorShadows: (() => void) | null = null;
   // The mirror renders through its own virtual camera, so hold live shadows (already up to date from the main view)
@@ -596,7 +606,7 @@ export function buildWorld(): World {
   const dayLight = new THREE.Color(), sunCol = new THREE.Color(), horizonDay = new THREE.Color(0.7, 0.8, 0.95);
 
   const w: World = {
-    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
+    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
     normalMapped, textures,
     showcase: { knot, knotMat, glass, cushion, bubble, bubbleMesh },
     lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor, notInMirror,
@@ -657,6 +667,7 @@ export function buildWorld(): World {
       water.sunColor.value.copy(sunCol).multiplyScalar(w.night > 0.5 ? 0.15 : 1);
       water.time.value = time * 0.6;
       water.pruneMirrors();
+      crestWater.pruneMirrors();
       const wn2 = (cheapWater.material as THREE.MeshStandardNodeMaterial).normalMap!;
       wn2.offset.set(time * 0.01, time * 0.006);
       // Lamps on at dusk.

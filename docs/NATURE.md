@@ -43,12 +43,16 @@ Small infrastructure that several batches rely on, each with its own debug view.
 
 ## Batch A: water and SSR
 
-In progress, in TSL. **A1 complete (v0.7.0 + v0.7.1)** (`src/hiz.ts`, `src/ssr.ts`, toggle **SSR quality: refined / three.js**, **Show: SSR hits / SSR steps**). three's r186 `SSRNode` was checked first: it now has optional binary refinement and a stochastic mode, but its mirror path still marches a pixel per step without jitter and has no fail-dark or view-space thickness, so A1 is our own trace.
+In progress, in TSL. **A1 complete (v0.7.0 + v0.7.1)** (`src/hiz.ts`, `src/ssr.ts`, toggle **SSR quality: refined / three.js**, **Show: SSR hits / SSR steps**). **A2 complete (v0.8.0)** (`src/water.ts`, **Water: waves (Crest) / flat planar / cheap**, **Water caustics** toggle, **Show: water cascades**).
 
 A1 status:
 - ✅ v0.7.0 (core): view-space ray with blue-noise jitter, binary-search + secant refinement, thickness from linear depth plus the step's own depth change, start offset along the normal, near-plane clip, edge and backface fades, confidence in alpha (premultiplied), fail dark, early-out on zero reflectivity, half resolution + Batch 0 history + depth-aware upsample, both debug views.
 - ✅ v0.7.1 (complete): 5-level half-float linear Hi-Z min/max depth pyramid (`src/hiz.ts`) with stackless closest-HZB traversal, per-pixel roughness packed into the pre-pass MRT (`SurfaceSsrNode`) driving ray length + smoothness early-out (`> 0.55`) + roughness-cone jitter, variable ray count from history sample count (CoD VRRT: 2 rays on disoccluded glossy pixels, 1 ray once converged), top-down colour + height-map fallback (`src/topdown.ts`) resuming unoccluded misses from the last visible point, firefly clamp + `L^0.625` luminance compression/decompression + analytic `DFGApprox` demodulated composite, and source-coded colours in Show: SSR hits (UV = screen, cyan = height map, blue = probe/sky, purple = roughness skip).
-- 💡 Deferred until later batches land: writing sloped water into SSR depth (lands with A2 water) and reusing diffuse probes / global SDF for rough rays (lands with F1/F4/F8).
+- 💡 Deferred until later batches land: writing sloped water into SSR depth and reusing diffuse probes / global SDF for rough rays (lands with F1/F4/F8).
+
+A2 status:
+- ✅ v0.8.0 (complete): 4 camera-focused `256²` RGBA16F Gerstner wave cascades (28 fetch-limited waves, shallow-water dispersion, crest-pinching sign, shore damping, wavelength-normalised scatter mask in `.w`, combined coarse-to-fine), unified 5-ring power-of-two CDClipmap (`1` draw call, geomorphed outer bands snapped to 4 m world grid), baked `256²` lake-depth texture, Beer-Lambert absorption over `viewportSharedTexture` refraction, central-difference wave normals + 2D Jacobian crest whitecaps + animated shore foam, cascade-scaled dual-layer detail normals, backlit scatter glow, half-res planar reflection (`reflector` with `holdShadows` & mirror pruning), Schlick Fresnel + GGX specular, Doom Eternal-style `96×96` geometric refracted caustics (`512²` HalfFloat projected onto submerged terrain via `shaderfx`), **Show → water cascades** overlay, and `evalWaterHeight()` shared for A3 boat buoyancy.
+- 💡 Optional / deferred: shoreline swash curve mesh and before/after-water transparency split.
 
 
 1. **SSR rewrite.** A `ShaderPass` of our own replacing `SSRPass`, toggle **SSR quality: three.js / refined**:

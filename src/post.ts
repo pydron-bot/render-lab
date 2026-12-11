@@ -119,9 +119,9 @@ export function buildPost(
   renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings,
   volHide: THREE.Object3D[] = [], topFallback: TopDownFallback | null = null,
 ): Post {
-  // Show → shader features is an overlay panel on the normal image, world occlusion is drawn by the materials, and
-  // history length replaces the finished image at the end (or shows it, when no history is running).
-  const view = ['shader features', 'history length', 'world occlusion'].includes(String(s.view)) ? 'final' : String(s.view);
+  // Show → shader features is an overlay panel on the normal image, world occlusion and water cascades are drawn by
+  // the materials themselves, and history length replaces the finished image at the end.
+  const view = ['shader features', 'history length', 'world occlusion', 'water cascades'].includes(String(s.view)) ? 'final' : String(s.view);
   // Show → SSR hits / SSR steps: the refined trace's debug output, whatever the SSR settings.
   const ssrDebug: SSRDebug = view === 'SSR hits' ? 'hits' : view === 'SSR steps' ? 'steps' : 'off';
   const final = view === 'final';

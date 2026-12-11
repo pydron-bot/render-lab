@@ -21,7 +21,8 @@ npm run typecheck
 | --- | --- |
 | `src/features.ts` | Every control: label, explanation, "seen in", cost; defaults and presets |
 | `src/world.ts` | The scene: sky, terrain, water, plaza (parallax + wetness), stonework, materials, lamps, particles, day/night |
-| `src/water-mesh.ts` | Node-based planar-reflection water (`WaterMesh`) driven by the demo clock, with mirror-target pruning |
+| `src/water.ts` | Crest-style 4-cascade Gerstner lake water, CDClipmap mesh, Beer-Lambert refraction, Jacobian/shore foam and geometric caustics |
+| `src/water-mesh.ts` | Legacy flat planar-reflection water (`WaterMesh`) driven by the demo clock, with mirror-target pruning |
 | `src/skylight.ts` | Sky irradiance environment node for Lambert and Phong node materials |
 | `src/trees.ts` | Forest: LOD, impostors, instancing |
 | `src/grass.ts` | Chunked instanced grass with TSL vertex wind |

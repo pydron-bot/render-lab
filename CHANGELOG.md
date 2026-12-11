@@ -4,6 +4,14 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.8.0 — 2026-12-11
+Nature plan Batch A2 complete: Crest-style multi-resolution lake water and geometric refracted caustics (`src/water.ts`).
+- **4-cascade Gerstner wave simulation:** 28 fetch-limited Gerstner waves across four camera-focused `256×256` RGBA16F displacement cascades (`16 / 32 / 64 / 128 m`), snapped to whole texels with shallow-water dispersion, crest-pinching horizontal sign, shore damping and a wavelength-normalised scatter mask in `.w`, combined coarse-to-fine in 4 tiny fullscreen passes. Also exports `evalWaterHeight()` using the exact same 28-wave table for A3 boat buoyancy.
+- **Unified CDClipmap mesh:** 5 concentric power-of-two LOD rings merged into a single `BufferGeometry` (`1` draw call, ~32k triangles), snapped to the coarsest 4 m grid so vertices never swim, geomorphing smoothly in each ring's outer 25% band across both vertex spacing and cascade textures.
+- **Baked lake-depth texture, refraction & shading:** one-time `256×256` RGBA8 lake-depth map drives Beer-Lambert depth absorption over `viewportSharedTexture` scene refraction, shore refraction fade, wave damping and animated shore lapping foam. Central-difference wave normals + 2D Jacobian determinant crest whitecaps, cascade-scaled dual-layer detail normals, backlit subsurface scatter glow, half-res planar reflection (`reflector` with `holdShadows` & mirror-target pruning), Schlick Fresnel and GGX sun specular.
+- **Geometric refracted caustics (`Water caustics` toggle):** Doom Eternal-style `96×96` grid refracted along `refract(-sunDir, N)` by water depth into a `512×512` HalfFloat target (`oldArea / newArea`, additive), projected onto the submerged lake bed via `shaderfx` (`water-caustics`).
+- **Controls & debug view:** **Water** is now `waves (Crest) / flat planar / cheap` (saved `planar reflection` migrates to `waves (Crest)`; Medium/High/Ultra default to `waves (Crest)` + caustics, Phone/Low stay `cheap`), plus **Show → water cascades** painting the clipmap rings, morph bands, texel grid and wave crests.
+
 ## 0.7.1 — 2026-12-11
 Nature plan Batch A1 complete: full hierarchical SSR, fallback chain, roughness & VRRT.
 - **Hierarchical min-depth march (`src/hiz.ts`):** builds a 5-level half-float linear `(minZ, maxZ)` depth pyramid (`1/2 → 1/32` of screen, zero texture-feedback hazards) and walks it with a stackless closest-HZB traversal — leaping empty space in large strides while descending to mip 0 so thin occluders (lamp poles, pillars, bench legs) aren't skipped, followed by 5 binary-search + 1 secant refinement step on full-res depth.
