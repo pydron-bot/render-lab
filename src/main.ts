@@ -14,6 +14,7 @@ import { buildProbe } from './probe';
 import { buildPost, CHAIN_KEYS, type Post } from './post';
 import type { AtmosphereMode, RayleighSpace, WeatherMode } from './atmosphere';
 import type { FestoonMode } from './lights-e';
+import type { ClothBrdfMode, MultiScatterMode, SpecAaMode, SssMode } from './materials-g';
 import { buildUi } from './ui';
 import { buildMud } from './mud';
 import { buildWorldOcclusion } from './topdown';
@@ -249,7 +250,11 @@ function apply(key: string): void {
       break;
     case 'shadows': {
       renderer.shadowMap.enabled = v !== 'off';
-      renderer.shadowMap.type = v === 'hard' ? THREE.BasicShadowMap : v === 'VSM' ? THREE.VSMShadowMap : THREE.PCFShadowMap;
+      const nextType = v === 'hard' ? THREE.BasicShadowMap : v === 'VSM' ? THREE.VSMShadowMap : THREE.PCFShadowMap;
+      if (renderer.shadowMap.type !== nextType) {
+        renderer.shadowMap.type = nextType;
+        if (!suppressPostRebuild && post) rebuildPost();
+      }
       forEachShadow(tuneShadow);
       break;
     }
@@ -723,12 +728,33 @@ function frame(): void {
   // Sync sky dome visibility cleanly (Hillaire vs Preetham vs flat)
   world.sky.visible = atmoMode === 'Preetham';
   world.flatSky.visible = atmoMode === 'flat';
-  // E3 campfire + E6/E7 area & clustered festoon lights
+  // E3 campfire + E6/E7 area & clustered festoon lights + Batch G materials & characters
   world.campfire.update(time, world.night, !!s.campfireSmoke);
   world.extraLights.update(camera, world.night, world.sunDir.y, {
     festoon: (String(s.festoonLights ?? 'clustered') as FestoonMode),
     areaLights: !!s.areaLights,
     sphereNewton: s.sphereSpec !== 'representative point',
+  });
+  const specAaMode = (String(s.specAa ?? 'both') as SpecAaMode);
+  world.surface.uSpecAa.value = specAaMode === 'off' ? 0 : specAaMode === 'Toksvig' ? 1 : specAaMode === 'Kaplanyan curvature' ? 2 : 3;
+  world.surface.uThinFilm.value = s.thinFilm ? 1 : 0;
+  world.batchG.update({
+    multiScatter: (String(s.multiScatter ?? 'HDRP') as MultiScatterMode),
+    whiteFurnace: !!s.whiteFurnace,
+    layerCoverage: Number(s.layerCoverage ?? 0.68),
+    layerThickness: Number(s.layerThickness ?? 0.55),
+    layerCollapse: !!s.layerCollapse,
+    thinFilm: !!s.thinFilm,
+    clothBrdf: (String(s.clothBrdf ?? 'Charlie') as ClothBrdfMode),
+    sssMode: (String(s.sssMode ?? 'screen-space (Burley)') as SssMode),
+    sssMfp: Number(s.sssMfp ?? 0.65),
+    specAa: specAaMode,
+    view: String(s.view),
+    time,
+    sunDir: world.sunDir,
+    sunCol: world.sun.color,
+    night: world.night,
+    windStrength: effWind,
   });
 
   world.boat.step(dt, time, effWind);
@@ -801,6 +827,8 @@ function frame(): void {
     terrainShadowsOn: !!s.terrainShadows,
     froxelPhase: String(s.froxelPhase ?? 'Cornette-Shanks'),
     nightLook: String(s.nightLook ?? 'Purkinje'),
+    sssMfp: Number(s.sssMfp ?? 0.65),
+    bustWorldPos: world.batchG.bustWorldPos,
   });
 
   // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).

@@ -9,7 +9,7 @@
 import * as THREE from 'three/webgpu';
 import {
   attribute, cameraPosition, cameraViewMatrix, clamp, cos, dFdx, dFdy, dot, float, floor, Fn, fract,
-  If, int, length, Loop, max, min, mix, normalWorldGeometry, normalize, positionWorld, pow, sin, smoothstep,
+  If, int, length, Loop, max, min, mix, normalWorldGeometry, normalize, positionWorld, pow, select, sin, smoothstep,
   sqrt, texture, uniform, uv as uvNode, vec2, vec3, vec4,
 } from 'three/tsl';
 import { fx, fxNoise } from './shaderfx';
@@ -37,6 +37,10 @@ export interface SurfaceUniforms {
   uSunDir: N & { value: THREE.Vector3 };
   /** E10: Snow cover accumulation (0..1) on upward-facing surfaces. */
   uSnow: N & { value: number };
+  /** G6: Specular AA mode (0=off, 1=Toksvig, 2=Kaplanyan curvature, 3=both). */
+  uSpecAa: N & { value: number };
+  /** G2: Thin-film oil slick interference on wet puddles (0/1). */
+  uThinFilm: N & { value: number };
 }
 
 export function createSurfaceUniforms(): SurfaceUniforms {
@@ -48,7 +52,26 @@ export function createSurfaceUniforms(): SurfaceUniforms {
     uNormalStrength: uniform(1),
     uSunDir: uniform(new THREE.Vector3(0.5, 0.5, 0.5)),
     uSnow: uniform(0),
+    uSpecAa: uniform(3),
+    uThinFilm: uniform(1),
   };
+}
+
+/**
+ * G6: Specular Anti-Aliasing roughness widening (Toksvig normal-variance + Kaplanyan geometric curvature filtering).
+ * Returns widened roughness ∈ [rough, 0.98] with 0 extra texture samples — kills distant specular shimmer!
+ */
+export function applySpecularAa(rough: N, worldN: N, uSpecAaMode: N): N {
+  const r = clamp(rough, 0.04, 0.98);
+  const dnDx = dFdx(normalWorldGeometry);
+  const dnDy = dFdy(normalWorldGeometry);
+  const curvVar = min(dot(dnDx, dnDx).add(dot(dnDy, dnDy)).mul(0.55), 0.22);
+  const wnDx: N = dFdx(worldN);
+  const wnDy: N = dFdy(worldN);
+  const tokVar = min(dot(wnDx, wnDx).add(dot(wnDy, wnDy)).mul(0.45), 0.26);
+  const useVar = select(uSpecAaMode.lessThan(1.5), tokVar, select(uSpecAaMode.lessThan(2.5), curvVar, max(tokVar, curvVar)));
+  const widened = clamp(sqrt(r.mul(r).add(useVar)), r, 0.98);
+  return select(uSpecAaMode.greaterThan(0.5), widened, r);
 }
 
 /** Deterministic 2D → 2D hash in [0, 1) for hex-tiling / tile-hiding cells (WGSL + GLSL safe). */
@@ -715,7 +738,7 @@ export function attachPlazaDetails(
         let r = mix(prev, hraSample.z, 0.65);
         r = mix(r, 0.94, mortarMoss);
         r = mix(r, 0.90, pDecal.a);
-        return r;
+        return applySpecularAa(r, normalize(vec3(microWorldPerturb.x, float(1.0), microWorldPerturb.z)), surf.uSpecAa);
       },
       normal: (prev) => normalize(prev.add(viewPerturb)),
       ao: (prev) => {
@@ -767,7 +790,7 @@ export function attachTravertineSurface(
         return vec4(mix(alb, vec3(0.86, 0.90, 0.96), upSnow.mul(0.92)), 1.0);
       },
       normal: () => viewN,
-      roughness: () => clamp(mix(tri.hra.z, 0.88, patMask.mul(0.5)), 0.38, 0.94),
+      roughness: () => applySpecularAa(clamp(mix(tri.hra.z, 0.88, patMask.mul(0.5)), 0.38, 0.94), worldN, surf.uSpecAa),
       ao: (prev) => prev.mul(microAo),
     },
   });

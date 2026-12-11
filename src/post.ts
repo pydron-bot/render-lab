@@ -11,7 +11,7 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  abs, clamp, context, convertToTexture, dFdx, dFdy, dot, exp, Fn, float, fract, getViewPosition, If, length, log2, Loop, max, min, mix, mrt, normalView, normalize,
+  abs, clamp, context, convertToTexture, cos, dFdx, dFdy, dot, exp, Fn, float, fract, getViewPosition, If, length, log2, Loop, max, min, mix, mrt, normalView, normalize,
   output, pass, pow, renderOutput, screenUV, select, sin, smoothstep, step, texture, uniform, uv, vec2, vec3, vec4, velocity,
 } from 'three/tsl';
 import { fxNoise } from './shaderfx';
@@ -64,6 +64,9 @@ export interface PostFrame {
   terrainShadowsOn?: boolean;
   froxelPhase?: string;
   nightLook?: string;
+  /** G4 screen-space Burley SSS mean free path & bust centre. */
+  sssMfp?: number;
+  bustWorldPos?: THREE.Vector3;
 }
 
 export interface Post {
@@ -77,7 +80,7 @@ export interface Post {
 }
 
 /** The settings that change which passes are in the chain (anything else is a uniform). */
-export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'ssrQuality', 'dof', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'nightLook', 'motionBlur', 'grade', 'lens', 'view'];
+export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'ssrQuality', 'dof', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'sssMode', 'nightLook', 'motionBlur', 'grade', 'lens', 'view'];
 
 const GRADES: Record<string, { lift: number[]; gamma: number[]; gain: number[]; sat: number; contrast: number }> = {
   off: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 1, contrast: 1 },
@@ -424,19 +427,20 @@ export function buildPost(
   volHide: THREE.Object3D[] = [], topFallback: TopDownFallback | null = null, clouds: CloudSystem | null = null,
   batchE: BatchEPostDeps | null = null,
 ): Post {
-  // Show → shader features is an overlay panel, world occlusion / water cascades / clusters / LOD error / terrain VT & LOD
-  // are drawn by the materials themselves, and history length replaces the finished image at the end.
-  const view = ['shader features', 'history length', 'world occlusion', 'water cascades', 'clusters', 'LOD error', 'terrain VT pages', 'terrain LOD'].includes(String(s.view)) ? 'final' : String(s.view);
+  // Show → shader features is an overlay panel, world occlusion / water cascades / clusters / LOD error / terrain VT & LOD /
+  // energy loss / material complexity are drawn by the materials themselves, and history length replaces the finished image at the end.
+  const view = ['shader features', 'history length', 'world occlusion', 'water cascades', 'clusters', 'LOD error', 'terrain VT pages', 'terrain LOD', 'energy loss', 'material complexity'].includes(String(s.view)) ? 'final' : String(s.view);
   // Show → SSR hits / SSR steps: the refined trace's debug output, whatever the SSR settings.
   const ssrDebug: SSRDebug = view === 'SSR hits' ? 'hits' : view === 'SSR steps' ? 'steps' : 'off';
   const cloudCostView = view === 'cloud cost';
   const froxelSliceView = view === 'froxel slices';
   const lightCellView = view === 'lights per cell';
+  const sssSamplesView = view === 'SSS samples';
   const final = view === 'final';
   const taaOn = s.aa === 'TAA';
   const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
   const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
-  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView) || view === 'AO only';
+  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !sssSamplesView) || view === 'AO only';
   const motionOn = !!s.motionBlur && final;
   const extraLightsOn = !!batchE && ((s.festoonLights !== 'off' || !!s.areaLights) && final || lightCellView);
   const needNormal = aoOn || ssrOn || view === 'normals' || extraLightsOn;
@@ -446,6 +450,7 @@ export function buildPost(
   const cloudsOn = !!clouds && ((s.clouds === 'volumetric' && final) || cloudCostView);
   const froxelOn = (!!s.froxelFog && final) || froxelSliceView;
   const contactOn = !!s.contactShadows && final;
+  const burleySssOn = (s.sssMode === 'screen-space (Burley)' && final) || sssSamplesView;
 
   const cap = s.bloom === 'energy-conserving' ? 60 : 3;
   // Everything this chain creates that holds GPU resources (render targets, materials), disposed with it: a
@@ -460,7 +465,7 @@ export function buildPost(
   // layer (sky, water, impostor cards, stars, dust, distant lights, flare), as v0.5.0's depth pre-pass did. In the
   // scene pass the dust motes and stars would write their depth and normals over what is behind them, and GTAO
   // turned every mote into a black block.
-  const needDepth = needNormal || final || cloudCostView || froxelSliceView || lightCellView || view === 'depth' || view === 'quad utilisation';
+  const needDepth = needNormal || final || cloudCostView || froxelSliceView || lightCellView || sssSamplesView || view === 'depth' || view === 'quad utilisation';
   let prePass: ReturnType<typeof pass> | null = null;
   if (needDepth) {
     prePass = own(pass(scene, camera));
@@ -497,7 +502,8 @@ export function buildPost(
   const depthOf = (): N => prePass!.getTextureNode('depth');
   const normal = needNormal ? prePass!.getTextureNode('output') as N : null;
   const vel = needVelocity ? scenePass.getTextureNode('velocity') as N : null;
-  let color: N = scenePass.getTextureNode('output');
+  const sceneColor: N = scenePass.getTextureNode('output');
+  let color: N = sceneColor;
 
   // ---- per-frame uniforms
   const uProj = uniform(new THREE.Matrix4()), uViewMat = uniform(new THREE.Matrix4());
@@ -513,6 +519,7 @@ export function buildPost(
   const uRain = uniform(0.35), uSnow = uniform(0), uWind = uniform(1), uFireIntensity = uniform(1);
   const uSmokeOn = uniform(1), uSmokeMoment = uniform(1), uTerrainShOn = uniform(1), uPurkinje = uniform(0);
   const uFroxelLog = uniform(0.78), uFroxelPhase = uniform(1);
+  const uSssMfp = uniform(0.65), uBustPos = uniform(new THREE.Vector3(-0.42, 1.72, -6.4));
   const vu: VolUniforms = { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos, sunDir: uSunDir, sunCol: uSunCol, density: uDensity, volMat: uVolMat, strength: uVolStrength };
   const fu: FroxelUniforms = {
     uProjInv, uCamWorld, uCamPos, uSunDir, uSunCol, uFogCol, uTime, uRain, uNight: uUnderNight, uSnow,
@@ -655,6 +662,67 @@ export function buildPost(
     })();
   }
 
+  // ---- G4: Screen-space Golubev 21-tap Fibonacci Disk-Sampled Burley Subsurface Scattering (masked to bust footprint)
+  // Samples scenePass's existing color buffer directly (0 extra full-res RTTNode passes!).
+  if (burleySssOn) {
+    const c = color;
+    // Precompute 21 Fibonacci disk offsets (radius in [0.12..1.0], golden angle) in JS at build time
+    const sssTaps: [number, number, number][] = [];
+    const goldenAng = 2.39996323;
+    for (let i = 0; i < 21; i++) {
+      const r = Math.pow((i + 0.5) / 21, 0.78);
+      const a = i * goldenAng;
+      sssTaps.push([Math.cos(a) * r, Math.sin(a) * r, r]);
+    }
+    color = Fn(() => {
+      const d0 = depthOf().r.toVar();
+      const isSky = d0.greaterThanEqual(0.9995);
+      const vp0 = getViewPosition(screenUV, select(isSky, float(0.9999), d0), uProjInv).toVar();
+      const wp0 = uCamWorld.mul(vec4(vp0, 1.0)).xyz.toVar();
+      const distBust = length(wp0.sub(uBustPos)).toVar();
+      const camDist = max(vp0.z.negate(), float(0.4)).toVar();
+      // Tight 3D spherical mask around the Character Corner bust (0 cost outside bust pixels!)
+      const mask = float(1.0).sub(smoothstep(0.46, 0.58, distBust)).mul(select(isSky, float(0.0), float(1.0))).toVar();
+      const c0 = c.rgb.toVar();
+
+      if (sssSamplesView) {
+        // Show → SSS samples: cyan→rose = 21-tap active Burley footprint, dim grey = 0-tap skipped background
+        const active = mask.greaterThan(0.05);
+        const footprint = clamp(uSssMfp.div(camDist).mul(14.0), 0.0, 1.0);
+        const heat = mix(vec3(0.08, 0.72, 0.92), vec3(0.98, 0.25, 0.42), footprint);
+        return vec4(select(active, heat, c0.mul(0.28)), 1.0);
+      }
+
+      const outRgb = c0.toVar();
+      If(mask.greaterThan(0.02).and(camDist.lessThan(18.0)), () => {
+        // Per-pixel IGN rotation breaks any ring banding
+        const px = screenUV.mul(vec2(1280.0, 720.0));
+        const rot = fract(float(52.9829189).mul(fract(dot(px, vec2(0.06711056, 0.00583715))))).mul(6.2831853);
+        const ca = cos(rot).toVar(), sa = sin(rot).toVar();
+        // World-space mean free path (red scatters ~3× farther than green/blue in human skin: Golubev / Burley)
+        const radUv = clamp(uSssMfp.mul(0.036).div(camDist), 0.001, 0.024).toVar();
+        const dVec = vec3(1.0, 0.36, 0.20).mul(max(uSssMfp, 0.15)).toVar();
+
+        const acc = c0.mul(0.35).toVar();
+        const wAcc = vec3(0.35).toVar();
+        for (const [ox, oy, rr] of sssTaps) {
+          const rx = float(ox).mul(ca).sub(float(oy).mul(sa));
+          const ry = float(ox).mul(sa).add(float(oy).mul(ca));
+          const p = clamp(screenUV.add(vec2(rx.div(uAspect), ry).mul(radUv)), vec2(0.002), vec2(0.998));
+          const sc = sceneColor.sample(p).level(float(0)).rgb;
+          const rScaled = float(rr).mul(1.85);
+          // Normalized Burley diffusion profile R(r) ∝ exp(-r/d) + exp(-r/(3d)) per RGB channel
+          const burley = exp(rScaled.negate().div(dVec)).add(exp(rScaled.negate().div(dVec.mul(3.0))));
+          acc.addAssign(sc.mul(burley));
+          wAcc.addAssign(burley);
+        }
+        const diffused = acc.div(max(wAcc, vec3(1e-4)));
+        outRgb.assign(mix(c0, diffused, mask.mul(0.72)));
+      });
+      return vec4(outRgb, 1.0);
+    })();
+  }
+
   // ---- volumetric clouds (Batch C): quarter-res checkerboard march + half-res temporal reprojection,
   // composited cleanly onto sky pixels (or in front of scenery when flying inside the cloud deck) before fog & god rays.
   let cloudsNode: VolumetricCloudsNode | null = null;
@@ -685,8 +753,10 @@ export function buildPost(
       const dir = ray.div(dist).toVar();
       const l = L.toVar();
       // The haze also dims what is behind it (extinction), which is what makes lit beams stand out.
-      const lit = c.rgb.mul(mix(1, l.a, uVolStrength)).toVar();
-      if (!baseFog) return vec4(lit.add(l.rgb), c.a);
+      // When E2 Froxel Fog is also active (Ultra), keep sun shafts subtle (0.38×) so both volumes don't double-fog the scene.
+      const shaftScale = froxelOn ? float(0.38) : float(1.0);
+      const lit = c.rgb.mul(mix(1, l.a, uVolStrength.mul(shaftScale))).toVar();
+      if (!baseFog) return vec4(lit.add(l.rgb.mul(shaftScale)), c.a);
       // Height fog as below, but the sun's share of it now comes from the shafts (with shadows): no flat glow.
       const k = uFalloff.mul(dir.y).toVar();
       const base = uDensity.mul(exp(uFalloff.negate().mul(max(uCamPos.y, 0)))).toVar();
@@ -1015,6 +1085,8 @@ export function buildPost(
       uTerrainShOn.value = f.terrainShadowsOn === false ? 0 : 1;
       uFroxelPhase.value = f.froxelPhase === 'dual-lobe HG' ? 0 : 1;
       uPurkinje.value = f.nightLook === 'Purkinje' ? 1 : 0;
+      if (f.sssMfp !== undefined) uSssMfp.value = f.sssMfp;
+      if (f.bustWorldPos) uBustPos.value.copy(f.bustWorldPos);
       if (volShadow) {
         // The air's shadow map: centred ~45 m ahead of the camera, where shafts are seen.
         camera.getWorldDirection(ahead);

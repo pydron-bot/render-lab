@@ -23,6 +23,7 @@ import { buildTerrainVT, type TerrainVT } from './terrain-vt';
 import { buildAtmosphere, type AtmosphereSystem } from './atmosphere';
 import { buildCampfire, buildTerrainShadowMap, type Campfire, type TerrainShadowMap } from './froxels';
 import { buildExtraLights, type ExtraLights } from './lights-e';
+import { addBatchGStonework, buildBatchG, type BatchGSystem } from './materials-g';
 import {
   attachPlazaDetails, attachRockSurface, attachTerrainSurface, attachTravertineSurface,
   createSurfaceUniforms, type SurfaceUniforms,
@@ -223,6 +224,7 @@ export interface World {
   campfire: Campfire;
   terrainShadow: TerrainShadowMap;
   extraLights: ExtraLights;
+  batchG: BatchGSystem;
   pavilion: PavilionInterior;
   water: WaterMesh;
   cheapWater: THREE.Mesh;
@@ -559,6 +561,17 @@ export function buildWorld(): World {
           const beadMask = wet.mul(float(1).sub(puddle.mul(0.55)).add(length(puddleRip).mul(2.5)));
           out.addAssign(uPlazaSunCol.mul(caustic).mul(beadMask).mul(sunUp));
         });
+        // G2: Thin-film oil slick interference swirling gently on pooled wet plaza puddles
+        If(surface.uThinFilm.greaterThan(0.5).and(wet.greaterThan(0.05)), () => {
+          const puddle = puddleAt(float(0.5));
+          const oilPatch = smoothstep(0.58, 0.78, fxNoise(positionWorld.xz.mul(0.45).add(vec2(3.1, -2.4))));
+          const Vp = normalize(cameraPosition.sub(positionWorld));
+          const opd = fxNoise(positionWorld.xz.mul(1.85).add(vec2(uPlazaTime.mul(0.03), 0.0))).mul(1.65).add(max(Vp.y, 0.1).mul(0.95));
+          const ph = opd.mul(6.2831853);
+          const oilRgb = vec3(cos(ph.div(0.65)).mul(0.5).add(0.5), cos(ph.div(0.51)).mul(0.5).add(0.5), cos(ph.div(0.475)).mul(0.5).add(0.5));
+          const fres = pow(float(1.0).sub(clamp(Vp.y, 0.05, 1.0)), 2.5);
+          out.addAssign(oilRgb.mul(puddle).mul(oilPatch).mul(fres.mul(0.45).add(0.12)).mul(wet).mul(0.28));
+        });
         return out;
       })(),
     },
@@ -647,8 +660,9 @@ export function buildWorld(): World {
   knotMat.userData.reflectivity = knotLegacy.userData.reflectivity = float(0.35);
 
   pedestal(4, -1.5, 0.6);
-  // Classical travertine pavilion beside the east plaza kerb (merged into the single stonework draw call).
+  // Classical travertine pavilion beside the east plaza kerb + Batch G gallery plinths (merged into the single stonework draw call).
   addPavilionStonework(addStone, PLAZA_TOP);
+  addBatchGStonework(addStone, PLAZA_TOP);
   const stoneGeo = mergeGeometries(stoneParts)!;
   for (const g of stoneParts) g.dispose();
   const stoneMesh = new THREE.Mesh(stoneGeo, stone);
@@ -659,6 +673,8 @@ export function buildWorld(): World {
   // D8 recessed window pane with ray–box interior mapping & animated rain on glass (1 draw call).
   const pavilion = buildPavilionInterior(scene, pbr.interiorTavern, PLAZA_TOP);
   csmMaterials.push(pavilion.material);
+  // Batch G: Multiscatter furnace/diffuse chart, Substrate layered sample, Character bust + eyes + cloth, Fur ball + hair cards.
+  const batchG = buildBatchG(scene, csmMaterials, wind, knotMat);
   const glass = new THREE.MeshPhysicalNodeMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transmission: 1, thickness: 1.2, ior: 1.5, attenuationColor: new THREE.Color(0xbfe8ff), attenuationDistance: 3 });
   const glassMesh = new THREE.Mesh(new THREE.SphereGeometry(0.85, 64, 32), glass);
   glassMesh.position.set(4, PLAZA_TOP + 0.6 + 0.85, -1.5);
@@ -833,7 +849,7 @@ export function buildWorld(): World {
   const dayLight = new THREE.Color(), sunCol = new THREE.Color(), horizonDay = new THREE.Color(0.7, 0.8, 0.95);
 
   const w: World = {
-    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, clouds, pbr, surface, terrain, terrainMaps, terrainVT, quadtreeTerrain, atmosphere, campfire, terrainShadow, extraLights, pavilion, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
+    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, clouds, pbr, surface, terrain, terrainMaps, terrainVT, quadtreeTerrain, atmosphere, campfire, terrainShadow, extraLights, batchG, pavilion, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
     normalMapped, textures,
     showcase: { knot, knotMat, glass, cushion, bubble, bubbleMesh },
     lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor, notInMirror,
