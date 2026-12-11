@@ -213,6 +213,10 @@ export const GROUPS: Group[] = [
         what: 'Reflections traced through the depth buffer (at half resolution) and weighted by each surface\'s reflectivity: puddles mirror the pillars and the knot, wet stone reflects softly, and dry stone skips tracing altogether. Only what\'s on screen can be reflected, so reflections fade at the edges.',
         seen: 'Wet streets in RDR2 and Cyberpunk 2077.', cost: 'very high',
         costWhy: 'Ray-marching the depth buffer per reflective pixel (the slowest effect here).' },
+      { key: 'ssrQuality', label: 'SSR quality', kind: 'select', options: ['refined', 'three.js'],
+        what: 'How the reflections are traced. "three.js" is three\'s SSR node: one pixel per step, and the first sample behind the depth buffer counts as the hit, so at grazing angles (looking across the wet plaza) the hits snap to whole pixels and the reflection breaks into sliding bands. "Refined" is Render Lab\'s own trace: the ray steps several pixels at a time from a blue-noise offset, a crossing behind the depth buffer is refined by binary search to between pixels, the hit thickness grows with distance, a ray hidden behind something when it runs out counts as a miss instead of a false hit, and hits fade at screen edges and on back faces. Each frame is blended with the previous ones (history) and upsampled by depth. Show → SSR hits and SSR steps show where it hits and how far it marched.',
+        seen: 'Stochastic SSR in Frostbite (2015); hierarchical traces in Far Cry 5 and Lumen.', cost: 'high',
+        costWhy: 'Refined: at most 40 steps plus 6 refinement steps per reflective pixel, at half resolution, and one history pass.' },
       { key: 'dof', label: 'Depth of field', kind: 'toggle',
         what: 'Blurs what\'s out of focus, like a real lens: focus on the plaza and the hills soften.',
         seen: 'Bokeh DoF in GTA V\'s cutscenes and photo modes.', cost: 'medium' },
@@ -245,7 +249,7 @@ export const GROUPS: Group[] = [
   {
     name: 'Debug views',
     controls: [
-      { key: 'view', label: 'Show', kind: 'select', options: ['final', 'wireframe', 'normals', 'depth', 'AO only', 'world occlusion', 'history length', 'shader features'],
+      { key: 'view', label: 'Show', kind: 'select', options: ['final', 'wireframe', 'normals', 'depth', 'AO only', 'world occlusion', 'history length', 'SSR hits', 'SSR steps', 'shader features'],
         what: 'Look behind the curtain: the triangles, the surface normals the lighting uses, the depth buffer many effects read, or the ambient occlusion alone. "World occlusion" paints the ground with the top-down occlusion (white open, black covered). "History length" paints how many frames the volumetric light has accumulated per pixel (needs Volumetric light at half res + history): black where it was just reset, white where it is full. "Shader features" lists every material whose built-in three.js shader Render Lab extends (wind, parallax, wetness, occlusion, mud, impostor lighting), the features each one has and the node slots (colour, normal, position…) each fills, with a link that logs the WGSL or GLSL three built from them: how an engine composes shaders from parts instead of writing one per combination.',
         seen: 'Frostbite\'s Serac, Unreal\'s material graph and Unity\'s shader keywords all build shaders from features.' },
     ],
@@ -261,7 +265,7 @@ export const DEFAULTS: Settings = {
   normalMaps: true, pom: true, clearcoat: true, transmission: true, sheen: true, aniso: 'max', mipmaps: true,
   instancing: true, lod: true, impostors: true, lodColours: false, grass: 0.7, grassLod: true, culling: true, windAnim: true,
   water: 'planar reflection', particles: true, mud: true,
-  toneMap: 'AgX', exposure: 1, bloom: 'energy-conserving', ssr: false, dof: false, motionBlur: false, grade: 'warm', lens: true,
+  toneMap: 'AgX', exposure: 1, bloom: 'energy-conserving', ssr: false, ssrQuality: 'refined', dof: false, motionBlur: false, grade: 'warm', lens: true,
   aa: 'SMAA', renderScale: 1, dynRes: false,
   view: 'final',
 };

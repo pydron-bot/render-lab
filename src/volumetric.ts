@@ -12,11 +12,10 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  abs, clamp, context, dot, exp, float, floor, Fn, getViewPosition, ivec2, Loop, max, min, pow, screenUV, select, step, texture,
-  uniform, vec3, vec4,
+  clamp, context, dot, exp, float, Fn, getViewPosition, Loop, max, min, pow, screenUV, select, step, texture, uniform, vec3, vec4,
 } from 'three/tsl';
 import { blueNoiseNode } from './bluenoise';
-import { TemporalHistory } from './history';
+import { TemporalHistory, upsampleByDepth } from './history';
 import { holdShadows } from './world';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
@@ -183,30 +182,9 @@ export class VolumetricLightNode extends THREE.TempNode {
     this.marchMat.needsUpdate = true;
     this.history.setup(shared);
 
-    // The light was marched at half resolution: upsample it from the 4 nearest texels, each weighted by how close
-    // its depth is to this pixel's, so shafts don't bleed across the edges of pillars and trees.
-    const light = this.history.color, meta = this.history.meta;
-    return Fn(() => {
-      const depth = ray(this.u, this.depth).viewDepth.toVar();
-      const f = screenUV.mul(this.volSize).sub(0.5).toVar();
-      const i0 = floor(f).toVar();
-      const t = f.sub(i0).toVar();
-      const hi = ivec2(this.volSize).sub(1);
-      const acc = vec4(0).toVar(), best = vec4(0, 0, 0, 1).toVar();
-      const wsum = float(0).toVar(), bestErr = float(1e9).toVar();
-      for (let k = 0; k < 4; k++) {
-        const ox = k & 1, oy = k >> 1;
-        const c = (clamp as N)(ivec2(i0).add(ivec2(ox, oy)), ivec2(0), hi).toVar();
-        const sv = light.load(c).toVar();
-        const err = abs(meta.load(c).g.sub(depth)).div(max(depth, 1e-3)).toVar();
-        const w = (ox ? t.x : float(1).sub(t.x)).mul(oy ? t.y : float(1).sub(t.y)).mul(exp(err.mul(-30)));
-        acc.addAssign(sv.mul(w));
-        wsum.addAssign(w);
-        best.assign(select(err.lessThan(bestErr), sv, best));
-        bestErr.assign(min(err, bestErr));
-      }
-      return select(wsum.greaterThan(1e-4), acc.div(wsum), best);
-    })();
+    // The light was marched at half resolution: upsample it by depth, so shafts don't bleed across the edges of
+    // pillars and trees.
+    return Fn(() => upsampleByDepth(this.history.color, this.history.meta, this.volSize, ray(this.u, this.depth).viewDepth))();
   }
 
   /** Show → history length: black where history was just thrown away, white where it is full. */

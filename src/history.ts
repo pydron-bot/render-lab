@@ -17,7 +17,8 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  abs, clamp, dot, float, Fn, getViewPosition, max, min, mix, screenUV, select, sqrt, texture, uniform, vec2, vec3, vec4,
+  abs, clamp, dot, exp, float, floor, Fn, getViewPosition, ivec2, max, min, mix, screenUV, select, sqrt, texture, uniform, vec2, vec3,
+  vec4,
 } from 'three/tsl';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
@@ -152,4 +153,32 @@ export class TemporalHistory {
     this.colorMat.dispose();
     this.metaMat.dispose();
   }
+}
+
+/**
+ * TSL (inside an Fn): a half-resolution history read at full resolution, from its 4 nearest texels, each weighted by
+ * how close its stored depth (`meta.g`) is to this pixel's `viewDepth`, so the signal doesn't bleed across edges.
+ * `size` is the history's size in texels (a vec2 uniform). Falls back to the closest-depth texel where all four
+ * are rejected.
+ */
+export function upsampleByDepth(signal: N, meta: N, size: N, viewDepth: N): N {
+  const depth = float(viewDepth).toVar();
+  const f: N = screenUV.mul(size).sub(0.5).toVar();
+  const i0: N = floor(f).toVar();
+  const t = f.sub(i0).toVar();
+  const hi = ivec2(size).sub(1);
+  const acc = vec4(0).toVar(), best = vec4(0, 0, 0, 1).toVar();
+  const wsum = float(0).toVar(), bestErr = float(1e9).toVar();
+  for (let k = 0; k < 4; k++) {
+    const ox = k & 1, oy = k >> 1;
+    const c = (clamp as N)(ivec2(i0).add(ivec2(ox, oy)), ivec2(0), hi).toVar();
+    const sv = signal.load(c).toVar();
+    const err = abs(meta.load(c).g.sub(depth)).div(max(depth, 1e-3)).toVar();
+    const w = (ox ? t.x : float(1).sub(t.x)).mul(oy ? t.y : float(1).sub(t.y)).mul(exp(err.mul(-30)));
+    acc.addAssign(sv.mul(w));
+    wsum.addAssign(w);
+    best.assign(select(err.lessThan(bestErr), sv, best));
+    bestErr.assign(min(err, bestErr));
+  }
+  return select(wsum.greaterThan(1e-4), acc.div(wsum), best);
 }

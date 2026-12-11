@@ -4,6 +4,18 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.7.0 — 2026-12-11
+Nature plan Batch A, part 1: the SSR banding fix (A1, core).
+- **SSR quality: refined / three.js** (Camera & post-processing). "Refined", the new default, is Render Lab's own trace (`src/ssr.ts`) in place of three's `SSRNode`, which marches one pixel per step and takes the first sample behind the depth buffer, so reflections across the wet plaza broke into sliding stair-step bands. The refined trace:
+  - steps 3 half-res pixels at a time (stretched to fit 40 steps) from a blue-noise offset, along a view-space ray nudged off the surface and clipped to the near plane, with perspective-correct depth;
+  - accepts a crossing behind the depth buffer within a thickness that grows with distance, then refines it with 6 binary-search steps and a secant step, so hits land between pixels;
+  - keeps marching behind thin occluders, but a ray still hidden when the steps or the screen run out is a miss ("fail dark"), not a false hit; misses keep the surface's own probe or sky reflection;
+  - fades hits at screen edges and on back faces, and with distance off the reflecting plane as three's does, so the two qualities are weighted alike;
+  - runs at half resolution, accumulates in the shared temporal history (8 frames, variance-clipped) and is upsampled by depth.
+- New debug views: **Show → SSR hits** (hit UV as colour, blue = miss, black = not reflective) and **Show → SSR steps** (march length heat map).
+- Under the hood: the depth-aware 4-tap upsample moved from the volumetric light to `history.ts` (`upsampleByDepth`) and is shared.
+- Not in this part (still planned in A1): the top-down height-map fallback, per-pixel roughness and ray length, DFG demodulation and firefly clamp, variable ray count, and the hierarchical min-depth march.
+
 ## 0.6.0 — 2026-12-11
 Complete port from `WebGLRenderer` + GLSL to three.js's `WebGPURenderer` + TSL (with automatic WebGL 2 fallback; see [docs/WEBGPU.md](docs/WEBGPU.md)).
 

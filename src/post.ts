@@ -5,8 +5,9 @@
  *
  * The chain, in order: scene → SSR → GTAO → HDR clamp → height fog and volumetric light → god rays → TAA → motion blur → depth of
  * field → bloom → tone mapping and output → grade and lens → SMAA / FXAA (→ the depth view). three's nodes where
- * they exist (SSR, GTAO, TRAA, DoF, threshold bloom, SMAA, FXAA); our own fog, god rays, motion blur, grade, lens,
- * depth view, volumetric light (volumetric.ts) and energy-conserving bloom in TSL.
+ * they exist (GTAO, TRAA, DoF, threshold bloom, SMAA, FXAA, and SSR as the "three.js" quality); our own refined SSR
+ * (ssr.ts), fog, god rays, motion blur, grade, lens, depth view, volumetric light (volumetric.ts) and
+ * energy-conserving bloom in TSL.
  */
 import * as THREE from 'three/webgpu';
 import {
@@ -25,6 +26,7 @@ import type { Settings } from './features';
 import { EnergyBloomNode } from './bloom';
 import { holdShadows, NO_DEPTH } from './world';
 import { advanceBlueNoise } from './bluenoise';
+import { RefinedSSRNode, type SSRDebug } from './ssr';
 import { VolShadow, VolumetricLightNode, volumetricFull, type VolUniforms } from './volumetric';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
@@ -53,7 +55,7 @@ export interface Post {
 }
 
 /** The settings that change which passes are in the chain (anything else is a uniform). */
-export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'dof', 'bloom', 'fog', 'volumetric', 'volQuality', 'godrays', 'motionBlur', 'grade', 'lens', 'view'];
+export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'ssrQuality', 'dof', 'bloom', 'fog', 'volumetric', 'volQuality', 'godrays', 'motionBlur', 'grade', 'lens', 'view'];
 
 const GRADES: Record<string, { lift: number[]; gamma: number[]; gain: number[]; sat: number; contrast: number }> = {
   off: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 1, contrast: 1 },
@@ -103,10 +105,13 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   // Show → shader features is an overlay panel on the normal image, world occlusion is drawn by the materials, and
   // history length replaces the finished image at the end (or shows it, when no history is running).
   const view = ['shader features', 'history length', 'world occlusion'].includes(String(s.view)) ? 'final' : String(s.view);
+  // Show → SSR hits / SSR steps: the refined trace's debug output, whatever the SSR settings.
+  const ssrDebug: SSRDebug = view === 'SSR hits' ? 'hits' : view === 'SSR steps' ? 'steps' : 'off';
   const final = view === 'final';
   const taaOn = s.aa === 'TAA';
-  const ssrOn = !!s.ssr && final;
-  const aoOn = !!s.ao || view === 'AO only';
+  const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
+  const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
+  const aoOn = (!!s.ao && ssrDebug === 'off') || view === 'AO only';
   const motionOn = !!s.motionBlur && final;
   const needNormal = aoOn || ssrOn || view === 'normals';
   const needVelocity = taaOn || motionOn;
@@ -170,10 +175,30 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   const uVolMat = uniform(new THREE.Matrix4()), uVolStrength = uniform(0);
   const vu: VolUniforms = { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos, sunDir: uSunDir, sunCol: uSunCol, density: uDensity, volMat: uVolMat, strength: uVolStrength };
 
-  // ---- screen-space reflections: three's SSR, scaled by each surface's reflectivity (its "metalness" input).
-  // v0.5.0's SSRPass blended toward the reflection; SSRNode returns the reflection already weighted, added on.
+  // ---- screen-space reflections, refined (ssr.ts): our own trace, half res + history, premultiplied by its
+  // confidence. The frame is blended toward the reflection by reflectivity × confidence × the same grazing term as
+  // three's below, so the two qualities differ only in how they trace.
+  let ssrRefinedNode: RefinedSSRNode | null = null;
+  if (ssrOn && ssrRefined) {
+    const refl = prePass!.getTextureNode('reflectivity') as N;
+    const ssrInput = own(convertToTexture(finite(color, 3)));
+    ssrRefinedNode = own(new RefinedSSRNode({
+      color: ssrInput, depth: depthOf(), normal: normal!, reflectivity: refl, camera, projInv: uProjInv, camWorld: uCamWorld, debug: ssrDebug,
+    }));
+    const sr = ssrRefinedNode as N, c = color;
+    color = ssrDebug !== 'off' ? vec4(sr.rgb, 1) : Fn(() => {
+      const vp = getViewPosition(screenUV, depthOf().r, uProjInv).toVar();
+      const I = vp.normalize().toVar(), Nn = normal!.rgb.normalize().toVar();
+      const R = I.sub(Nn.mul(dot(I, Nn).mul(2)));
+      const w = clamp(refl.r.mul(dot(I, R).add(1).div(2)), 0, 1).toVar();
+      return vec4(c.rgb.mul(float(1).sub(w.mul(sr.a))).add(sr.rgb.mul(w)), c.a);
+    })();
+  }
+
+  // ---- screen-space reflections, three.js: three's SSR, scaled by each surface's reflectivity (its "metalness"
+  // input). v0.5.0's SSRPass blended toward the reflection; SSRNode returns the reflection already weighted.
   let ssrNode: ReturnType<typeof ssr> | null = null;
-  if (ssrOn) {
+  if (ssrOn && !ssrRefined) {
     const refl = prePass!.getTextureNode('reflectivity') as N;
     // SSR reads the HDR-clamped frame: on stone that reflects a few percent, scattered hits on the neon ring's raw
     // emissive (24) would otherwise sparkle.
@@ -374,7 +399,7 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   return {
     pipeline,
     scenePass,
-    get nodes() { return { prePass, ssr: ssrNode, ao: aoNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, renderOutput, vec4, vec3, float }; },
+    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, renderOutput, vec4, vec3, float }; },
     update(f) {
       uProjInv.value.copy(camera.projectionMatrixInverse);
       uCamWorld.value.copy(camera.matrixWorld);
@@ -399,11 +424,12 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
         const sunUp = f.sunDir.y > -0.02 && f.night < 0.5;
         if (sunUp) volShadow.render(renderer, scene, ahead, f.sunDir, uVolMat.value, volHide);
         uVolStrength.value = sunUp ? 1 : 0;
-        advanceBlueNoise();
       }
+      if (volShadow || ssrRefinedNode) advanceBlueNoise();
       // Last frame's camera, for reprojecting the history.
       viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       if (volNode) volNode.history.prevViewProj.value.copy(first ? viewProj : lastViewProj);
+      if (ssrRefinedNode?.history) ssrRefinedNode.history.prevViewProj.value.copy(first ? viewProj : lastViewProj);
       lastViewProj.copy(viewProj);
       first = false;
       // God rays: the sun's position on screen (UVs run down), faded as it leaves the screen or sets.

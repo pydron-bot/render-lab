@@ -43,7 +43,11 @@ Small infrastructure that several batches rely on, each with its own debug view.
 
 ## Batch A: water and SSR
 
-Next after the [WebGPU port](WEBGPU.md), and written in TSL. Check three's `SSRNode` before writing A1's trace from scratch.
+In progress, in TSL. **A1 core shipped in v0.7.0** (`src/ssr.ts`, toggle **SSR quality: refined / three.js**, **Show: SSR hits / SSR steps**). three's r186 `SSRNode` was checked first: it now has optional binary refinement and a stochastic mode, but its mirror path still marches a pixel per step without jitter and has no fail-dark or view-space thickness, so A1 is our own trace.
+
+A1 status:
+- ✅ v0.7.0: view-space ray with a 3 half-res px stride (≤ 40 steps) and blue-noise jitter, binary-search (6) + secant refinement, thickness from linear depth plus the step's own depth change, start offset along the normal, near-plane clip, edge and backface fades, confidence in alpha (premultiplied), fail dark, early-out on zero reflectivity, half resolution + Batch 0 history + depth-aware upsample, both debug views. Misses keep the surface's own probe/sky reflection (the material already shades it), so the probe and sky steps of the fallback chain are implicit.
+- ⏳ Next in A1: ray length and early-out from per-pixel roughness (needs roughness in the pre-pass MRT; today a constant 0.08), the top-down height-map fallback, DFG demodulation + luminance compression + firefly clamp, variable ray count, the hierarchical min-depth march, and source colours for height map / probe in Show: SSR hits.
 
 
 1. **SSR rewrite.** A `ShaderPass` of our own replacing `SSRPass`, toggle **SSR quality: three.js / refined**:
