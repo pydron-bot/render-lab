@@ -40,7 +40,7 @@ Features for Render Lab drawn from Red Dead Redemption 2's renderer.
 
 - **G-buffer debug views:** albedo, roughness, metalness, AO and velocity in the Show menu.
 - **Per-object motion vectors:** a moving object that blurs with motion blur on, and TAA reprojection using it.
-- **Transparency done properly:** a lantern or stained-glass pane with "sorting on/off" and "two-pass thick glass" toggles.
+- **Transparency done properly:** a lantern or stained-glass pane with "sorting on/off" and "two-pass thick glass" toggles. Extended with weighted blended and voxel OIT modes in [NATURE.md](NATURE.md) H5 ([AVBOIT](papers/adaptive-voxel-oit-drobot.md)).
 
 ## Not worth porting
 

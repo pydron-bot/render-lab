@@ -5,7 +5,7 @@ Index of Render Lab's feature plans. Each plan lists its source, what is done (w
 | Plan | Source | Status |
 | --- | --- | --- |
 | [RDR2](RDR2.md) | Red Dead Redemption 2 frame study | Batches 1 (v0.3.0) and 2 (v0.4.0) done; three candidates unscheduled |
-| [Nature](NATURE.md) | Water, foliage, clouds and texturing talks (HZD, Ghost of Tsushima, Crytek, Epic, Frostbite) | Planned: A water + boat + SSR fix, B foliage + smooth LOD, C volumetric clouds, D surface detail, E extras |
+| [Nature](NATURE.md) | 29 SIGGRAPH talks summarised in [papers](papers/README.md), plus HZD, Ghost of Tsushima, Crytek | Planned: 0 foundations, A water + boat + SSR fix, B foliage + smooth LOD, C volumetric clouds, D surface detail, E atmosphere and lights, F indirect light, G materials, H performance |
 
 ## Adding a plan
 
