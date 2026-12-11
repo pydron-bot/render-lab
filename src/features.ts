@@ -279,3 +279,44 @@ export const PRESETS: Record<string, Settings> = {
   Ultra: { probe: 'scene, live (1 face/frame)', volumetric: true, shadows: 'soft (PCF)', csm: true, ao: true, lampShadows: 'all lamps, baked', cascadeStagger: true, godrays: true, pom: true, transmission: true,
     grass: 1, water: 'planar reflection', ssr: true, dof: false, motionBlur: false, aa: 'TAA', renderScale: 1.25, dynRes: false },
 };
+
+/**
+ * The WebGPU port (docs/WEBGPU.md), while it is under way: controls, or single options of a control, that are not
+ * on WebGPURenderer yet, with the stage that brings them back. The panel greys them out and says so in their ⓘ;
+ * the setting itself is kept (and saved) so it takes effect again once ported. Emptied by stage 5.
+ */
+export const PORT_PENDING: Record<string, { stage: number; options?: string[] }> = {
+  // Stage 2: the shader feature layer on node materials.
+  rain: { stage: 2 }, wind: { stage: 2 }, windAnim: { stage: 2 }, worldAo: { stage: 2 }, mud: { stage: 2 }, pom: { stage: 2 },
+  // Stage 3: the post chain.
+  ao: { stage: 3 }, fog: { stage: 3 }, godrays: { stage: 3 }, bloom: { stage: 3 }, ssr: { stage: 3 }, dof: { stage: 3 },
+  motionBlur: { stage: 3 }, grade: { stage: 3 }, lens: { stage: 3 },
+  aa: { stage: 3, options: ['FXAA', 'SMAA', 'TAA'] },
+  // Stage 4: our own effects on the history module.
+  volumetric: { stage: 4 }, volQuality: { stage: 4 },
+  view: { stage: 3, options: ['wireframe', 'normals', 'depth', 'AO only', 'world occlusion', 'history length', 'shader features'] },
+};
+
+/** Controls that work on WebGPURenderer but behave a little differently from v0.5.0; shown at the top of their ⓘ. */
+export const PORT_NOTES: Record<string, string> = {
+  timeFlow: 'On the WebGPU renderer the clouds and the water\'s waves move on the renderer\'s own clock, so pausing time stops the sun but not them.',
+  clouds: 'Now three\'s node sky (SkyMesh): the same sky and cloud model, but the clouds drift on the renderer\'s clock and keep moving when time is paused.',
+  water: 'Planar reflection is now three\'s node water (WaterMesh): the mirrored scene is rendered at half the screen\'s resolution rather than a fixed 512 × 512.',
+};
+
+/** The port stage an option of a control returns in (debug views come back with the effect they show). */
+export function pendingStage(key: string, option?: string): number | null {
+  const p = PORT_PENDING[key];
+  if (!p) return null;
+  if (!p.options) return p.stage;
+  if (option === undefined || !p.options.includes(option)) return null;
+  if (key === 'view') return option === 'world occlusion' || option === 'shader features' ? 2 : option === 'history length' ? 4 : 3;
+  return p.stage;
+}
+
+/** Whether a setting's current value is still waiting for the port (its effect is then off). */
+export function isPending(s: Settings, key: string): boolean {
+  const p = PORT_PENDING[key];
+  if (!p) return false;
+  return p.options ? pendingStage(key, String(s[key])) !== null : true;
+}

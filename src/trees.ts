@@ -3,8 +3,8 @@
  * low-poly, impostor card), as instances, or (to show why not) one object
  * per tree.
  */
-import * as THREE from 'three';
-import { fx } from './shaderfx';
+import * as THREE from 'three/webgpu';
+import { cameraViewMatrix, mix, normalize, positionView, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { heightAt, LAKE, NO_DEPTH, PLAZA_HALF } from './world';
 import { hash2 } from './tex';
@@ -52,28 +52,33 @@ function conifer(detail: 0 | 1): THREE.BufferGeometry {
 
 export interface Forest {
   group: THREE.Group;
-  materials: THREE.MeshStandardMaterial[];
-  impostorMat: THREE.MeshStandardMaterial;
+  materials: THREE.MeshStandardNodeMaterial[];
+  impostorMat: THREE.MeshStandardNodeMaterial;
   update(camera: THREE.Camera, opts: { instancing: boolean; lod: boolean; impostors: boolean; lodColours: boolean; culling: boolean }): void;
 }
 
-export function buildForest(renderer: THREE.WebGLRenderer): Forest {
+export function buildForest(renderer: THREE.WebGPURenderer): Forest {
   const lod0 = conifer(0), lod1 = conifer(1);
   // Impostor: the full tree rendered unlit from the side into a texture once, on two crossed cards.
-  const rt = new THREE.WebGLRenderTarget(256, 512, { samples: 4 });
+  const rt = new THREE.RenderTarget(256, 512, { samples: 4 });
   const iScene = new THREE.Scene();
-  iScene.add(new THREE.Mesh(lod0, new THREE.MeshBasicMaterial({ vertexColors: true })));
+  iScene.add(new THREE.Mesh(lod0, new THREE.MeshBasicNodeMaterial({ vertexColors: true })));
   const iCam = new THREE.OrthographicCamera(-2.6, 2.6, 10.6, 0, 0.1, 20);
   iCam.position.set(0, 0, 10);
-  const prevTarget = renderer.getRenderTarget();
-  const prevClear = renderer.getClearColor(new THREE.Color());
-  const prevAlpha = renderer.getClearAlpha();
-  renderer.setRenderTarget(rt);
-  renderer.setClearColor(0x1f3d22, 0);
-  renderer.clear();
-  renderer.render(iScene, iCam);
-  renderer.setRenderTarget(prevTarget);
-  renderer.setClearColor(prevClear, prevAlpha);
+  // Drawn on the first update (in the frame loop): drawn here, during start-up, the node renderer left it empty.
+  let baked = false;
+  const bake = () => {
+    baked = true;
+    const prevTarget = renderer.getRenderTarget();
+    const prevClear = renderer.getClearColor(new THREE.Color());
+    const prevAlpha = renderer.getClearAlpha();
+    renderer.setRenderTarget(rt);
+    renderer.setClearColor(0x1f3d22, 0);
+    renderer.clear();
+    renderer.render(iScene, iCam);
+    renderer.setRenderTarget(prevTarget);
+    renderer.setClearColor(prevClear, prevAlpha);
+  };
   rt.texture.colorSpace = THREE.LinearSRGBColorSpace;
   const quad = (rot: number) => {
     const g = new THREE.PlaneGeometry(5.2, 10.6);
@@ -81,22 +86,22 @@ export function buildForest(renderer: THREE.WebGLRenderer): Forest {
     g.rotateY(rot);
     const n = g.attributes.normal as THREE.BufferAttribute;
     for (let i = 0; i < n.count; i++) n.setXYZ(i, 0, 1, 0);
+    // The node renderer addresses a render target's texture top-down (v = 0 at the top) on both backends, where
+    // WebGLRenderer had v = 0 at the bottom; flip v or the trees stand on their heads.
+    const t = g.attributes.uv as THREE.BufferAttribute;
+    for (let i = 0; i < t.count; i++) t.setY(i, 1 - t.getY(i));
     return g;
   };
   const card = mergeGeometries([quad(0), quad(Math.PI / 2)])!;
-  const impostorMat = new THREE.MeshStandardMaterial({ map: rt.texture, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.95 });
+  const impostorMat = new THREE.MeshStandardNodeMaterial({ map: rt.texture, alphaTest: 0.5, side: THREE.DoubleSide, roughness: 0.95 });
   // Light the card like the side of a tree that faces the viewer (half up, half toward the camera), whichever side
   // of the card is showing: a flat up-normal glares at noon, and DoubleSide flips it to face down from behind.
   impostorMat.name = 'tree impostor';
-  fx(impostorMat).add({
-    id: 'impostor-normal',
-    fragment: {
-      normalBegin: `normal = normalize( mix( normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz ), normalize( vViewPosition ), 0.6 ) );
-      nonPerturbedNormal = normal;`,
-    },
-  });
-  const mat0 = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
-  const mat1 = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
+  // In TSL already (stage 1 of the WebGPU port), as the cards are wrong without it; stage 2 moves it into the
+  // feature layer with the others.
+  impostorMat.normalNode = normalize(mix(normalize(cameraViewMatrix.mul(vec4(0, 1, 0, 0)).xyz), normalize(positionView.negate()), 0.6));
+  const mat0 = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
+  const mat1 = new THREE.MeshStandardNodeMaterial({ vertexColors: true, roughness: 0.9, side: THREE.DoubleSide });
 
   // Placement: thick to the north and on the hills, none on the plaza, the beach or the lake.
   const spots: THREE.Matrix4[] = [];
@@ -125,6 +130,10 @@ export function buildForest(renderer: THREE.WebGLRenderer): Forest {
     m.castShadow = true;
     m.receiveShadow = i < 2;
     m.count = 0;
+    // Rewritten as the camera moves. Dynamic usage makes the node renderer re-upload it every frame: a large instance
+    // array goes through an interleaved copy whose later updates (three r186) otherwise never reach the GPU, which
+    // left every tree at the origin.
+    m.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
     // The cards' quads would write their whole rectangle into the depth pre-pass (it ignores alpha): leave them out.
     if (i === 2) m.layers.set(NO_DEPTH);
     group.add(m);
@@ -152,6 +161,7 @@ export function buildForest(renderer: THREE.WebGLRenderer): Forest {
     materials: [mat0, mat1, impostorMat],
     impostorMat,
     update(camera, o) {
+      if (!baked) bake();
       const key = `${o.instancing}${o.lod}${o.impostors}${o.lodColours}${o.culling}`;
       const cp = camera.position;
       if (key === lastKey && cp.distanceToSquared(lastCam) < 4) return;

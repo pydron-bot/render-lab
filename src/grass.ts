@@ -2,7 +2,8 @@
  * Grass: instanced blades in 8 m chunks (so whole chunks out of view are
  * skipped), swaying in the vertex shader, thinning with distance.
  */
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { skyLit } from './skylight';
 import { fx } from './shaderfx';
 import { heightAt, LAKE, MUD, PLAZA_HALF } from './world';
 import { hash2 } from './tex';
@@ -42,7 +43,7 @@ function bladeGeometry(): THREE.BufferGeometry {
 export interface Grass {
   group: THREE.Group;
   uniforms: { uTime: { value: number }; uWind: { value: number } };
-  material: THREE.MeshLambertMaterial;
+  material: THREE.MeshLambertNodeMaterial;
   update(camera: THREE.Camera, o: { density: number; distanceLod: boolean; culling: boolean; wind: boolean; windStrength: number; time: number }): void;
   total(): number;
 }
@@ -50,7 +51,7 @@ export interface Grass {
 export function buildGrass(): Grass {
   const blade = bladeGeometry();
   const uniforms = { uTime: { value: 0 }, uWind: { value: 1 } };
-  const material = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  const material = skyLit(new THREE.MeshLambertNodeMaterial({ vertexColors: true, side: THREE.DoubleSide }));
   material.name = 'grass';
   fx(material).add({
     id: 'grass-wind',

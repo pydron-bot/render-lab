@@ -14,6 +14,9 @@
  * roughness → roughnessNode, normal → normalNode, ao → aoNode, output → outputNode) so a feature is one unit of
  * porting to TSL if Render Lab moves to WebGPU. Sources: Frostbite's Serac (Taylor, SIGGRAPH 2024),
  * docs/papers/frostbite-serac-shader-authoring-taylor.md.
+ *
+ * WebGPU port, stage 1 (docs/WEBGPU.md): node materials never run `onBeforeCompile`, so on them a feature set only
+ * records its GLSL features (`pending`) and applies nothing. Stage 2 rewrites the layer around node slots.
  */
 import * as THREE from 'three';
 
@@ -146,6 +149,8 @@ export interface FeatureSet {
   ids(): string[];
   /** The last shaders three compiled for this material, after the features (for the debug view). */
   last?: { vertex: string; fragment: string };
+  /** A node material: the features are recorded, not applied (until stage 2 of the WebGPU port). */
+  pending?: boolean;
 }
 
 const sets = new WeakMap<THREE.Material, FeatureSet>();
@@ -174,6 +179,12 @@ export function fx(material: THREE.Material): FeatureSet {
     has: (id) => list.some((x) => x.id === id),
     ids: () => list.map((x) => x.id),
   };
+  sets.set(material, set);
+  registry.add(set);
+  if ((material as THREE.Material & { isNodeMaterial?: boolean }).isNodeMaterial) {
+    set.pending = true;
+    return set;
+  }
   const me = set;
   material.onBeforeCompile = (shader, renderer) => {
     for (const f of list) if (f.uniforms) Object.assign(shader.uniforms, f.uniforms);
@@ -194,8 +205,6 @@ export function fx(material: THREE.Material): FeatureSet {
   hooks.set(material, material.onBeforeCompile);
   // three keys compiled programs by this string (plus the hook's source, which every material here shares).
   material.customProgramCacheKey = () => 'fx:' + list.map((x) => x.id).join('|');
-  sets.set(material, set);
-  registry.add(set);
   return set;
 }
 

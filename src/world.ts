@@ -3,15 +3,25 @@
  * colonnade, a row of material samples, lamps, a ring highway far off, and
  * the sky, sun and moon that drive it all.
  */
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { Fn, clamp, cos, fract, instancedBufferAttribute, mix, modelViewProjection, normalize, positionLocal, positionView, pow, screenDPR, sin, smoothstep, step, texture, uniform, uv as uvNode, vec3, vec4 } from 'three/tsl';
+import { skyLit } from './skylight';
 import { fx, LIB } from './shaderfx';
-import { Sky } from 'three/examples/jsm/objects/Sky.js';
-import { Water } from 'three/examples/jsm/objects/Water.js';
-import { Lensflare, LensflareElement } from 'three/examples/jsm/objects/Lensflare.js';
+import { SkyMesh } from 'three/examples/jsm/objects/SkyMesh.js';
+import { WaterMesh } from 'three/examples/jsm/objects/WaterMesh.js';
+import { LensflareElement, LensflareMesh } from 'three/examples/jsm/objects/LensflareMesh.js';
 import { makeCobble, makeDetail, makeGlow, makeRing, makeWaterNormals, tileFbm } from './tex';
 
 /** Layer 1: drawn, but left out of the depth pre-pass (sky, sprites, water). */
 export const NO_DEPTH = 1;
+/**
+ * Transmissive meshes (the glass sphere, the bubble): drawn by the main view only, not into the probe's cube faces
+ * (whose cameras see layers 0 and 1) or the water's mirror image (hidden while the water draws, below). The node
+ * renderer keeps one screen copy per target for them, and drawing them into those targets as well left stale copies
+ * bound ("destroyed texture used in a submit"), which blacked out the water. Shadow cameras follow the main camera's
+ * layers, so the glass keeps its shadow.
+ */
+export const TRANSMISSIVE = 2;
 
 export const LAKE = { x: 0, z: 78, r: 58 };
 export const PLAZA_HALF = 12;
@@ -69,35 +79,48 @@ export interface World {
   scene: THREE.Scene;
   sun: THREE.DirectionalLight;
   hemi: THREE.HemisphereLight;
-  sky: Sky;
+  sky: SkyMesh;
   flatSky: THREE.Mesh;
-  stars: THREE.Points;
+  stars: THREE.Sprite;
   sunDir: THREE.Vector3;
   /** 0 day … 1 full night. */
   night: number;
-  water: Water;
+  water: WaterMesh;
   cheapWater: THREE.Mesh;
   /** Materials that cascaded shadows can take over (no custom vertex work of their own). */
   csmMaterials: THREE.Material[];
   /** Plain-vs-PBR swaps: [mesh, pbr, legacy]. */
   dual: [THREE.Mesh, THREE.Material, THREE.Material][];
   plazaUniforms: { uPom: { value: number }; uWet: { value: number } };
-  plazaMat: THREE.MeshStandardMaterial;
-  normalMapped: [THREE.MeshStandardMaterial, THREE.Texture][];
+  plazaMat: THREE.MeshStandardNodeMaterial;
+  normalMapped: [THREE.MeshStandardNodeMaterial, THREE.Texture][];
   textures: THREE.Texture[];
-  showcase: { knot: THREE.Mesh; knotMat: THREE.MeshPhysicalMaterial; glass: THREE.MeshPhysicalMaterial; cushion: THREE.MeshPhysicalMaterial; bubble: THREE.MeshPhysicalMaterial; bubbleMesh: THREE.Mesh };
+  showcase: { knot: THREE.Mesh; knotMat: THREE.MeshPhysicalNodeMaterial; glass: THREE.MeshPhysicalNodeMaterial; cushion: THREE.MeshPhysicalNodeMaterial; bubble: THREE.MeshPhysicalNodeMaterial; bubbleMesh: THREE.Mesh };
   lamps: THREE.PointLight[];
-  lampHeads: THREE.MeshStandardMaterial;
-  lodLights: THREE.Points;
-  particles: THREE.Points;
-  particleUniforms: { uTime: { value: number }; uNight: { value: number }; uScale: { value: number } };
-  flare: Lensflare;
+  lampHeads: THREE.MeshStandardNodeMaterial;
+  lodLights: THREE.Sprite;
+  particles: THREE.Sprite;
+  particleUniforms: { uTime: { value: number }; uNight: { value: number } };
+  flare: LensflareMesh;
   flareAnchor: THREE.Object3D;
   /** Reflective things for SSR. */
   ssrSelects: THREE.Mesh[];
   update(dt: number, time: number, camera: THREE.Camera, hour: number, opts: { flowClouds: boolean }): void;
   /** Re-capture the sky for image-based lighting. */
-  captureEnv(renderer: THREE.WebGLRenderer): void;
+  captureEnv(renderer: THREE.WebGPURenderer): void;
+}
+
+/**
+ * Many screen-sized points: WebGPU draws only 1-pixel points, so each point is an instance of a sprite quad
+ * (a `Sprite` with `count`, its centre from an instanced attribute), sized by the material like a point.
+ */
+function pointSprites(positions: Float32Array, material: THREE.PointsNodeMaterial, move?: (centre: THREE.Node<'vec3'>) => THREE.Node<'vec3'>): THREE.Sprite {
+  const centre = instancedBufferAttribute<'vec3'>(new THREE.InstancedBufferAttribute(positions, 3), 'vec3');
+  material.positionNode = move ? move(centre) : centre;
+  const sprites = new THREE.Sprite(material);
+  sprites.count = positions.length / 3;
+  sprites.frustumCulled = false;
+  return sprites;
 }
 
 export function buildWorld(): World {
@@ -109,40 +132,42 @@ export function buildWorld(): World {
   const ssrSelects: THREE.Mesh[] = [];
 
   // ---- sky, sun, moon, stars
-  const sky = new Sky();
+  // three's node version of the Preetham sky (same model, same cloud layer). Its clouds drift on the renderer's
+  // clock rather than the demo's, so pausing time no longer freezes them.
+  const sky = new SkyMesh();
   sky.scale.setScalar(4500);
   sky.layers.set(NO_DEPTH);
-  const su = sky.material.uniforms;
-  su.turbidity.value = 4;
-  su.rayleigh.value = 1.6;
-  su.mieCoefficient.value = 0.006;
-  su.mieDirectionalG.value = 0.82;
-  su.cloudCoverage.value = 0.38;
-  su.cloudDensity.value = 0.45;
+  sky.turbidity.value = 4;
+  sky.rayleigh.value = 1.6;
+  sky.mieCoefficient.value = 0.006;
+  sky.mieDirectionalG.value = 0.82;
+  sky.cloudCoverage.value = 0.38;
+  sky.cloudDensity.value = 0.45;
   scene.add(sky);
 
-  const flatSky = new THREE.Mesh(
-    new THREE.SphereGeometry(4400, 32, 16),
-    new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      depthWrite: false,
-      uniforms: { uTop: { value: new THREE.Color() }, uHorizon: { value: new THREE.Color() } },
-      vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); gl_Position.z = gl_Position.w; }',
-      fragmentShader: 'uniform vec3 uTop; uniform vec3 uHorizon; varying vec3 vP; void main(){ float t = clamp(normalize(vP).y, 0.0, 1.0); gl_FragColor = vec4(mix(uHorizon, uTop, pow(t, 0.6)), 1.0); }',
-    }),
-  );
+  // The flat gradient sky (Physical sky off): horizon to zenith, drawn at the far plane.
+  const flatTop = uniform(new THREE.Color()), flatHorizon = uniform(new THREE.Color());
+  const flatMat = new THREE.NodeMaterial();
+  flatMat.side = THREE.BackSide;
+  flatMat.depthWrite = false;
+  flatMat.fog = false;
+  flatMat.vertexNode = Fn(() => {
+    const p = (modelViewProjection as THREE.Node<'vec4'>).toVar();
+    p.z.assign(p.w); // at the far plane
+    return p;
+  })();
+  flatMat.colorNode = mix(flatHorizon, flatTop, pow(clamp(normalize(positionLocal).y, 0, 1), 0.6));
+  const flatSky = new THREE.Mesh(new THREE.SphereGeometry(4400, 32, 16), flatMat);
   flatSky.layers.set(NO_DEPTH);
   flatSky.visible = false;
   scene.add(flatSky);
 
-  const starGeo = new THREE.BufferGeometry();
-  const sp: number[] = [];
+  const sp = new Float32Array(1800 * 3);
   for (let i = 0; i < 1800; i++) {
     const u = Math.random() * Math.PI * 2, v = Math.acos(Math.random() * 0.95);
-    sp.push(Math.sin(v) * Math.cos(u) * 4000, Math.cos(v) * 4000, Math.sin(v) * Math.sin(u) * 4000);
+    sp.set([Math.sin(v) * Math.cos(u) * 4000, Math.cos(v) * 4000, Math.sin(v) * Math.sin(u) * 4000], i * 3);
   }
-  starGeo.setAttribute('position', new THREE.Float32BufferAttribute(sp, 3));
-  const stars = new THREE.Points(starGeo, new THREE.PointsMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, transparent: true, depthWrite: false, fog: false }));
+  const stars = pointSprites(sp, new THREE.PointsNodeMaterial({ color: 0xffffff, size: 1.6, sizeAttenuation: false, transparent: true, depthWrite: false, fog: false }));
   stars.layers.set(NO_DEPTH);
   scene.add(stars);
 
@@ -186,34 +211,36 @@ export function buildWorld(): World {
   // Detail UVs: the plane's uv × 280 (a tile every 5 m).
   const uv = tGeo.attributes.uv as THREE.BufferAttribute;
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) * 280, uv.getY(i) * 280);
-  const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, map: detail.map, normalMap: detail.normal, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.92 });
+  const terrainMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, map: detail.map, normalMap: detail.normal, normalScale: new THREE.Vector2(0.8, 0.8), roughness: 0.92 });
   normalMapped.push([terrainMat, detail.normal]);
   const terrain = new THREE.Mesh(tGeo, terrainMat);
   terrain.receiveShadow = true;
   terrain.name = 'terrain';
   scene.add(terrain);
   csmMaterials.push(terrainMat);
-  dual.push([terrain, terrainMat, new THREE.MeshLambertMaterial({ vertexColors: true, map: detail.map })]);
+  dual.push([terrain, terrainMat, skyLit(new THREE.MeshLambertNodeMaterial({ vertexColors: true, map: detail.map }))]);
 
   // ---- water
   const wn = makeWaterNormals();
   textures.push(wn);
-  const water = new Water(new THREE.PlaneGeometry(420, 360), {
-    textureWidth: 512, textureHeight: 512, waterNormals: wn, sunDirection: new THREE.Vector3(), sunColor: 0xffffff,
-    waterColor: 0x0c2b33, distortionScale: 2.2, fog: false,
+  // three's node version of the same water: a planar reflection (now at half the screen's resolution rather than
+  // 512²) under moving normal maps. Its waves run on the renderer's clock.
+  const water = new WaterMesh(new THREE.PlaneGeometry(420, 360), {
+    waterNormals: wn, sunDirection: new THREE.Vector3(), sunColor: 0xffffff, waterColor: 0x0c2b33, distortionScale: 2.2,
   });
+  water.material.fog = false;
   water.rotation.x = -Math.PI / 2;
   water.position.set(LAKE.x, WATER_Y, LAKE.z + 40);
   water.layers.set(NO_DEPTH);
   scene.add(water);
   const cheapWater = new THREE.Mesh(
     new THREE.PlaneGeometry(420, 360),
-    new THREE.MeshStandardMaterial({ color: 0x0c2b33, roughness: 0.04, metalness: 0.0, normalMap: wn, normalScale: new THREE.Vector2(0.35, 0.35) }),
+    new THREE.MeshStandardNodeMaterial({ color: 0x0c2b33, roughness: 0.04, metalness: 0.0, normalMap: wn, normalScale: new THREE.Vector2(0.35, 0.35) }),
   );
   cheapWater.rotation.x = -Math.PI / 2;
   cheapWater.position.copy(water.position);
   cheapWater.layers.set(NO_DEPTH);
-  (cheapWater.material as THREE.MeshStandardMaterial).normalMap!.repeat.set(30, 30);
+  (cheapWater.material as THREE.MeshStandardNodeMaterial).normalMap!.repeat.set(30, 30);
   cheapWater.visible = false;
   scene.add(cheapWater);
 
@@ -221,7 +248,7 @@ export function buildWorld(): World {
   const cob = makeCobble();
   textures.push(cob.albedo, cob.normal, cob.hpr);
   const plazaUniforms = { uPom: { value: 1 }, uWet: { value: 0.35 }, uHpr: { value: cob.hpr as THREE.Texture } };
-  const plazaMat = new THREE.MeshStandardMaterial({ map: cob.albedo, normalMap: cob.normal, roughness: 0.78 });
+  const plazaMat = new THREE.MeshStandardNodeMaterial({ map: cob.albedo, normalMap: cob.normal, roughness: 0.78 });
   normalMapped.push([plazaMat, cob.normal]);
   plazaMat.name = 'plaza';
   fx(plazaMat).add({
@@ -285,6 +312,7 @@ export function buildWorld(): World {
   scene.add(plaza);
   csmMaterials.push(plazaMat);
   ssrSelects.push(plaza);
+  // (The WebGL SSR pass's mask, GLSL: unused until stage 3 of the WebGPU port brings SSR back.)
   // How much screen-space reflection each plaza pixel gets: mirror-like in the puddles (same noise as the shader above),
   // a faint sheen on wet stone, nothing when dry. Read by the SSR pass in place of its all-or-nothing mask.
   plaza.userData.ssrMask = new THREE.ShaderMaterial({
@@ -300,8 +328,8 @@ export function buildWorld(): World {
       }`,
   });
 
-  const stone = new THREE.MeshStandardMaterial({ color: 0xaaa293, roughness: 0.7 });
-  const stoneLegacy = new THREE.MeshPhongMaterial({ color: 0xaaa293, shininess: 8 });
+  const stone = new THREE.MeshStandardNodeMaterial({ color: 0xaaa293, roughness: 0.7 });
+  const stoneLegacy = skyLit(new THREE.MeshPhongNodeMaterial({ color: 0xaaa293, shininess: 8 }));
   csmMaterials.push(stone);
   const addStone = (geo: THREE.BufferGeometry, x: number, y: number, z: number) => {
     const m = new THREE.Mesh(geo, stone);
@@ -339,9 +367,9 @@ export function buildWorld(): World {
     for (let row = 0; row < 2; row++) {
       const rough = 0.05 + i * 0.18;
       const m = row === 0
-        ? new THREE.MeshStandardMaterial({ color: 0xffc46b, metalness: 1, roughness: rough })
-        : new THREE.MeshStandardMaterial({ color: 0xb02a22, metalness: 0, roughness: rough });
-      const legacy = new THREE.MeshPhongMaterial({ color: m.color, shininess: Math.max(2, 120 * (1 - rough) ** 2), specular: row === 0 ? 0xffc46b : 0x333333 });
+        ? new THREE.MeshStandardNodeMaterial({ color: 0xffc46b, metalness: 1, roughness: rough })
+        : new THREE.MeshStandardNodeMaterial({ color: 0xb02a22, metalness: 0, roughness: rough });
+      const legacy = skyLit(new THREE.MeshPhongNodeMaterial({ color: m.color, shininess: Math.max(2, 120 * (1 - rough) ** 2), specular: row === 0 ? 0xffc46b : 0x333333 }));
       const s = new THREE.Mesh(sphere, m);
       s.position.set(-9.2 + i * 0.88, PLAZA_TOP + 0.84, -1.45 + row * 0.9);
       s.castShadow = s.receiveShadow = true;
@@ -352,24 +380,25 @@ export function buildWorld(): World {
   }
   const pedestal = (x: number, z: number, h: number) => addStone(new THREE.CylinderGeometry(0.7, 0.8, h, 24), x, PLAZA_TOP + h / 2, z);
   pedestal(0, 2, 0.8);
-  const knotMat = new THREE.MeshPhysicalMaterial({ color: 0x9a0c0c, metalness: 0.55, roughness: 0.45, clearcoat: 1, clearcoatRoughness: 0.04 });
+  const knotMat = new THREE.MeshPhysicalNodeMaterial({ color: 0x9a0c0c, metalness: 0.55, roughness: 0.45, clearcoat: 1, clearcoatRoughness: 0.04 });
   const knot = new THREE.Mesh(new THREE.TorusKnotGeometry(0.62, 0.2, 220, 28), knotMat);
   knot.position.set(0, PLAZA_TOP + 2.0, 2);
   knot.castShadow = knot.receiveShadow = true;
   scene.add(knot);
   csmMaterials.push(knotMat);
-  dual.push([knot, knotMat, new THREE.MeshPhongMaterial({ color: 0x9a0c0c, shininess: 60 })]);
+  dual.push([knot, knotMat, skyLit(new THREE.MeshPhongNodeMaterial({ color: 0x9a0c0c, shininess: 60 }))]);
   ssrSelects.push(knot);
-  knot.userData.ssrMask = new THREE.MeshBasicMaterial({ color: new THREE.Color(0.35, 0.35, 0.35) });
+  knot.userData.ssrMask = new THREE.MeshBasicNodeMaterial({ color: new THREE.Color(0.35, 0.35, 0.35) });
 
   pedestal(4, -1.5, 0.6);
-  const glass = new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transmission: 1, thickness: 1.2, ior: 1.5, attenuationColor: new THREE.Color(0xbfe8ff), attenuationDistance: 3 });
+  const glass = new THREE.MeshPhysicalNodeMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transmission: 1, thickness: 1.2, ior: 1.5, attenuationColor: new THREE.Color(0xbfe8ff), attenuationDistance: 3 });
   const glassMesh = new THREE.Mesh(new THREE.SphereGeometry(0.85, 64, 32), glass);
   glassMesh.position.set(4, PLAZA_TOP + 0.6 + 0.85, -1.5);
   glassMesh.castShadow = true;
+  glassMesh.layers.set(TRANSMISSIVE);
   scene.add(glassMesh);
 
-  const cushion = new THREE.MeshPhysicalMaterial({ color: 0x2a1650, roughness: 0.85, sheen: 1, sheenRoughness: 0.35, sheenColor: new THREE.Color(0xd9a6ff) });
+  const cushion = new THREE.MeshPhysicalNodeMaterial({ color: 0x2a1650, roughness: 0.85, sheen: 1, sheenRoughness: 0.35, sheenColor: new THREE.Color(0xd9a6ff) });
   const cushionMesh = new THREE.Mesh(new THREE.SphereGeometry(0.5, 40, 20), cushion);
   cushionMesh.scale.set(1.5, 0.45, 0.9);
   cushionMesh.position.set(-6, PLAZA_TOP + 0.75, -6);
@@ -377,18 +406,28 @@ export function buildWorld(): World {
   scene.add(cushionMesh);
   csmMaterials.push(cushion);
 
-  const bubble = new THREE.MeshPhysicalMaterial({ color: 0xffffff, metalness: 0, roughness: 0, transmission: 1, thickness: 0.01, ior: 1.33, iridescence: 1, iridescenceIOR: 1.3, iridescenceThicknessRange: [180, 620] });
+  const bubble = new THREE.MeshPhysicalNodeMaterial({ color: 0xffffff, metalness: 0, roughness: 0, transmission: 1, thickness: 0.01, ior: 1.33, iridescence: 1, iridescenceIOR: 1.3, iridescenceThicknessRange: [180, 620] });
   const bubbleMesh = new THREE.Mesh(new THREE.SphereGeometry(0.55, 48, 24), bubble);
   bubbleMesh.position.set(5.5, PLAZA_TOP + 2.6, 4);
+  bubbleMesh.layers.set(TRANSMISSIVE);
   scene.add(bubbleMesh);
+  // The water's mirror camera is a clone of the view camera, layers and all, and draws while the water does: hide
+  // the transmissive meshes for that span (see TRANSMISSIVE); the lens flare (added below), a lens effect of the
+  // view camera whose framebuffer copy would land outside the smaller mirror target; and the point sprites (stars,
+  // distant lights, particles, added below), whose size is in screen pixels and so doubles in the half-size mirror.
+  // Unlike v0.5.0's mirror (layer 0 only, on black), it does show the sky.
+  const notInMirror: THREE.Object3D[] = [glassMesh, bubbleMesh, stars];
+  const shown: boolean[] = [];
+  water.onBeforeRender = () => { notInMirror.forEach((m, i) => { shown[i] = m.visible; m.visible = false; }); };
+  water.onAfterRender = () => { notInMirror.forEach((m, i) => { m.visible = shown[i]; }); };
 
-  const neon = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.06, 12, 80), new THREE.MeshStandardMaterial({ color: 0x000000, emissive: 0xff2bd6, emissiveIntensity: 24 }));
+  const neon = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.06, 12, 80), new THREE.MeshStandardNodeMaterial({ color: 0x000000, emissive: 0xff2bd6, emissiveIntensity: 24 }));
   neon.position.set(-5, PLAZA_TOP + 1.9, 6.2);
   scene.add(neon);
 
   // ---- lamps round the plaza (real lights) and their heads
-  const lampHeads = new THREE.MeshStandardMaterial({ color: 0x222222, emissive: 0xffc27a, emissiveIntensity: 0 });
-  const poleMat = new THREE.MeshStandardMaterial({ color: 0x1c1d20, metalness: 0.8, roughness: 0.4 });
+  const lampHeads = new THREE.MeshStandardNodeMaterial({ color: 0x222222, emissive: 0xffc27a, emissiveIntensity: 0 });
+  const poleMat = new THREE.MeshStandardNodeMaterial({ color: 0x1c1d20, metalness: 0.8, roughness: 0.4 });
   csmMaterials.push(poleMat);
   const lamps: THREE.PointLight[] = [];
   const lampSpots = [[-11, -11], [11, -11], [-11, 0], [11, 0], [-11.5, 8.5], [11.5, 8.5]];
@@ -424,7 +463,7 @@ export function buildWorld(): World {
   roadGeo.setAttribute('position', new THREE.Float32BufferAttribute(roadPts, 3));
   roadGeo.setIndex(roadIdx);
   roadGeo.computeVertexNormals();
-  const roadMat = new THREE.MeshStandardMaterial({ color: 0x2a2a2c, roughness: 0.85, side: THREE.DoubleSide });
+  const roadMat = new THREE.MeshStandardNodeMaterial({ color: 0x2a2a2c, roughness: 0.85, side: THREE.DoubleSide });
   const road = new THREE.Mesh(roadGeo, roadMat);
   road.receiveShadow = true;
   scene.add(road);
@@ -439,9 +478,7 @@ export function buildWorld(): World {
       llp.push(Math.cos(a) * (HIGHWAY_R + off), heightAt(Math.cos(a) * HIGHWAY_R, Math.sin(a) * HIGHWAY_R) + 6.5, Math.sin(a) * (HIGHWAY_R + off));
     }
   }
-  const llGeo = new THREE.BufferGeometry();
-  llGeo.setAttribute('position', new THREE.Float32BufferAttribute(llp, 3));
-  const lodLights = new THREE.Points(llGeo, new THREE.PointsMaterial({ map: glowTex, color: new THREE.Color(1.0, 0.7, 0.4).multiplyScalar(6), size: 4.5, sizeAttenuation: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
+  const lodLights = pointSprites(new Float32Array(llp), new THREE.PointsNodeMaterial({ map: glowTex, color: new THREE.Color(1.0, 0.7, 0.4).multiplyScalar(6), size: 4.5, sizeAttenuation: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending }));
   lodLights.layers.set(NO_DEPTH);
   scene.add(lodLights);
 
@@ -454,41 +491,27 @@ export function buildWorld(): World {
     pp[i * 3] = x; pp[i * 3 + 1] = Math.max(heightAt(x, z), 0.2) + 0.3 + Math.random() * 3.5; pp[i * 3 + 2] = z;
     seed[i] = Math.random();
   }
-  const pGeom = new THREE.BufferGeometry();
-  pGeom.setAttribute('position', new THREE.BufferAttribute(pp, 3));
-  pGeom.setAttribute('aSeed', new THREE.BufferAttribute(seed, 1));
-  const particleUniforms = { uTime: { value: 0 }, uNight: { value: 0 }, uScale: { value: 400 }, uTex: { value: glowTex } };
-  const particles = new THREE.Points(pGeom, new THREE.ShaderMaterial({
-    uniforms: particleUniforms,
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
-    vertexShader: `
-      uniform float uTime; uniform float uNight; uniform float uScale;
-      attribute float aSeed;
-      varying float vA;
-      void main() {
-        float t = uTime * mix(0.25, 0.6, uNight);
-        vec3 p = position + vec3(sin(t + aSeed * 40.0) * 1.6, sin(t * 1.3 + aSeed * 17.0) * 0.7, cos(t * 0.8 + aSeed * 29.0) * 1.6);
-        vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        gl_Position = projectionMatrix * mv;
-        float blink = 0.5 + 0.5 * sin(uTime * 2.6 + aSeed * 60.0);
-        vA = mix(0.22, smoothstep(0.35, 1.0, blink), uNight) * step(fract(aSeed * 7.31), mix(0.6, 0.35, uNight));
-        gl_PointSize = mix(0.05, 0.16, uNight) * uScale / -mv.z;
-      }`,
-    fragmentShader: `
-      uniform float uNight; uniform sampler2D uTex;
-      varying float vA;
-      void main() {
-        float a = texture2D(uTex, gl_PointCoord).a * vA;
-        vec3 col = mix(vec3(1.0, 0.95, 0.85) * 1.2, vec3(0.75, 1.0, 0.3) * 7.0, uNight);
-        gl_FragColor = vec4(col * a, a);
-      }`,
-  }));
+  const uTime = uniform(0), uNight = uniform(0);
+  const particleUniforms = { uTime, uNight };
+  const seedN = instancedBufferAttribute<'float'>(new THREE.InstancedBufferAttribute(seed, 1), 'float');
+  const pMat = new THREE.PointsNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: false });
+  // Each one drifts on its own slow loop (all on the GPU).
+  const t = uTime.mul(mix(0.25, 0.6, uNight));
+  const particles = pointSprites(pp, pMat, (c) => c.add(vec3(
+    sin(t.add(seedN.mul(40))).mul(1.6), sin(t.mul(1.3).add(seedN.mul(17))).mul(0.7), cos(t.mul(0.8).add(seedN.mul(29))).mul(1.6))));
+  // Sized in drawing-buffer pixels as before (400 / distance): the material multiplies its size by the pixel ratio.
+  pMat.sizeNode = mix(0.05, 0.16, uNight).mul(400).div(positionView.z.negate()).div(screenDPR);
+  const blink = sin(uTime.mul(2.6).add(seedN.mul(60))).mul(0.5).add(0.5);
+  const alpha = mix(0.22, smoothstep(0.35, 1.0, blink), uNight).mul(step(fract(seedN.mul(7.31)), mix(0.6, 0.35, uNight)));
+  const a = texture(glowTex, uvNode()).a.mul(alpha);
+  pMat.colorNode = mix(vec3(1.0, 0.95, 0.85).mul(1.2), vec3(0.75, 1.0, 0.3).mul(7.0), uNight).mul(a);
+  pMat.opacityNode = a;
   particles.layers.set(NO_DEPTH);
   particles.frustumCulled = false;
   scene.add(particles);
 
   // ---- lens flare on the sun
-  const flare = new Lensflare();
+  const flare = new LensflareMesh();
   const ring = makeRing();
   textures.push(ring);
   flare.addElement(new LensflareElement(makeGlow(256, 0.08), 520, 0, new THREE.Color(1, 0.9, 0.75)));
@@ -499,16 +522,17 @@ export function buildWorld(): World {
   const flareAnchor = new THREE.Object3D();
   flareAnchor.add(flare);
   flare.layers.set(NO_DEPTH);
+  notInMirror.push(flare, lodLights, particles);
   scene.add(flareAnchor);
 
   // ---- env capture: the sky (and its clouds) rendered into a cube map and prefiltered
   const envScene = new THREE.Scene();
-  const envSky = new Sky();
-  envSky.material = sky.material;
+  const envSky = new SkyMesh();
+  envSky.material = sky.material; // the same material, so the same uniforms
   envSky.scale.setScalar(4500);
   envScene.add(envSky);
   let pmrem: THREE.PMREMGenerator | null = null;
-  let envRT: THREE.WebGLRenderTarget | null = null;
+  let envRT: THREE.RenderTarget | null = null;
 
   const sunDir = new THREE.Vector3();
   const tmp = new THREE.Vector3();
@@ -524,12 +548,12 @@ export function buildWorld(): World {
       envRT?.dispose();
       // Capture the sky WITHOUT the sun disc and with a weaker sun halo: the sun's own light comes from the
       // shadow-casting directional light. Left in, its energy lands in the (unshadowed) sky fill and washes shadows out.
-      const disc = su.showSunDisc.value, mie = su.mieCoefficient.value;
-      su.showSunDisc.value = 0;
-      su.mieCoefficient.value = mie * 0.25;
+      const disc = sky.showSunDisc.value, mie = sky.mieCoefficient.value;
+      sky.showSunDisc.value = 0;
+      sky.mieCoefficient.value = mie * 0.25;
       envRT = pmrem.fromScene(envScene, 0, 0.1, 5000);
-      su.showSunDisc.value = disc;
-      su.mieCoefficient.value = mie;
+      sky.showSunDisc.value = disc;
+      sky.mieCoefficient.value = mie;
       scene.environment = envRT.texture;
     },
     update(dt, time, camera, hour) {
@@ -537,9 +561,8 @@ export function buildWorld(): World {
       const el = sunDir.y;
       // Night: the sun under the horizon; the moon (a dim blue key light from the other side) takes over.
       w.night = smooth(0.02, -0.14, el);
-      su.sunPosition.value.copy(sunDir).multiplyScalar(1000);
-      su.time.value = time;
-      su.showSunDisc.value = el > -0.03 ? 1 : 0;
+      sky.sunPosition.value.copy(sunDir).multiplyScalar(1000);
+      sky.showSunDisc.value = el > -0.03 ? 1 : 0;
       const moonDir = tmp.set(-sunDir.x, Math.max(0.35, -sunDir.y), -sunDir.z).normalize();
       const keyDir = w.night > 0.5 ? moonDir : sunDir;
       // Sun colour: white high, orange low, red at the horizon.
@@ -566,24 +589,21 @@ export function buildWorld(): World {
       hemi.color.copy(dayLight);
       hemi.groundColor.setRGB(0.3, 0.26, 0.2).multiplyScalar(1 - 0.92 * w.night);
       // Flat sky colours.
-      const fu = (flatSky.material as THREE.ShaderMaterial).uniforms;
-      fu.uTop.value.setRGB(0.12, 0.3, 0.75).multiplyScalar(0.03 + 0.97 * (1 - w.night));
-      fu.uHorizon.value.setRGB(0.75, 0.62, 0.5).lerp(new THREE.Color(0.7, 0.8, 0.95), smooth(0.05, 0.4, el)).multiplyScalar(0.03 + 0.97 * (1 - w.night));
-      (stars.material as THREE.PointsMaterial).opacity = smooth(0.3, 0.9, w.night);
+      flatTop.value.setRGB(0.12, 0.3, 0.75).multiplyScalar(0.03 + 0.97 * (1 - w.night));
+      flatHorizon.value.setRGB(0.75, 0.62, 0.5).lerp(new THREE.Color(0.7, 0.8, 0.95), smooth(0.05, 0.4, el)).multiplyScalar(0.03 + 0.97 * (1 - w.night));
+      (stars.material as THREE.PointsNodeMaterial).opacity = smooth(0.3, 0.9, w.night);
       stars.visible = w.night > 0.3;
       stars.position.copy(ctr);
       // Water follows the sun.
-      const wu = water.material.uniforms;
-      wu.sunDirection.value.copy(sunDir);
-      wu.sunColor.value.copy(sunCol).multiplyScalar(w.night > 0.5 ? 0.15 : 1);
-      wu.time.value = time * 0.6;
-      const wn2 = (cheapWater.material as THREE.MeshStandardMaterial).normalMap!;
+      water.sunDirection.value.copy(sunDir);
+      water.sunColor.value.copy(sunCol).multiplyScalar(w.night > 0.5 ? 0.15 : 1);
+      const wn2 = (cheapWater.material as THREE.MeshStandardNodeMaterial).normalMap!;
       wn2.offset.set(time * 0.01, time * 0.006);
       // Lamps on at dusk.
       const lampOn = smooth(0.02, 0.4, w.night + smooth(0.12, -0.02, el) * 0.5);
       for (const l of lamps) l.intensity = 28 * lampOn;
       lampHeads.emissiveIntensity = 40 * lampOn; // bright, as a real bulb is next to a lit wall (no-threshold bloom relies on it)
-      (lodLights.material as THREE.PointsMaterial).opacity = lampOn;
+      (lodLights.material as THREE.PointsNodeMaterial).opacity = lampOn;
       particleUniforms.uTime.value = time;
       particleUniforms.uNight.value = w.night;
       // The knot turns; the bubble bobs.

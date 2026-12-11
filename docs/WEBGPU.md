@@ -33,7 +33,7 @@ Why now, in brief (the longer case is in [NATURE.md § WebGPU](NATURE.md#webgpu)
 
 ## Stages
 
-1. **Renderer and scene.** `WebGPURenderer` with the WebGL 2 fallback, `?backend=` switch, every built-in material on its node version, sky, sun, CSM, lamps, probe, plain post (render, tone mapping, output). Custom effects may be off for now; the panel greys out the ones not yet ported. Top bar shows which backend is running.
+1. ✅ **Renderer and scene** (done; see [Stage 1 results](#stage-1-results-renderer-and-scene)). `WebGPURenderer` with the WebGL 2 fallback, `?backend=` switch, every built-in material on its node version, sky, sun, CSM, lamps, probe, plain post (render, tone mapping, output). Custom effects may be off for now; the panel greys out the ones not yet ported. Top bar shows which backend is running.
 2. **Feature layer as node materials.** Rewrite `shaderfx.ts` around node slots; port grass wind, impostor lighting, plaza parallax and wetness, world occlusion and mud. Show → shader features works again.
 3. **Post chain.** `RenderPipeline` with MRT. three's nodes for GTAO, SSR (with our reflectivity mask), TRAA, SMAA/FXAA, DoF, motion blur, god rays; our own fog, grade, lens and depth view in TSL; energy-conserving and threshold bloom; the NaN/inf clamp. Debug views (wireframe, normals, depth, AO only).
 4. **Our own effects.** Volumetric light (both qualities) with the history module, Show → history length, blue noise, GPU timing per section.
@@ -49,3 +49,35 @@ Then the Nature plan resumes at **Batch A, written in TSL from the start**: wave
 - **Async start-up:** `renderer.init()` is async, and the first frame compiles every pipeline. A loading state and `compileAsync` may be needed so the first seconds don't stutter.
 - **Transmission and the planar mirror** (glass sphere, water) on the node renderer.
 - **Bundle size** of three's WebGPU build compared with today's ~885 kB.
+
+## Stage 1 results (renderer and scene)
+
+Done: `WebGPURenderer` with `?backend=webgl`, every material on its node version, the sky, sun, CSM, lamps, probe, and the plain post (render, NaN/inf guard, tone mapping, output). The panel greys out what is not ported yet (`PORT_PENDING` in `features.ts`, with the stage that brings each control back), and the ⓘ of the controls that changed says how (`PORT_NOTES`). The top bar shows the backend. The WebGL post chain of v0.5.0 is kept, unused, in `post-webgl.ts` as the reference for stages 3 and 4.
+
+**Same picture.** Compared v0.5.0 with the port on both backends, from the start camera at 12, 17.6 and 23, with Phone and Ultra. v0.5.0 was also shot with the not-yet-ported effects off (fog, bloom, grade, lens, wetness, AO, god rays, SSR, volumetric, AA, mud, parallax, world occlusion), as the like-for-like reference. Against that reference, the remaining differences and their causes:
+- Clouds and the water's waves run on the renderer's clock (three's `SkyMesh` and `WaterMesh` use TSL `time`), so pausing time no longer freezes them. Noted in the ⓘ of Time flows, Cloud layer and Water.
+- The water's mirror image is half the screen's resolution (`WaterMesh`'s default) rather than 512 × 512. Noted in Water's ⓘ.
+- The water's mirror image now shows the sky. v0.5.0's mirror camera saw layer 0 only, so the lake reflected the hills on black, while `WaterMesh`'s mirror camera is a clone of the view camera. The glass sphere and the bubble are no longer in the mirror or the probe (see *Transmission* below), and neither are the lens flare or the point sprites (stars, distant lights, particles), whose screen-pixel size doubles in the half-size mirror.
+- No grass wind, mud, parallax or wetness until stage 2. The impostor lighting tweak is ported now (a `normalNode`), as the cards were badly wrong without it.
+
+**Found on the way** (each fixed, with a comment where the fix is):
+- *Instanced matrices updated after the first upload never reached the GPU.* Large instance counts take an interleaved-buffer path in r186, and updates after the first upload were lost, so every tree stood at the origin. Fix: `DynamicDrawUsage` on the forest's instance matrices (`trees.ts`).
+- *Lambert and Phong node materials ignore `scene.environment`*, and treat an environment map as a reflection rather than as irradiance, unlike `WebGLRenderer`'s versions. The grass went black and every "PBR off" surface went dark. Fix: `skylight.ts`, a small environment node that adds the prefiltered sky's diffuse light.
+- *A render-target texture is addressed top-down* (v = 0 at the top) on both backends, so the impostor cards showed upside-down trees (and, from afar, a dark, blocky forest band). Fix: flip v on the cards (three's own `LensflareMesh` does `uv().flipY()` for the same reason).
+- *The impostor bake drawn during start-up came out empty* (the env capture drawn at the same point did not); it is now drawn on the forest's first update, inside the frame loop.
+- *The scene pass's alpha reached the canvas*: on the WebGL backend the page showed through. The output is now forced opaque.
+- *`CSMShadowNode` has no camera until its first frame*, so `updateFrustums()` from a resize at start-up threw, and the Ultra preset never started.
+- *Transmission and other targets.* The node renderer keeps one screen copy per render target for transmissive materials. Drawing the glass and the bubble into the probe's cube and the water's mirror as well left destroyed copies bound ("Destroyed texture used in a submit", or "bindTexture: attempt to use a deleted object" on WebGL 2), which blacked out the water. The water's mirror camera is a clone of the view camera, layers included, so a layer alone does not keep them out. They now sit on their own layer (`TRANSMISSIVE`), which the probe's cameras don't see, and are hidden while the water draws its mirror image.
+- *`LensflareMesh` inside the water's mirror* copied a 16 × 16 block at view coordinates from the half-size mirror target, outside it (a validation error, at 17.6 with the sun in front). The flare is hidden while the water draws its mirror image.
+- *`LensflareMesh` breaks `compileAsync()`*: its `onBeforeRender` copies the framebuffer, which ends the render pass the compile is recording ("RenderPassEncoder was already ended"). The flare is hidden while start-up compiles.
+
+**Risks, as checked:**
+- *WebGL 2 fallback limits:* in headless Chromium (ANGLE on SwiftShader Vulkan), the WebGL 2 backend has 8 draw buffers, float colour buffers with linear filtering, 2,048 array-texture layers, 4× MSAA and `EXT_disjoint_timer_query_webgl2`. The WebGPU adapter (SwiftShader) has 8 colour attachments, 256 array layers, `timestamp-query` and `float32-filterable`. Multi-render-target history (stage 4) is not blocked by either.
+- *CSM:* `CSMShadowNode` (4 cascades, practical split, fade) on its own directional light while CSM is on. The cascades are lights that appear on the first frame drawn with it; their bias is set then, and the stagger schedules them through each shadow's `needsUpdate`. Changing the shadow type rebuilds the materials by itself (the type is part of the material cache key).
+- *Point-light shadows:* per-shadow `autoUpdate` and `needsUpdate` work as the WebGL renderer's did, so off / one live / all baked / all live are unchanged. A new map size takes effect on the next draw of that shadow. The node renderer redraws a live shadow map for every camera that renders in a frame, so the probe holds them (`autoUpdate` off) while it draws its six faces.
+- *Async start-up:* `await renderer.init()` at the top level, then `compileAsync()` before the first frame, behind a "Starting the renderer… / Compiling shaders…" message.
+- *Transmission and the planar mirror:* both work, with the change above.
+- *Bundle size:* 1,014 kB (gzip 285 kB) against v0.5.0's 885 kB (gzip 257 kB), about 15% more for three's WebGPU build with both backends. The kept WebGL post chain (`post-webgl.ts`) is not imported, so it is not in the bundle. Stage 3 adds three's TSL post nodes; check again then.
+- *GPU timing:* the frame total from `resolveTimestampsAsync(TimestampQuery.RENDER)` works on both backends; the per-section breakdown returns in stage 4. SwiftShader's timestamps are meaningless (tens of seconds per frame), so check the figure on real hardware.
+
+**Testing headless.** WebGPU in headless Chromium needs full Chromium (not the headless shell) with `--enable-unsafe-webgpu --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader --use-angle=vulkan` and `VK_DRIVER_FILES` pointing at Chromium's `vk_swiftshader_icd.json`. `--use-angle=swiftshader` loses the device, and `--disable-vulkan-surface` captures blank canvases. SwiftShader presents WebGPU frames many seconds late, so put settings in localStorage before load, wait long, and screenshot without stopping the frame loop.

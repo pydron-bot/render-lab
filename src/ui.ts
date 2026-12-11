@@ -2,12 +2,14 @@
  * The panel: presets, live stats, and a row per control with an ⓘ that
  * opens what the technique is, where it's used and what it costs.
  */
-import { GROUPS, PRESETS, type Control, type Settings } from './features';
+import { GROUPS, PORT_NOTES, PORT_PENDING, PRESETS, pendingStage, type Control, type Settings } from './features';
 
 const COST_COLOUR: Record<string, string> = { free: '#5fd38a', low: '#9ad35f', medium: '#e6c34a', high: '#ef8a3c', 'very high': '#ef4c4c' };
 
 export interface Ui {
   setStats(html: string): void;
+  /** Which renderer backend is running (WebGPU, or WebGL 2 as WebGPURenderer's fallback). */
+  setBackend(name: string, why: string): void;
   refresh(): void;
 }
 
@@ -18,6 +20,11 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
       font: 12px/1.3 system-ui, sans-serif; color: #e8edf3; background: linear-gradient(#0009, #0000); pointer-events: none; z-index: 3; }
     #td-bar > * { pointer-events: auto; }
     #td-title { font-weight: 700; letter-spacing: .04em; margin-right: 6px; }
+    #td-backend { font: 700 10px/1 ui-monospace, monospace; border-radius: 4px; padding: 3px 5px; color: #10161d; background: #7fb6ff; letter-spacing: 0; }
+    #td-backend.gl { background: #e6c34a; }
+    .td-row.pending label { color: #7b8794; }
+    .td-pend { display: inline-block; font-size: 10.5px; color: #9aa7b4; border: 1px solid #ffffff30; border-radius: 4px; padding: 0 4px; margin-left: 4px; }
+    .td-port { color: #e6c34a; }
     #td-stats { font: 11px/1.35 ui-monospace, monospace; background: #0008; border-radius: 6px; padding: 4px 8px; white-space: nowrap; }
     .td-btn { background: #1d2733cc; color: #e8edf3; border: 1px solid #ffffff2a; border-radius: 6px; padding: 5px 9px; font: inherit; cursor: pointer; }
     .td-btn:hover { background: #2a394acc; }
@@ -51,7 +58,7 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
 
   const bar = document.createElement('div');
   bar.id = 'td-bar';
-  bar.innerHTML = `<span id="td-title">RENDER LAB <small>v${__APP_VERSION__}</small></span><div id="td-presets"></div><span id="td-stats"></span><span style="flex:1"></span>`;
+  bar.innerHTML = `<span id="td-title">RENDER LAB <small>v${__APP_VERSION__}</small></span><span id="td-backend" title="Starting the renderer…">…</span><div id="td-presets"></div><span id="td-stats"></span><span style="flex:1"></span>`;
   document.body.appendChild(bar);
   const presets = bar.querySelector('#td-presets')!;
   const presetBtns: HTMLButtonElement[] = [];
@@ -105,6 +112,13 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
     const label = document.createElement('label');
     label.htmlFor = id;
     label.textContent = c.label;
+    // Not on WebGPURenderer yet (the port is under way): greyed out, with the stage that brings it back.
+    const pend = PORT_PENDING[c.key];
+    const whole = pend && !pend.options;
+    if (whole) {
+      r.classList.add('pending');
+      label.insertAdjacentHTML('beforeend', ` <span class="td-pend">stage ${pend.stage}</span>`);
+    }
     let input: HTMLElement;
     if (c.kind === 'toggle') {
       const i = document.createElement('input');
@@ -119,6 +133,11 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
       for (const o of c.options!) {
         const op = document.createElement('option');
         op.value = op.textContent = o;
+        const st = pend?.options ? pendingStage(c.key, o) : null;
+        if (st !== null) {
+          op.disabled = true;
+          op.textContent = `${o} (stage ${st})`;
+        }
         sel.appendChild(op);
       }
       sel.onchange = () => { s[c.key] = sel.value; onChange(c.key); };
@@ -147,13 +166,27 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
     const cost = c.cost ? `<span class="td-cost" style="background:${COST_COLOUR[c.cost]}">cost: ${c.cost}</span>${c.costWhy ?? ''}` : '';
     info.innerHTML = `${c.what}${c.seen ? `<br><br><b>Seen in:</b> ${c.seen}` : ''}${cost ? `<br><br>${cost}` : ''}`;
     ib.onclick = () => info.classList.toggle('open');
+    if (whole) for (const el of [input, ...input.querySelectorAll('input, select')]) if ('disabled' in el) (el as HTMLInputElement).disabled = true;
+    if (pend) {
+      const what = whole ? `This control is not on the WebGPU renderer yet: it returns in stage ${pend.stage} of the port. Your setting is kept and takes effect again then.`
+        : `Greyed-out options are not on the WebGPU renderer yet: they return in the stage shown. Until then they render as "${c.key === 'aa' ? 'off' : 'final'}".`;
+      info.insertAdjacentHTML('afterbegin', `<span class="td-port">${what}</span><br><br>`);
+    }
+    const note = PORT_NOTES[c.key];
+    if (note) info.insertAdjacentHTML('afterbegin', `<span class="td-port">${note}</span><br><br>`);
     r.append(label, input, ib, info);
     return r;
   }
 
   const stats = bar.querySelector('#td-stats') as HTMLElement;
+  const backend = bar.querySelector('#td-backend') as HTMLElement;
   const ui: Ui = {
     setStats(html) { stats.innerHTML = html; },
+    setBackend(name, why) {
+      backend.textContent = name;
+      backend.title = why;
+      backend.classList.toggle('gl', name !== 'WebGPU');
+    },
     refresh() { for (const f of refreshers) f(); },
   };
   ui.refresh();

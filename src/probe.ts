@@ -10,7 +10,8 @@
  * "live" follows the camera and draws one face a frame, so the full cube
  * refreshes every 6 frames, which is how engines spread the cost.
  */
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { Fn, clamp, cubeTexture, max, positionLocal, select, vec3, vec4 } from 'three/tsl';
 import type { World } from './world';
 import { PLAZA_TOP } from './world';
 
@@ -18,9 +19,9 @@ const SIZE = 128;
 
 export interface Probe {
   /** Bake the whole cube now at `at` and make it the scene's environment. */
-  bake(renderer: THREE.WebGLRenderer, at: THREE.Vector3): void;
+  bake(renderer: THREE.WebGPURenderer, at: THREE.Vector3): void;
   /** Draw the next face at `at`; after the sixth, prefilter and swap it in. */
-  step(renderer: THREE.WebGLRenderer, at: THREE.Vector3): void;
+  step(renderer: THREE.WebGPURenderer, at: THREE.Vector3): void;
   /** The plaza's probe position. */
   home: THREE.Vector3;
   dispose(): void;
@@ -30,39 +31,37 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
   // Faces are drawn in full float: the sun's highlight in a near-mirror puddle is far past half-float's 65504 and
   // would be infinite, which the prefilter smears into white glare and black NaN holes. Each face is then copied,
   // clamped, into the half-float cube the prefilter reads (the main view has the same clamp in its post chain).
-  // Nearest filtering: the copy is texel-for-texel, and linear filtering of float textures needs OES_texture_float_linear,
-  // which some GPUs lack (the cube would then sample as black).
-  const rawRT = new THREE.WebGLCubeRenderTarget(SIZE, {
+  // Nearest filtering: the copy is texel-for-texel, and linear filtering of 32-bit float textures is an optional
+  // feature (WebGPU's float32-filterable, WebGL's OES_texture_float_linear) that some GPUs lack.
+  const rawRT = new THREE.CubeRenderTarget(SIZE, {
     type: THREE.FloatType, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
   });
-  const cubeRT = new THREE.WebGLCubeRenderTarget(SIZE, { type: THREE.HalfFloatType, generateMipmaps: false });
+  const cubeRT = new THREE.CubeRenderTarget(SIZE, { type: THREE.HalfFloatType, generateMipmaps: false });
   const cube = new THREE.CubeCamera(0.3, 6000, rawRT);
   const clampScene = new THREE.Scene();
-  clampScene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10), new THREE.ShaderMaterial({
-    side: THREE.BackSide, depthTest: false, depthWrite: false,
-    uniforms: { tCube: { value: rawRT.texture } },
-    vertexShader: 'varying vec3 vDir; void main() { vDir = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-    fragmentShader: `uniform samplerCube tCube; varying vec3 vDir;
-      void main() {
-        // No isnan(): ANGLE/D3D may compile it away. Clamp first (inf -> 6e4) so the rescale below can't make
-        // inf * 0 = NaN, then reject anything that still fails an ordinary comparison (NaN fails them all).
-        vec3 c = textureCube(tCube, vDir).rgb;
-        float t = c.r + c.g + c.b;
-        c = (t >= 0.0 && t < 1.0e30) ? clamp(c, 0.0, 6.0e4) : vec3(0.0);
-        float m = max(max(c.r, c.g), c.b);
-        gl_FragColor = vec4(m > 16.0 ? c * (16.0 / m) : c, 1.0);
-      }`,
-  })));
+  // No isnan() (some compilers drop it): clamp first (inf -> 6e4) so the rescale below can't make inf * 0 = NaN, then
+  // reject anything that still fails an ordinary comparison (NaN fails them all). Cap at 16 (as v0.5.0).
+  const clampMat = new THREE.NodeMaterial();
+  clampMat.side = THREE.BackSide;
+  clampMat.depthTest = clampMat.depthWrite = false;
+  clampMat.colorNode = Fn(() => {
+    const c = cubeTexture(rawRT.texture, positionLocal).rgb;
+    const t = c.r.add(c.g).add(c.b);
+    const v = select(t.greaterThanEqual(0).and(t.lessThan(1.0e30)), clamp(c, 0, 6.0e4), vec3(0)).toVar();
+    const m = max(max(v.r, v.g), v.b);
+    return vec4(select(m.greaterThan(16), v.mul(m.reciprocal().mul(16)), v), 1);
+  })();
+  clampScene.add(new THREE.Mesh(new THREE.BoxGeometry(10, 10, 10), clampMat));
   const copyCube = new THREE.CubeCamera(1, 20, cubeRT);
   // Default layer (opaque scene) plus the sky's layer; sprites and particles are hidden below.
   for (const c of cube.children as THREE.Camera[]) c.layers.enable(1);
   let pmrem: THREE.PMREMGenerator | null = null;
-  let envRT: THREE.WebGLRenderTarget | null = null;
+  let envRT: THREE.RenderTarget | null = null;
   let face = 0;
-  const su = world.sky.material.uniforms;
+  const su = world.sky;
 
   /** Render faces [from, to) with the probe's simplifications, then restore the scene. */
-  function draw(renderer: THREE.WebGLRenderer, at: THREE.Vector3, from: number, to: number): void {
+  function draw(renderer: THREE.WebGPURenderer, at: THREE.Vector3, from: number, to: number): void {
     for (const c of [cube, copyCube]) {
       if (c.coordinateSystem !== renderer.coordinateSystem) {
         c.coordinateSystem = renderer.coordinateSystem;
@@ -85,6 +84,13 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
     const prevTarget = renderer.getRenderTarget(), prevFace = renderer.getActiveCubeFace(), prevMip = renderer.getActiveMipmapLevel();
     const prevXr = renderer.xr.enabled;
     renderer.xr.enabled = false;
+    // The node renderer redraws a live shadow map for every new camera in a frame; the probe's six face cameras
+    // would redraw them all six times. The shadows are already up to date from the frame, so hold them.
+    const held: THREE.LightShadow[] = [];
+    world.scene.traverse((o) => {
+      const sh = (o as THREE.Object3D & { shadow?: THREE.LightShadow }).shadow;
+      if (sh?.autoUpdate) { held.push(sh); sh.autoUpdate = false; }
+    });
     const cams = cube.children as THREE.PerspectiveCamera[], copies = copyCube.children as THREE.PerspectiveCamera[];
     for (let i = from; i < to; i++) {
       renderer.setRenderTarget(rawRT, i);
@@ -96,6 +102,7 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
       renderer.render(clampScene, copies[i]);
     }
     renderer.xr.enabled = prevXr;
+    for (const sh of held) sh.autoUpdate = true;
     renderer.setRenderTarget(prevTarget, prevFace, prevMip);
     su.showSunDisc.value = disc;
     su.mieCoefficient.value = mie;
@@ -104,7 +111,7 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
     hide.forEach((o, i) => { o.visible = vis[i]; });
   }
 
-  function filter(renderer: THREE.WebGLRenderer): void {
+  function filter(renderer: THREE.WebGPURenderer): void {
     pmrem ??= new THREE.PMREMGenerator(renderer);
     // Prefilter into the same target each time (no allocation per refresh).
     envRT = pmrem.fromCubemap(cubeRT.texture, envRT);

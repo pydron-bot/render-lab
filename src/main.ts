@@ -1,36 +1,13 @@
-import * as THREE from 'three';
-import { fx, fxAdopt } from './shaderfx';
-import { buildFxPanel } from './fxpanel';
+import * as THREE from 'three/webgpu';
 import { GpuTimer } from './timing';
-import { advanceBlueNoise } from './bluenoise';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { CSM } from 'three/examples/jsm/csm/CSM.js';
-import * as CSMShaderModule from 'three/examples/jsm/csm/CSMShader.js';
-
-// three's CSM addon ships its own copy of the lighting chunk, and its iridescence block predates the current
-// PhysicalMaterial (iridescenceF0 became iridescenceF0Dielectric/Metallic), and it lacks the dfg setup: swap in the live blocks.
-{
-  const block = (src: string) => {
-    const a = src.indexOf('#ifdef USE_IRIDESCENCE');
-    return a < 0 ? null : [a, src.indexOf('#endif', a) + 6] as const;
-  };
-  const csm = (CSMShaderModule as unknown as { CSMShader: { lights_fragment_begin: string } }).CSMShader;
-  const live = THREE.ShaderChunk.lights_fragment_begin;
-  const c = block(csm.lights_fragment_begin), l = block(live);
-  // The live chunk also sets up material.dfg (the split-sum lookup every reflection reads) right after; the old copy lacks it.
-  let end = l ? l[1] : 0;
-  const std = live.indexOf('#ifdef STANDARD', end);
-  if (std >= 0) end = live.indexOf('\n#endif', live.indexOf('\t#endif', std)) + 7;
-  if (c && l) csm.lights_fragment_begin = csm.lights_fragment_begin.slice(0, c[0]) + live.slice(l[0], end) + csm.lights_fragment_begin.slice(c[1]);
-}
-import { DEFAULTS, PRESETS, type Settings } from './features';
-import { buildWorld, heightAt, NO_DEPTH, PLAZA_HALF, PLAZA_TOP } from './world';
+import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
+import { DEFAULTS, PRESETS, isPending, type Settings } from './features';
+import { buildWorld, heightAt, NO_DEPTH, TRANSMISSIVE, PLAZA_HALF, PLAZA_TOP } from './world';
 import { buildForest } from './trees';
 import { buildGrass } from './grass';
-import { buildMud } from './mud';
 import { buildProbe } from './probe';
-import { buildWorldOcclusion } from './topdown';
-import { buildPost, CHAIN_KEYS, renderDepth, renderVolShadow, type Post } from './post';
+import { buildPost, CHAIN_KEYS, type Post } from './post';
 import { buildUi } from './ui';
 
 const STORE = 'techdemo.settings.v1';
@@ -45,23 +22,44 @@ try {
 } catch {
   if (phone) Object.assign(s, PRESETS.Phone);
 }
-const urlPreset = new URLSearchParams(location.search).get('preset');
+const params = new URLSearchParams(location.search);
+const urlPreset = params.get('preset');
 if (urlPreset && PRESETS[urlPreset]) Object.assign(s, PRESETS[urlPreset]);
 
-// ---- renderer, camera, controls
-const renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: 'high-performance' });
+// ---- renderer: WebGPU where the browser has it, else three's WebGL 2 backend of the same renderer.
+// ?backend=webgl forces the fallback, to compare the two on one machine.
+const forceWebGL = params.get('backend') === 'webgl';
+Object.assign(document.body.style, { margin: '0', overflow: 'hidden', background: '#000' });
+const loading = document.createElement('div');
+loading.style.cssText = 'position:fixed;inset:0;display:grid;place-items:center;color:#9aa7b4;font:13px/1.4 system-ui,sans-serif;z-index:10;pointer-events:none;text-align:center';
+loading.textContent = 'Starting the renderer…';
+document.body.appendChild(loading);
+
+const renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance', forceWebGL, trackTimestamp: true });
+try {
+  await renderer.init();
+} catch (e) {
+  loading.textContent = `Could not start the renderer: ${(e as Error).message ?? e}`;
+  throw e;
+}
+const isWebGPU = !!(renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend;
+const backendName = isWebGPU ? 'WebGPU' : 'WebGL 2';
+const backendWhy = isWebGPU
+  ? 'Rendering with WebGPU. Add ?backend=webgl to the address to compare three\'s WebGL 2 fallback.'
+  : forceWebGL ? 'WebGL 2 forced by ?backend=webgl (WebGPURenderer\'s fallback backend). Remove it to use WebGPU where the browser has it.'
+    : 'navigator' in globalThis && 'gpu' in navigator ? 'This browser has WebGPU but gave no usable adapter, so WebGPURenderer fell back to its WebGL 2 backend.'
+      : 'This browser has no WebGPU, so WebGPURenderer fell back to its WebGL 2 backend.';
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.autoUpdate = false;
 renderer.info.autoReset = false;
 document.body.appendChild(renderer.domElement);
-Object.assign(document.body.style, { margin: '0', overflow: 'hidden', background: '#000' });
 renderer.domElement.style.display = 'block';
 renderer.domElement.style.touchAction = 'none';
 
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.25, 6000);
 camera.position.set(9, 5.5, -19);
 camera.layers.enable(NO_DEPTH);
+camera.layers.enable(TRANSMISSIVE);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.target.set(0, 1.6, 4);
 controls.enableDamping = true;
@@ -78,14 +76,9 @@ scene.add(forest.group);
 const grass = buildGrass();
 scene.add(grass.group);
 world.textures.push(forest.impostorMat.map!);
-const mud = buildMud(renderer, scene, camera, controls);
-// Top-down world occlusion: one height map of the world from above, read by the ground, the plaza and the grass.
-const wao = buildWorldOcclusion();
-const fxPanel = buildFxPanel();
-for (const [mesh, a, b] of world.dual) if (mesh.name === 'terrain') { a.name ||= 'terrain'; b.name ||= 'terrain (legacy)'; wao.addTo(a); wao.addTo(b); }
-wao.addTo(world.plazaMat);
-wao.addTo(grass.material);
-wao.bake(renderer, scene, [grass.group, world.particles]);
+// Deformable mud and top-down world occlusion come back in stage 2 of the WebGPU port (their stamp and bake passes
+// are GLSL); the shader feature layer only records the GLSL features of node materials until then.
+for (const [mesh, a, b] of world.dual) if (mesh.name === 'terrain') { a.name ||= 'terrain'; b.name ||= 'terrain (legacy)'; }
 // The reflection probe leaves out the small and see-through things (as RDR2's does).
 const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor]);
 
@@ -101,94 +94,69 @@ function resize(): void {
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
-  csm?.updateFrustums();
+  // CSMShadowNode gets its camera on the first frame drawn with it; before that there is nothing to update.
+  if (csm && (csm as unknown as { camera: THREE.Camera | null }).camera) csm.updateFrustums();
   rebuildPost();
 }
 
 function rebuildPost(): void {
   post?.dispose();
-  post = buildPost(renderer, scene, camera, s, world.ssrSelects);
+  post = buildPost(renderer, scene, camera, s);
 }
 
-// ---- cascaded shadows: made when switched on, every lit material set up for it
-let csm: CSM | null = null;
-const csmMaterials = new Set<THREE.Material>();
-function litMaterials(): THREE.Material[] {
-  const out = new Set<THREE.Material>();
+// ---- shadows
+type ShadowOwner = THREE.Object3D & { shadow?: THREE.LightShadow };
+/** Every shadow in the scene (sun, lamps, CSM cascades) with the object that owns it. */
+function forEachShadow(fn: (sh: THREE.LightShadow, owner: ShadowOwner) => void): void {
   scene.traverse((o) => {
-    const m = (o as THREE.Mesh).material;
-    if (!m || (o as THREE.Points).isPoints) return;
-    for (const x of Array.isArray(m) ? m : [m]) {
-      if ((x as THREE.MeshStandardMaterial).isMeshStandardMaterial || (x as THREE.MeshLambertMaterial).isMeshLambertMaterial || (x as THREE.MeshPhongMaterial).isMeshPhongMaterial) out.add(x);
-    }
+    const sh = (o as ShadowOwner).shadow;
+    if (sh) fn(sh, o);
   });
-  for (const [, a, b] of world.dual) { out.add(a); out.add(b); }
-  return [...out];
 }
-/** Every shadow-casting light (sun, CSM cascades, lamps) rebuilds its map for the current shadow type: a depth map
- *  left over from PCF but read as VSM moments shades the whole scene in blotches. VSM also wants a larger bias
- *  (its map is half-float) and a blur radius. */
-function resetShadowMaps(): void {
+/** VSM wants a larger bias (its map is half-float) and a blur radius. A baked map (autoUpdate off) must be redrawn
+ *  once for the new type; the node renderer rebuilds the maps themselves when the type changes. */
+function tuneShadow(sh: THREE.LightShadow, owner: ShadowOwner): void {
   const vsm = s.shadows === 'VSM';
-  scene.traverse((o) => {
-    const l = o as THREE.DirectionalLight;
-    if (!l.isLight || !l.shadow) return;
-    const sh = l.shadow as THREE.LightShadow & { mapPass: THREE.WebGLRenderTarget | null };
-    sh.map?.dispose();
-    sh.map = null as unknown as THREE.WebGLRenderTarget;
-    sh.mapPass?.dispose();
-    sh.mapPass = null;
-    sh.needsUpdate = true; // baked (autoUpdate off) maps must be re-drawn once too
-    l.userData.baseBias ??= sh.bias;
-    sh.bias = vsm ? Math.min(l.userData.baseBias, -0.0025) : l.userData.baseBias;
-    sh.radius = vsm ? 6 : 3;
-  });
-  renderer.shadowMap.needsUpdate = true;
+  owner.userData.baseBias ??= sh.bias;
+  sh.bias = vsm ? Math.min(owner.userData.baseBias, -0.0025) : owner.userData.baseBias;
+  sh.radius = vsm ? 6 : 3;
+  sh.needsUpdate = true;
 }
 
+// ---- cascaded shadows: three's CSMShadowNode on a light of its own, which stands in for the sun while on
+let csm: CSMShadowNode | null = null;
+let csmSun: THREE.DirectionalLight | null = null;
+let csmTuned = false;
 function setCsm(on: boolean): void {
   if (on && !csm) {
-    csm = new CSM({ maxFar: 700, cascades: 4, mode: 'practical', parent: scene, shadowMapSize: phone ? 1024 : 2048, lightDirection: world.sunDir.clone().negate(), camera, lightIntensity: 3 });
+    csmSun = new THREE.DirectionalLight(0xffffff, 3);
+    csmSun.castShadow = true;
+    csmSun.shadow.mapSize.setScalar(phone ? 1024 : 2048);
+    csmSun.shadow.bias = -0.0003;
+    csmSun.shadow.normalBias = 0.04;
+    csm = new CSMShadowNode(csmSun, { cascades: 4, maxFar: 700, mode: 'practical', lightMargin: 200 });
     csm.fade = true;
-    for (const l of csm.lights) { l.shadow.bias = -0.0003; l.shadow.normalBias = 0.04; }
-    resetShadowMaps();
-    for (const m of litMaterials()) {
-      // CSM installs its own onBeforeCompile; the feature layer adopts it as the 'csm' feature.
-      csm.setupMaterial(m);
-      fxAdopt(m, 'csm');
-      csmMaterials.add(m);
-    }
+    csmSun.shadow.shadowNode = csm;
+    scene.add(csmSun, csmSun.target);
+    csmTuned = false; // the cascades' own lights appear on the first frame drawn with it
     world.sun.visible = false;
   } else if (!on && csm) {
-    csm.remove();
+    for (const n of (csm as unknown as { _shadowNodes: { dispose(): void }[] })._shadowNodes) n.dispose();
     csm.dispose();
+    scene.remove(csmSun!, csmSun!.target);
+    csmSun!.dispose();
     csm = null;
-    for (const m of csmMaterials) {
-      const d = (m.defines ??= {}) as Record<string, unknown>;
-      delete d.USE_CSM;
-      delete d.CSM_CASCADES;
-      delete d.CSM_FADE;
-      fx(m).remove('csm');
-    }
-    csmMaterials.clear();
+    csmSun = null;
     world.sun.visible = true;
   }
-}
-
-function allMaterialsNeedUpdate(): void {
-  scene.traverse((o) => {
-    const m = (o as THREE.Mesh).material;
-    if (m) for (const x of Array.isArray(m) ? m : [m]) x.needsUpdate = true;
-  });
-  for (const [, a, b] of world.dual) { a.needsUpdate = true; b.needsUpdate = true; }
 }
 
 const TONE: Record<string, THREE.ToneMapping> = {
   none: THREE.NoToneMapping, Reinhard: THREE.ReinhardToneMapping, ACES: THREE.ACESFilmicToneMapping, AgX: THREE.AgXToneMapping, Neutral: THREE.NeutralToneMapping,
 };
-const maxAniso = renderer.capabilities.getMaxAnisotropy();
+const maxAniso = renderer.getMaxAnisotropy();
 
-/** Push one setting into the scene. */
+/** Push one setting into the scene. Settings still waiting for the WebGPU port (PORT_PENDING) are kept but not applied. */
 function apply(key: string): void {
   const v = s[key];
   const sc = world.showcase;
@@ -204,19 +172,10 @@ function apply(key: string): void {
     case 'probe':
       envDirty = true;
       break;
-    case 'worldAo':
-      wao.uniforms.uWaoOn.value = v ? 1 : 0;
-      break;
-    case 'view':
-      wao.uniforms.uWaoDebug.value = v === 'world occlusion' ? 1 : 0;
-      fxPanel.show(v === 'shader features');
-      break;
     case 'shadows': {
-      const off = v === 'off';
-      renderer.shadowMap.enabled = !off;
+      renderer.shadowMap.enabled = v !== 'off';
       renderer.shadowMap.type = v === 'hard' ? THREE.BasicShadowMap : v === 'VSM' ? THREE.VSMShadowMap : THREE.PCFShadowMap;
-      resetShadowMaps();
-      allMaterialsNeedUpdate();
+      forEachShadow(tuneShadow);
       break;
     }
     case 'csm':
@@ -224,7 +183,6 @@ function apply(key: string): void {
       break;
     case 'lamps':
       for (const l of world.lamps) l.visible = !!v;
-      allMaterialsNeedUpdate();
       break;
     case 'lampShadows': {
       // Older saved settings stored a boolean.
@@ -235,7 +193,6 @@ function apply(key: string): void {
         l.shadow.autoUpdate = !mode.endsWith('baked');
         l.shadow.needsUpdate = true;
       });
-      allMaterialsNeedUpdate();
       break;
     }
     case 'bloom':
@@ -253,20 +210,15 @@ function apply(key: string): void {
       world.flatSky.visible = !v;
       break;
     case 'clouds':
-      world.sky.material.uniforms.cloudCoverage.value = v ? 0.38 : 0;
+      world.sky.cloudCoverage.value = v ? 0.38 : 0;
       lastEnvSun.set(9, 9, 9);
       break;
     case 'normalMaps':
       for (const [m, t] of world.normalMapped) { m.normalMap = v ? t : null; m.needsUpdate = true; }
       break;
-    case 'pom':
-      world.plazaUniforms.uPom.value = v ? 1 : 0;
-      break;
-    case 'rain':
-      world.plazaUniforms.uWet.value = Number(v);
-      break;
     case 'clearcoat':
       sc.knotMat.clearcoat = v ? 1 : 0;
+      sc.knotMat.needsUpdate = true;
       break;
     case 'transmission':
       for (const m of [sc.glass, sc.bubble]) {
@@ -279,6 +231,7 @@ function apply(key: string): void {
     case 'sheen':
       sc.cushion.sheen = v ? 1 : 0;
       sc.bubble.iridescence = v ? 1 : 0;
+      sc.cushion.needsUpdate = sc.bubble.needsUpdate = true;
       break;
     case 'aniso':
       for (const t of world.textures) { t.anisotropy = v === 'max' ? maxAniso : v === '4×' ? Math.min(4, maxAniso) : 1; t.needsUpdate = true; }
@@ -297,9 +250,6 @@ function apply(key: string): void {
     case 'particles':
       world.particles.visible = !!v;
       break;
-    case 'mud':
-      mud.setEnabled(!!v);
-      break;
     case 'toneMap':
       renderer.toneMapping = TONE[v as string] ?? THREE.AgXToneMapping;
       break;
@@ -313,6 +263,8 @@ function apply(key: string): void {
     case 'autoRotate':
       controls.autoRotate = !!v;
       break;
+    // Not on WebGPU yet (see PORT_PENDING): rain, wind, worldAo, mud, pom (stage 2); the post chain and the debug
+    // views (stage 3); volumetric light (stage 4).
   }
   if (CHAIN_KEYS.includes(key)) rebuildPost();
 }
@@ -334,6 +286,7 @@ const ui = buildUi(s, (key) => {
   ui.refresh();
   save();
 });
+ui.setBackend(backendName, backendWhy);
 
 let saveTimer = 0;
 function save(): void {
@@ -347,15 +300,11 @@ addEventListener('resize', () => resize());
 let lastNow = performance.now();
 const lastEnvSun = new THREE.Vector3(9, 9, 9);
 let envDirty = true;
-const prevViewProj = new THREE.Matrix4();
-const viewProj = new THREE.Matrix4();
-const lastCamMatrix = new THREE.Matrix4();
-const sunNdc = new THREE.Vector3();
-let still = 0;
 let frameNo = 0;
 /** Lamp shadow-map size tier currently allocated per lamp (-1 = not yet chosen). */
 const lampTier: number[] = [];
 const LAMP_TIERS = [1024, 512, 256];
+const csmKey = new THREE.Vector3();
 
 /** Per-frame shadow scheduling: lamp shadow resolution by distance, staggered far cascades. */
 function scheduleShadows(): void {
@@ -366,16 +315,25 @@ function scheduleShadows(): void {
     const tier = s.shadowLod ? (d < 18 ? 0 : d < 40 ? 1 : 2) : 0;
     if (lampTier[i] === tier) return;
     lampTier[i] = tier;
+    // The node renderer resizes the map to mapSize whenever it draws it; a baked map is re-baked once at the new size.
     l.shadow.mapSize.set(LAMP_TIERS[tier], LAMP_TIERS[tier]);
-    l.shadow.map?.dispose();
-    l.shadow.map = null as unknown as THREE.WebGLRenderTarget;
-    l.shadow.needsUpdate = true; // a baked map is re-baked once at its new size
+    l.shadow.needsUpdate = true;
   });
-  if (csm) {
+  if (csm && csm.lights.length) {
+    if (!csmTuned) {
+      // CSMShadowNode scales each cascade's bias by its index; v0.5.0 used the same bias for all four.
+      for (const l of csm.lights) {
+        l.shadow!.bias = -0.0003;
+        l.shadow!.normalBias = 0.04;
+        l.userData.baseBias = -0.0003;
+        tuneShadow(l.shadow!, l);
+      }
+      csmTuned = true;
+    }
     csm.lights.forEach((l, i) => {
       const far = i >= 2 && !!s.cascadeStagger;
-      l.shadow.autoUpdate = !far;
-      if (far && frameNo % 4 === (i === 2 ? 0 : 2)) l.shadow.needsUpdate = true;
+      l.shadow!.autoUpdate = !far;
+      if (far && frameNo % 4 === (i === 2 ? 0 : 2)) l.shadow!.needsUpdate = true;
     });
   }
 }
@@ -383,11 +341,6 @@ let fpsAcc = 0, fpsFrames = 0, fps = 0, ms = 0, cpuMs = 0;
 const gpu = new GpuTimer(renderer);
 let dynTimer = 0;
 let time = 0;
-
-function smooth(a: number, b: number, x: number): number {
-  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
-  return t * t * (3 - 2 * t);
-}
 
 function frame(): void {
   const now = performance.now();
@@ -409,99 +362,32 @@ function frame(): void {
 
   const hour = Number(s.hour);
   world.update(dt, time, camera, hour, { flowClouds: true });
-  mud.update(dt, Number(s.rain));
-  world.flare.visible = world.flare.visible && !!s.flare && (s.view === 'final' || s.view === 'shader features');
+  world.flare.visible = world.flare.visible && !!s.flare && (s.view === 'final' || isPending(s, 'view'));
   forest.update(camera, { instancing: !!s.instancing, lod: !!s.lod, impostors: !!s.impostors, lodColours: !!s.lodColours, culling: !!s.culling });
-  grass.update(camera, { density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling, wind: !!s.windAnim, windStrength: Number(s.wind), time });
+  grass.update(camera, { density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling, wind: false, windStrength: Number(s.wind), time });
 
-  if (csm) {
-    const key = world.night > 0.5 ? world.sun.position.clone().sub(world.sun.target.position).normalize() : world.sunDir;
-    csm.lightDirection.copy(key).negate();
-    for (const l of csm.lights) { l.color.copy(world.sun.color); l.intensity = world.sun.intensity; }
-    csm.update();
-  }
-
-  const p = post!;
-  // Per-frame uniforms of our own passes.
-  camera.updateProjectionMatrix();
-  viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
-  const night = world.night;
-  const el = world.sunDir.y;
-  if (p.fog) {
-    const u = p.fog.uniforms;
-    u.uInvProj.value.copy(camera.projectionMatrixInverse);
-    u.uCamWorld.value.copy(camera.matrixWorld);
-    u.uCamPos.value.copy(camera.position);
-    u.uSunDir.value.copy(world.sunDir);
-    const day = 1 - night;
-    u.uFogCol.value.setRGB(0.42, 0.5, 0.62).lerp(new THREE.Color(0.55, 0.42, 0.33), smooth(0.35, 0.03, el)).multiplyScalar(0.025 + 0.9 * day);
-    u.uSunCol.value.copy(world.sun.color).multiplyScalar(day * smooth(-0.05, 0.1, el) * 0.8);
-    u.uDensity.value = 0.0015 + 0.003 * Number(s.rain);
-    if (p.vol) {
-      // The air's shadow map: centred ~45 m ahead of the camera, where shafts are seen.
-      const ahead = new THREE.Vector3();
-      camera.getWorldDirection(ahead);
-      ahead.y = 0;
-      ahead.normalize().multiplyScalar(45).add(camera.position);
-      ahead.y = 0;
-      const sunUp = world.sunDir.y > -0.02 && night < 0.5;
-      if (sunUp) renderVolShadow(renderer, scene, p.vol, ahead, world.sunDir);
-      u.uVolMat.value.copy(p.vol.matrix);
-      u.uVolStrength.value = sunUp ? 1 : 0;
-    }
-  }
-  if (p.bloom) {
-    // Threshold bloom: by day only the truly hot things bloom (sun glare on wet stone would smear everywhere); at night lamps and neon do.
-    p.bloom.threshold = THREE.MathUtils.lerp(2.4, 0.75, night);
-    p.bloom.strength = THREE.MathUtils.lerp(0.45, 0.7, night);
-  }
-  if (p.godrays) {
-    const u = p.godrays.uniforms;
-    sunNdc.copy(camera.position).addScaledVector(world.sunDir, 4000).project(camera);
-    const inFront = world.sunDir.dot(camera.getWorldDirection(new THREE.Vector3())) > 0;
-    u.uSunUv.value.set(sunNdc.x * 0.5 + 0.5, sunNdc.y * 0.5 + 0.5);
-    const onScreen = smooth(1.6, 1.0, Math.max(Math.abs(sunNdc.x), Math.abs(sunNdc.y)));
-    u.uStrength.value = inFront ? 0.55 * onScreen * smooth(-0.03, 0.06, el) * (1 - night) : 0;
-    u.uSunCol.value.copy(world.sun.color).multiplyScalar(0.9);
-    u.uAspect.value = camera.aspect;
-  }
-  if (p.motion) {
-    const u = p.motion.uniforms;
-    u.uInvProj.value.copy(camera.projectionMatrixInverse);
-    u.uCamWorld.value.copy(camera.matrixWorld);
-    u.uPrevViewProj.value.copy(prevViewProj);
-    u.uScale.value = Math.min(1.5, 0.75 / 60 / Math.max(dt, 1 / 240));
-  }
-  if (p.grade) {
-    p.grade.uniforms.uTime.value = time;
-    p.grade.uniforms.uAspect.value = camera.aspect;
-  }
-  if (p.bokeh) {
-    (p.bokeh.uniforms as Record<string, THREE.IUniform>).focus.value = camera.position.distanceTo(controls.target);
-  }
-  if (p.taa) {
-    const moved = !lastCamMatrix.equals(camera.matrixWorld);
-    still = moved ? 0 : still + 1;
-    p.taa.accumulate = still > 2;
-    lastCamMatrix.copy(camera.matrixWorld);
+  if (csmSun) {
+    // The CSM light points along the key light (the moon's direction at night) and takes its colour.
+    if (world.night > 0.5) csmKey.copy(world.sun.position).sub(world.sun.target.position).normalize();
+    else csmKey.copy(world.sunDir);
+    csmSun.position.copy(csmKey);
+    csmSun.target.position.set(0, 0, 0);
+    csmSun.updateMatrixWorld();
+    csmSun.target.updateMatrixWorld();
+    csmSun.color.copy(world.sun.color);
+    csmSun.intensity = world.sun.intensity;
   }
 
   renderer.info.reset();
   // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).
   gpu.begin('pre');
   if (s.ibl && String(s.probe).startsWith('scene, live') && !envDirty) probe.step(renderer, camera.position);
-  if (p.needsDepth) renderDepth(renderer, scene, camera, p);
-  advanceBlueNoise();
-  // Half-resolution volumetric light, accumulated with last frame's (needs this frame's depth).
-  p.volLight?.render(renderer, camera, prevViewProj);
   gpu.end();
   scheduleShadows();
-  renderer.shadowMap.needsUpdate = true;
-  // Shadow maps are drawn inside the composer's scene render, so 'main' includes them.
+  // Shadow maps are drawn inside the scene pass, so 'main' includes them.
   gpu.begin('main');
-  p.composer.render(dt);
+  post!.render();
   gpu.end();
-  prevViewProj.copy(viewProj);
   // Reflections: recaptured when the sun has moved about a degree, or a setting changed. Done after the frame so the
   // shadow maps it drew are there for a probe to see.
   if (s.ibl && (envDirty || world.sunDir.distanceTo(lastEnvSun) > 0.017)) {
@@ -525,10 +411,11 @@ function frame(): void {
     fpsFrames = 0;
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const info = renderer.info.render;
-    // ms: time between frames (what the fps is). cpu: JavaScript time spent in this frame, WebGL calls included.
-    // gpu: the GPU's own time for the frame's work, from timer queries (n/a without EXT_disjoint_timer_query_webgl2).
-    const gpuText = gpu.supported ? `<span title="${gpu.breakdown()}">gpu ${gpu.total.toFixed(1)}</span>` : '<span title="This browser has no GPU timer queries (EXT_disjoint_timer_query_webgl2).">gpu n/a</span>';
-    ui.setStats(`${fps.toFixed(0)} fps · ${ms.toFixed(1)} ms · cpu ${cpuMs.toFixed(1)} · ${gpuText} · ${info.calls} draws · ${(info.triangles / 1e6).toFixed(2)}M tris · ${size.x}×${size.y}${s.dynRes ? ` (×${scale.toFixed(2)})` : ''} · grass ${(grass.total() / 1000).toFixed(0)}k`);
+    // ms: time between frames (what the fps is). cpu: JavaScript time spent in this frame, API calls included.
+    // gpu: the GPU's own time for the frame's work, from timestamp queries (n/a where the browser has none).
+    const gpuText = gpu.supported ? `<span title="${gpu.breakdown()}">gpu ${gpu.total.toFixed(1)}</span>`
+      : `<span title="No GPU timestamp queries here (${isWebGPU ? 'WebGPU\'s timestamp-query feature' : 'EXT_disjoint_timer_query_webgl2'}).">gpu n/a</span>`;
+    ui.setStats(`${fps.toFixed(0)} fps · ${ms.toFixed(1)} ms · cpu ${cpuMs.toFixed(1)} · ${gpuText} · ${info.drawCalls} draws · ${(info.triangles / 1e6).toFixed(2)}M tris · ${size.x}×${size.y}${s.dynRes ? ` (×${scale.toFixed(2)})` : ''} · grass ${(grass.total() / 1000).toFixed(0)}k`);
   }
   // Dynamic resolution: every 1.5 s, step the scale toward ~60 fps.
   dynTimer += dt;
@@ -548,7 +435,7 @@ function frame(): void {
   }
   gpu.poll();
   cpuMs = cpuMs * 0.9 + (performance.now() - cpuStart) * 0.1;
-  requestAnimationFrame(frame);
+  if (frameNo === 2) loading.remove();
 }
 
 renderer.setPixelRatio(pixelRatio());
@@ -556,7 +443,18 @@ renderer.setSize(innerWidth, innerHeight);
 applyAll();
 resize();
 world.captureEnv(renderer);
-requestAnimationFrame(frame);
+// The first frame would otherwise build every pipeline at once and stall for seconds: compile them up front.
+loading.textContent = 'Compiling shaders…';
+world.update(0, 0, camera, Number(s.hour), { flowClouds: true });
+// Not the lens flare: its onBeforeRender copies the framebuffer, which mid-compile ends a render pass that WebGPU then
+// tries to end again (a validation error). It is drawn, and compiled, on the first frame.
+world.flare.visible = false;
+try {
+  await renderer.compileAsync(scene, camera);
+} catch (e) {
+  console.warn('compileAsync failed; pipelines will compile on first use', e);
+}
+renderer.setAnimationLoop(frame);
 
 // A handle for poking from the console.
-Object.assign(window, { td: { s, world, camera, controls, renderer, apply, wao, probe, gpu, get post() { return post; } } });
+Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, forest, grass, backend: backendName, get post() { return post; }, get csm() { return csm; } } });
