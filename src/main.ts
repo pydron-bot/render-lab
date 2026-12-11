@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { fx, fxAdopt } from './shaderfx';
 import { buildFxPanel } from './fxpanel';
+import { GpuTimer } from './timing';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSM } from 'three/examples/jsm/csm/CSM.js';
 import * as CSMShaderModule from 'three/examples/jsm/csm/CSMShader.js';
@@ -377,7 +378,8 @@ function scheduleShadows(): void {
     });
   }
 }
-let fpsAcc = 0, fpsFrames = 0, fps = 0, ms = 0;
+let fpsAcc = 0, fpsFrames = 0, fps = 0, ms = 0, cpuMs = 0;
+const gpu = new GpuTimer(renderer);
 let dynTimer = 0;
 let time = 0;
 
@@ -388,7 +390,9 @@ function smooth(a: number, b: number, x: number): number {
 
 function frame(): void {
   const now = performance.now();
-  const dt = Math.min((now - lastNow) / 1000, 0.1);
+  const cpuStart = now;
+  const realDt = (now - lastNow) / 1000; // for the stats: the clamped dt below would hide slow frames
+  const dt = Math.min(realDt, 0.1);
   lastNow = now;
   time += dt;
   if (s.timeFlow) {
@@ -484,12 +488,16 @@ function frame(): void {
 
   renderer.info.reset();
   // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).
+  gpu.begin('pre');
   if (s.ibl && String(s.probe).startsWith('scene, live') && !envDirty) probe.step(renderer, camera.position);
   if (p.needsDepth) renderDepth(renderer, scene, camera, p);
+  gpu.end();
   scheduleShadows();
   renderer.shadowMap.needsUpdate = true;
-  const t0 = performance.now();
+  // Shadow maps are drawn inside the composer's scene render, so 'main' includes them.
+  gpu.begin('main');
   p.composer.render(dt);
+  gpu.end();
   prevViewProj.copy(viewProj);
   // Reflections: recaptured when the sun has moved about a degree, or a setting changed. Done after the frame so the
   // shadow maps it drew are there for a probe to see.
@@ -497,24 +505,28 @@ function frame(): void {
     envDirty = false;
     lastEnvSun.copy(world.sunDir);
     const mode = String(s.probe);
+    gpu.begin('env');
     if (mode.startsWith('scene, baked')) probe.bake(renderer, probe.home);
     else if (mode.startsWith('scene, live')) probe.bake(renderer, camera.position);
     else world.captureEnv(renderer);
+    gpu.end();
   }
 
   // Stats.
-  fpsAcc += dt;
+  fpsAcc += realDt;
   fpsFrames++;
-  ms = ms * 0.9 + dt * 1000 * 0.1;
+  ms = ms * 0.9 + realDt * 1000 * 0.1;
   if (fpsAcc > 0.5) {
     fps = fpsFrames / fpsAcc;
     fpsAcc = 0;
     fpsFrames = 0;
     const size = renderer.getDrawingBufferSize(new THREE.Vector2());
     const info = renderer.info.render;
-    ui.setStats(`${fps.toFixed(0)} fps · ${ms.toFixed(1)} ms · ${info.calls} draws · ${(info.triangles / 1e6).toFixed(2)}M tris · ${size.x}×${size.y}${s.dynRes ? ` (×${scale.toFixed(2)})` : ''} · grass ${(grass.total() / 1000).toFixed(0)}k`);
+    // ms: time between frames (what the fps is). cpu: JavaScript time spent in this frame, WebGL calls included.
+    // gpu: the GPU's own time for the frame's work, from timer queries (n/a without EXT_disjoint_timer_query_webgl2).
+    const gpuText = gpu.supported ? `<span title="${gpu.breakdown()}">gpu ${gpu.total.toFixed(1)}</span>` : '<span title="This browser has no GPU timer queries (EXT_disjoint_timer_query_webgl2).">gpu n/a</span>';
+    ui.setStats(`${fps.toFixed(0)} fps · ${ms.toFixed(1)} ms · cpu ${cpuMs.toFixed(1)} · ${gpuText} · ${info.calls} draws · ${(info.triangles / 1e6).toFixed(2)}M tris · ${size.x}×${size.y}${s.dynRes ? ` (×${scale.toFixed(2)})` : ''} · grass ${(grass.total() / 1000).toFixed(0)}k`);
   }
-  void t0;
   // Dynamic resolution: every 1.5 s, step the scale toward ~60 fps.
   dynTimer += dt;
   if (s.dynRes && dynTimer > 1.5) {
@@ -531,6 +543,8 @@ function frame(): void {
     scale = Number(s.renderScale);
     resize();
   }
+  gpu.poll();
+  cpuMs = cpuMs * 0.9 + (performance.now() - cpuStart) * 0.1;
   requestAnimationFrame(frame);
 }
 
@@ -542,4 +556,4 @@ world.captureEnv(renderer);
 requestAnimationFrame(frame);
 
 // A handle for poking from the console.
-Object.assign(window, { td: { s, world, camera, controls, renderer, apply, wao, probe, get post() { return post; } } });
+Object.assign(window, { td: { s, world, camera, controls, renderer, apply, wao, probe, gpu, get post() { return post; } } });
