@@ -4,13 +4,16 @@
  * the sky, sun and moon that drive it all.
  */
 import * as THREE from 'three/webgpu';
-import { Break, Fn, If, Loop, cameraPosition, clamp, cos, dFdx, dFdy, float, fract, instancedBufferAttribute, length, max, mix, modelViewProjection, normalView, normalize, positionLocal, positionView, positionWorld, pow, screenDPR, sin, smoothstep, step, texture, uniform, uv as uvNode, vec3, vec4 } from 'three/tsl';
+import { Break, Fn, If, Loop, cameraPosition, cameraViewMatrix, clamp, cos, dFdx, dFdy, dot, exp, float, fract, instancedBufferAttribute, length, max, mix, modelViewProjection, normalView, normalize, positionLocal, positionView, positionWorld, pow, screenDPR, sin, smoothstep, step, texture, uniform, uv as uvNode, vec2, vec3, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { skyLit } from './skylight';
 import { fx, fxNoise } from './shaderfx';
+import { rainRippleSlope } from './ripples';
 import { SkyMesh } from 'three/examples/jsm/objects/SkyMesh.js';
 import { WaterMesh } from './water-mesh';
 import { buildCrestWater, type CrestWater } from './water';
+import { buildBoat, type Boat } from './boat';
+import { buildStream, type Stream } from './stream';
 import { LensflareElement, LensflareMesh } from 'three/examples/jsm/objects/LensflareMesh.js';
 import { makeCobble, makeDetail, makeGlow, makeRing, makeWaterNormals, tileFbm } from './tex';
 
@@ -56,7 +59,39 @@ export const PLAZA_TOP = 0.25;
 export const WATER_Y = -0.8;
 /** The deformable mud patch (see mud.ts): centre, half-size, surface height. */
 export const MUD = { x: -20, z: 2, half: 6, y: 0.08 };
+/** Stream centreline control points [x, z, waterY, halfWidth] from eastern hillside spring into the lake (A5). */
+export const STREAM_PTS: readonly [number, number, number, number][] = [
+  [56, 8, 2.40, 1.55],
+  [45, 16, 1.45, 1.80],
+  [35, 24, 0.55, 2.10],
+  [26, 32, -0.22, 2.45],
+  [19, 40, -0.82, 2.95],
+];
 const HIGHWAY_R = 205;
+
+/** Closest distance and interpolated stream channel metrics at world (x, z), for terrain carving and foliage culling. */
+export function streamInfoAt(x: number, z: number): { dist: number; t: number; waterY: number; halfW: number } {
+  let bestD2 = 1e9;
+  let bestT = 0;
+  let bestY = WATER_Y;
+  let bestW = 2;
+  const n = STREAM_PTS.length - 1;
+  for (let i = 0; i < n; i++) {
+    const a = STREAM_PTS[i], b = STREAM_PTS[i + 1];
+    const abx = b[0] - a[0], abz = b[1] - a[1];
+    const len2 = abx * abx + abz * abz;
+    const u = Math.max(0, Math.min(1, ((x - a[0]) * abx + (z - a[1]) * abz) / len2));
+    const px = a[0] + abx * u, pz = a[1] + abz * u;
+    const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
+    if (d2 < bestD2) {
+      bestD2 = d2;
+      bestT = (i + u) / n;
+      bestY = a[2] + (b[2] - a[2]) * u;
+      bestW = a[3] + (b[3] - a[3]) * u;
+    }
+  }
+  return { dist: Math.sqrt(bestD2), t: bestT, waterY: bestY, halfW: bestW };
+}
 
 // ---------------------------------------------------------------- terrain height
 
@@ -82,6 +117,18 @@ export function heightAt(x: number, z: number): number {
   const dl = Math.hypot(x - LAKE.x, (z - LAKE.z) * 0.8);
   const basin = 1 - smooth(LAKE.r - 14, LAKE.r + 6, dl);
   h = h * (1 - basin) + -4.4 * basin * smooth(0, LAKE.r - 6, LAKE.r + 2 - dl + 6);
+  // Carve the A5 mountain stream channel feeding the lake from the eastern hillside.
+  if (x > 10 && x < 66 && z > -2 && z < 50) {
+    const st = streamInfoAt(x, z);
+    const bankOuter = st.halfW + 3.4;
+    if (st.dist < bankOuter) {
+      const bed = st.waterY - 0.44;
+      const channel = 1 - smooth(st.halfW * 0.65, bankOuter, st.dist);
+      const endFade = smooth(0, 0.06, st.t) * (1 - smooth(0.92, 1.0, st.t));
+      const w = channel * endFade;
+      h = h * (1 - w) + Math.min(h, bed) * w;
+    }
+  }
   // The highway's shelf.
   const dh = Math.abs(r - HIGHWAY_R);
   if (dh < 14) {
@@ -112,14 +159,16 @@ export interface World {
   /** 0 day … 1 full night. */
   night: number;
   crestWater: CrestWater;
+  boat: Boat;
+  stream: Stream;
   water: WaterMesh;
   cheapWater: THREE.Mesh;
   /** Materials that cascaded shadows can take over (no custom vertex work of their own). */
   csmMaterials: THREE.Material[];
   /** Plain-vs-PBR swaps: [mesh, pbr, legacy]. */
   dual: [THREE.Mesh, THREE.Material, THREE.Material][];
-  plazaUniforms: { uPom: { value: number }; uWet: { value: number } };
-  plazaMat: THREE.MeshStandardNodeMaterial;
+  plazaUniforms: { uPom: { value: number }; uWet: { value: number }; uWetCaustics: { value: number } };
+  plazaMat: THREE.MeshPhysicalNodeMaterial;
   normalMapped: [THREE.MeshStandardNodeMaterial, THREE.Texture][];
   textures: THREE.Texture[];
   showcase: { knot: THREE.Mesh; knotMat: THREE.MeshPhysicalNodeMaterial; glass: THREE.MeshPhysicalNodeMaterial; cushion: THREE.MeshPhysicalNodeMaterial; bubble: THREE.MeshPhysicalNodeMaterial; bubbleMesh: THREE.Mesh };
@@ -231,6 +280,15 @@ export function buildWorld(): World {
     c.copy(grass).lerp(dry, Math.max(0, n - 0.4) * 1.6);
     if (h < -0.25) c.lerp(sand, smooth(-0.25, -0.75, h));
     if (h < -1.2) c.lerp(mud, smooth(-1.2, -2.4, h));
+    // Pebbly sandy creek bed and wet banks along the A5 stream channel.
+    if (x > 10 && x < 66 && z > -2 && z < 50) {
+      const st = streamInfoAt(x, z);
+      if (st.dist < st.halfW + 1.8) {
+        const bank = 1 - smooth(st.halfW * 0.7, st.halfW + 1.8, st.dist);
+        c.lerp(sand, bank * 0.75);
+        c.lerp(mud, bank * (1 - smooth(0, st.halfW, st.dist)) * 0.45);
+      }
+    }
     c.lerp(rock, smooth(1.2, 2.6, slope));
     c.lerp(rock, smooth(60, 95, h));
     cols.push(c.r, c.g, c.b);
@@ -255,11 +313,16 @@ export function buildWorld(): World {
   textures.push(wn);
   // Objects hidden while any water planar reflection renders (filled below as those meshes are built).
   const notInMirror: THREE.Object3D[] = [];
-  // Multi-resolution Crest lake water (default) + geometric refracted caustics on the lake bed.
-  const crestWater = buildCrestWater(scene, wn, notInMirror);
+  // Rowing boat (A3): 4-point buoyancy, hull water mask, 256² ping-pong wave-equation wake.
+  const boat = buildBoat(scene, csmMaterials);
+  notInMirror.push(boat.hullMask);
+  // Multi-resolution Crest lake water (A2) + boat wake (A3) + rain ripples (A4) + geometric caustics.
+  const crestWater = buildCrestWater(scene, wn, notInMirror, boat.wake);
   scene.add(crestWater.mesh);
   crestWater.addCausticsTo(terrainMat);
   crestWater.addCausticsTo(terrainLegacy);
+  // Mountain stream & rapids feeding the lake (A5): flow-advected wave particles + boulders + SSR on sloped water.
+  const stream = buildStream(scene, wn, notInMirror, csmMaterials);
   // Legacy flat planar water (kept selectable as Water → flat planar).
   const water = new WaterMesh(new THREE.PlaneGeometry(420, 360), {
     waterNormals: wn, sunDirection: new THREE.Vector3(), sunColor: 0xffffff, waterColor: 0x0c2b33, distortionScale: 2.2,
@@ -281,12 +344,15 @@ export function buildWorld(): World {
   cheapWater.visible = false;
   scene.add(cheapWater);
 
-  // ---- the plaza: one flat quad, the cobbles' depth by parallax, wet in the rain
+  // ---- the plaza: one flat quad, cobbles by POM, Substrate-style vertical water layer + rain ripples + TLOU2 caustics (A4)
   const cob = makeCobble();
   textures.push(cob.albedo, cob.normal, cob.hpr);
-  const uPom = uniform(1), uWet = uniform(0.35);
-  const plazaUniforms = { uPom, uWet };
-  const plazaMat = new THREE.MeshStandardNodeMaterial({ map: cob.albedo, normalMap: cob.normal, roughness: 0.78 });
+  const uPom = uniform(1), uWet = uniform(0.35), uWetCaustics = uniform(1);
+  const uPlazaTime = uniform(0);
+  const uPlazaSunDir = uniform(new THREE.Vector3(0.5, 0.5, 0.5));
+  const uPlazaSunCol = uniform(new THREE.Color(1, 0.9, 0.8));
+  const plazaUniforms = { uPom, uWet, uWetCaustics };
+  const plazaMat = new THREE.MeshPhysicalNodeMaterial({ map: cob.albedo, normalMap: cob.normal, roughness: 0.78 });
   normalMapped.push([plazaMat, cob.normal]);
   plazaMat.name = 'plaza';
   // Parallax occlusion: step down through the height field along the view ray (tangent space: u = +x, v = -z, up = +y).
@@ -333,7 +399,17 @@ export function buildWorld(): World {
     return out;
   })();
   // Sample height outside the wet branch so implicit-derivative textureSample stays in uniform WGSL control flow.
-  const puddle = puddleAt(texture(hpr, pomUv).r.toVar()).toVar('puddle');
+  const stoneH = texture(hpr, pomUv).r.toVar('stoneH');
+  const puddle = puddleAt(stoneH).toVar('puddle');
+  // Substrate-style water film: coverage = wet film + puddle pool; thickness = wetness × (1 − cobble height) in pools.
+  const filmCoverage = clamp(wet.mul(0.55).add(puddle.mul(0.85)), 0, 1).toVar('filmCoverage');
+  const filmThickness = puddle.mul(float(0.05).add(float(1).sub(stoneH).mul(0.45))).mul(wet).toVar('filmThickness');
+  // Analytic rain-impact ripples (Lagarde): perturb ONLY the top water-layer specular normal inside puddles.
+  const plazaViewDist = length(cameraPosition.sub(positionWorld)).toVar();
+  const puddleRip = rainRippleSlope(positionWorld.xz, uPlazaTime, uWet, plazaViewDist, 26.0).mul(puddle).toVar('puddleRip');
+  const rippleWorldN = normalize(vec3(puddleRip.x, float(1), puddleRip.y));
+  const rippleViewN = normalize(cameraViewMatrix.mul(vec4(rippleWorldN, 0)).xyz).toVar('rippleViewN');
+
   fx(plazaMat).add({
     id: 'plaza-pom',
     slots: {
@@ -344,12 +420,40 @@ export function buildWorld(): World {
   fx(plazaMat).add({
     id: 'plaza-wet',
     slots: {
+      // Porous-stone darkening (separate Lagarde term) + Substrate Beer-Lambert water-layer absorption over pooled cobbles.
       color: (prev) => {
-        const c = prev.rgb.mul(mix(1, 0.55, wet));
-        return vec4(mix(c, c.mul(0.45).add(vec3(0.004, 0.006, 0.008)), puddle), prev.a);
+        const porous = prev.rgb.mul(mix(1, 0.52, wet));
+        const beer = exp(filmThickness.negate().mul(vec3(1.4, 0.65, 0.42)));
+        const submerged = porous.mul(beer).add(vec3(0.002, 0.004, 0.006).mul(puddle));
+        return vec4(mix(porous, submerged, puddle.mul(0.85)), prev.a);
       },
-      roughness: (prev) => mix(mix(prev, 0.2, wet.mul(0.75)), 0.03, puddle),
-      normal: (prev) => normalize(mix(prev, normalView, puddle)),
+      // Underlying stone roughness tracks smoother as the wet film thickens; puddles hit mirror-like 0.025.
+      roughness: (prev) => mix(mix(prev, 0.22, wet.mul(0.75)), 0.025, puddle),
+      // Dual normals: diffuse/base keeps cobble normal (flattening only in deep pooled mortar); ripples stay on clearcoat.
+      normal: (prev) => normalize(mix(prev, normalView, puddle.mul(0.55))),
+      // Substrate top water slab (clearcoat GGX lobe) with rain-ripple normal isolated to the water film.
+      clearcoat: () => filmCoverage,
+      clearcoatRoughness: () => mix(mix(0.24, 0.08, wet), 0.02, puddle),
+      clearcoatNormal: () => normalize(mix(normalView, rippleViewN, puddle)),
+      // TLOU2 in-BRDF droplet caustic term: refractive brightening fringes + micro-shadowing around wet cobbles & drops.
+      emissive: (prev) => Fn(() => {
+        const out = prev.toVar();
+        If(uWetCaustics.greaterThan(0.5).and(uWet.greaterThan(0.05)).and(uPlazaSunDir.y.greaterThan(0.02)), () => {
+          const sunUp = smoothstep(0.02, 0.2, uPlazaSunDir.y);
+          // Bead micro-slope from stone height + puddle ripples; compare against sun direction (TLOU2 SIGGRAPH 2020).
+          const beadN = normalize(vec3(puddleRip.x.add(stoneH.sub(0.5).mul(0.45)), float(1), puddleRip.y.add(float(0.5).sub(stoneH).mul(0.45))));
+          const ndotl = clamp(dot(vec3(0, 1, 0), uPlazaSunDir), 0, 1);
+          const nspecL_raw = dot(beadN, uPlazaSunDir);
+          const nspecL = clamp(nspecL_raw, 0, 1);
+          const bright = float(0.8).add(ndotl.mul(0.2)).add(pow(float(1).sub(nspecL), 8.0).mul(7.0));
+          const shadow = clamp(float(1.05).sub(pow(max(float(1).sub(nspecL_raw), 0), 5.0)), 0, 1).add(0.05);
+          const caustic = max(bright.mul(shadow).sub(1.0), 0).mul(0.14);
+          // Strongest on wet cobble bevels & raindrop rings (filmCoverage × (1 - deep flat puddle)).
+          const beadMask = wet.mul(float(1).sub(puddle.mul(0.55)).add(length(puddleRip).mul(2.5)));
+          out.addAssign(uPlazaSunCol.mul(caustic).mul(beadMask).mul(sunUp));
+        });
+        return out;
+      })(),
     },
   });
   const pGeo = new THREE.PlaneGeometry(PLAZA_HALF * 2, PLAZA_HALF * 2);
@@ -362,10 +466,11 @@ export function buildWorld(): World {
   plaza.name = 'plaza';
   scene.add(plaza);
   csmMaterials.push(plazaMat);
-  // How much screen-space reflection each plaza pixel gets: mirror-like in the puddles, a faint sheen on wet stone,
-  // zero when dry (so SSRNode's metalness <= 0 early-out skips raymarching dry stone). Written to the pre-pass's
-  // reflectivity target, which SSR reads (post.ts).
-  plazaMat.userData.reflectivity = mix(wet.mul(0.06), 0.75, puddleAt(float(0.5)));
+  // Substrate SSR mask: coverage × water Fresnel (strictly 0 when dry so Refined SSR skips dry stone).
+  const plazaNdotV = max(dot(vec3(0, 1, 0), normalize(cameraPosition.sub(positionWorld))), 0.001);
+  const waterFresnel = float(0.04).add(float(0.96).mul(pow(float(1).sub(plazaNdotV), 4.0)));
+  const plazaCov = clamp(mix(wet.mul(0.18), float(1.0), puddleAt(float(0.5))), 0, 1);
+  plazaMat.userData.reflectivity = mix(wet.mul(0.06), float(0.82), puddleAt(float(0.5))).mul(mix(float(0.65), float(1.0), waterFresnel)).mul(smoothstep(0.0, 0.02, plazaCov));
 
   // ---- static stonework merged into one draw call (kerb, colonnade, benches, plinth, pedestals)
   const stone = new THREE.MeshStandardNodeMaterial({ color: 0xaaa293, roughness: 0.7 });
@@ -606,7 +711,7 @@ export function buildWorld(): World {
   const dayLight = new THREE.Color(), sunCol = new THREE.Color(), horizonDay = new THREE.Color(0.7, 0.8, 0.95);
 
   const w: World = {
-    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
+    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
     normalMapped, textures,
     showcase: { knot, knotMat, glass, cushion, bubble, bubbleMesh },
     lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor, notInMirror,
@@ -662,7 +767,10 @@ export function buildWorld(): World {
       (stars.material as THREE.PointsNodeMaterial).opacity = smooth(0.3, 0.9, w.night);
       stars.visible = w.night > 0.3;
       stars.position.copy(ctr);
-      // Water follows the sun.
+      // Water & plaza wet layer follow the sun and clock.
+      uPlazaTime.value = time;
+      uPlazaSunDir.value.copy(sunDir);
+      uPlazaSunCol.value.copy(sun.color);
       water.sunDirection.value.copy(sunDir);
       water.sunColor.value.copy(sunCol).multiplyScalar(w.night > 0.5 ? 0.15 : 1);
       water.time.value = time * 0.6;

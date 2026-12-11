@@ -21,7 +21,10 @@ npm run typecheck
 | --- | --- |
 | `src/features.ts` | Every control: label, explanation, "seen in", cost; defaults and presets |
 | `src/world.ts` | The scene: sky, terrain, water, plaza (parallax + wetness), stonework, materials, lamps, particles, day/night |
-| `src/water.ts` | Crest-style 4-cascade Gerstner lake water, CDClipmap mesh, Beer-Lambert refraction, Jacobian/shore foam and geometric caustics |
+| `src/water.ts` | Crest-style 4-cascade Gerstner lake water, CDClipmap mesh, Beer-Lambert refraction, Jacobian/shore foam, rain ripples, boat wake and geometric caustics |
+| `src/boat.ts` | Procedural rowing boat, 4-point Gerstner buoyancy, WASD/auto steering, depth hull masking and 256² ping-pong wave-equation wake |
+| `src/ripples.ts` | Shared analytic raindrop-ripple TSL normals (Lagarde) for the lake and wet plaza puddles |
+| `src/stream.ts` | Uncharted 4-style mountain stream & rapids: flow-advected Yuksel wave particles, boulders, bed refraction and sloped-water SSR |
 | `src/water-mesh.ts` | Legacy flat planar-reflection water (`WaterMesh`) driven by the demo clock, with mirror-target pruning |
 | `src/skylight.ts` | Sky irradiance environment node for Lambert and Phong node materials |
 | `src/trees.ts` | Forest: LOD, impostors, instancing |

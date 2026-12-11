@@ -97,7 +97,7 @@ wao.addTo(grass.material);
 let waoBaked = false;
 const fxPanel = buildFxPanel(renderer, scene, camera);
 // The reflection probe leaves out the small and see-through things (as RDR2's does).
-const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel]);
+const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask]);
 
 let post: Post | null = null;
 let scale = Number(s.renderScale);
@@ -273,6 +273,15 @@ function apply(key: string): void {
     }
     case 'waterCaustics':
       world.crestWater.setCaustics(!!v);
+      break;
+    case 'boat':
+      world.boat.setMode(v === 'WASD steer' || v === 'off' ? v : 'auto sail');
+      break;
+    case 'stream':
+      world.stream.setEnabled(!!v);
+      break;
+    case 'wetCaustics':
+      world.plazaUniforms.uWetCaustics.value = v ? 1 : 0;
       break;
     case 'particles':
       world.particles.visible = !!v;
@@ -471,10 +480,12 @@ function frame(): void {
 
   const hour = Number(s.hour);
   world.update(dt, time, camera, hour, { flowClouds: true });
+  world.boat.step(dt, time, Number(s.wind));
+  world.stream.update(time, Number(s.wind), world.sunDir, world.sun.color, world.night);
   mud.update(dt, Number(s.rain));
   world.flare.visible = world.flare.visible && !!s.flare && (s.view === 'final' || s.view === 'shader features');
   forest.update(camera, { instancing: !!s.instancing, lod: !!s.lod, impostors: !!s.impostors, lodColours: !!s.lodColours, culling: !!s.culling });
-  grass.update(camera, { density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling, wind: !!s.windAnim, windStrength: Number(s.wind), time });
+  grass.update(camera, { density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling, wind: !!s.windAnim, windStrength: Number(s.wind), time, motor: world.boat.motor });
 
   if (csmSun) {
     // The CSM light points along the key light (the moon's direction at night) and takes its colour.
@@ -495,10 +506,11 @@ function frame(): void {
 
   const cpuLogicEnd = performance.now();
   camera.updateProjectionMatrix();
-  // 'pre': the water cascades & caustics, the air's shadow map (drawn in post.update) and a live probe's cube face.
+  // 'pre': the boat wake, water cascades & caustics, the air's shadow map (drawn in post.update) and a live probe's cube face.
   renderer.info.reset();
   gpu.begin('pre');
-  world.crestWater.update(renderer, camera, time, Number(s.wind), world.sunDir, world.sun.color, world.night);
+  world.boat.updateWake(renderer);
+  world.crestWater.update(renderer, camera, time, Number(s.wind), Number(s.rain), world.sunDir, world.sun.color, world.night);
   post!.update({ dt, time, sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, rain: Number(s.rain), focus: camera.position.distanceTo(controls.target) });
 
   // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).

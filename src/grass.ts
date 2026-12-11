@@ -4,9 +4,9 @@
  */
 import * as THREE from 'three/webgpu';
 import { skyLit } from './skylight';
-import { attribute, clamp, length, positionGeometry, sin, uniform, vec2, vec3 } from 'three/tsl';
+import { attribute, clamp, float, length, max, positionGeometry, sin, smoothstep, uniform, vec2, vec3 } from 'three/tsl';
 import { fx } from './shaderfx';
-import { heightAt, LAKE, MUD, PLAZA_HALF } from './world';
+import { heightAt, LAKE, MUD, PLAZA_HALF, streamInfoAt } from './world';
 import { hash2 } from './tex';
 
 const CHUNK = 24;
@@ -44,13 +44,15 @@ function bladeGeometry(): THREE.BufferGeometry {
 export interface Grass {
   group: THREE.Group;
   material: THREE.MeshLambertNodeMaterial;
-  update(camera: THREE.Camera, o: { density: number; distanceLod: boolean; culling: boolean; wind: boolean; windStrength: number; time: number }): void;
+  update(camera: THREE.Camera, o: { density: number; distanceLod: boolean; culling: boolean; wind: boolean; windStrength: number; time: number; motor?: THREE.Vector4 }): void;
   total(): number;
 }
 
 export function buildGrass(): Grass {
   const blade = bladeGeometry();
   const uTime = uniform(0), uWind = uniform(1);
+  // A3 wind motor (boat / shore push): xyz = world position, w = influence radius (0 = inactive).
+  const uMotor = uniform(new THREE.Vector4(0, 0, 0, 0));
   const material = skyLit(new THREE.MeshLambertNodeMaterial({ vertexColors: true, side: THREE.DoubleSide }));
   material.name = 'grass';
   // Wind: a gust wave rolling across the field plus flutter, pushing the tips more than the roots. The position slot
@@ -66,7 +68,15 @@ export function buildGrass(): Grass {
         const flutter = sin(uTime.mul(4.7).add(root.x.mul(2.1)).add(root.z.mul(1.7)));
         const push = vec2(0.85, 0.5).mul(gust.mul(0.22).add(0.06)).add(vec2(0.3, -0.5).mul(flutter.mul(0.04))).toVar();
         const k = uWind.mul(tt).mul(tt);
-        return p.add(vec3(push.x.mul(k), length(push).mul(k).mul(-0.35), push.y.mul(k)));
+        // Wind motor repulsion: bend blades smoothly away from the boat / motor within its radius.
+        const toBlade = root.xz.sub(uMotor.xz).toVar();
+        const mDist = length(toBlade).toVar();
+        const mRad = max(uMotor.w, 0.001);
+        const mForce = float(1).sub(smoothstep(float(0.4), mRad, mDist)).mul(smoothstep(0.0, 0.1, uMotor.w)).mul(tt).mul(0.55);
+        const mDir = toBlade.div(max(mDist, 1e-4));
+        const dx = push.x.mul(k).add(mDir.x.mul(mForce));
+        const dz = push.y.mul(k).add(mDir.y.mul(mForce));
+        return p.add(vec3(dx, length(vec2(dx, dz)).mul(-0.35), dz));
       },
     },
   });
@@ -92,6 +102,7 @@ export function buildGrass(): Grass {
         if (Math.abs(x - MUD.x) < MUD.half - 0.3 && Math.abs(z - MUD.z) < MUD.half - 0.3) continue;
         const h = heightAt(x, z);
         if (h < -0.35 || Math.hypot(x - LAKE.x, (z - LAKE.z) * 0.8) < LAKE.r - 2) continue;
+        if (x > 10 && x < 66 && z > -2 && z < 50 && streamInfoAt(x, z).dist < 2.8) continue;
         // Clumps: thinner in patches.
         if (hash2(Math.floor(x * 0.7), Math.floor(z * 0.7)) < 0.18) continue;
         const sc = 0.6 + hash2(i, seed + 7) * 0.9;
@@ -121,6 +132,8 @@ export function buildGrass(): Grass {
     update(camera, o) {
       uTime.value = o.time;
       uWind.value = o.wind ? o.windStrength : 0;
+      if (o.motor) uMotor.value.copy(o.motor);
+      else uMotor.value.set(0, 0, 0, 0);
       const cp = camera.position;
       for (const c of chunks) {
         const d = Math.hypot(c.centre.x - cp.x, c.centre.z - cp.z);

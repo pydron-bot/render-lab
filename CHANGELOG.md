@@ -4,6 +4,19 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.9.0 — 2026-12-11
+Nature plan Batch A complete (A3 rowing boat + wake, A4 wet material layer + ripples + droplet caustics, A5 mountain stream + rapids).
+- **A3 — Rowing boat, 4-point buoyancy, hull masking & wake (`src/boat.ts`):**
+  - Procedural wooden rowing boat (curved hollow oak/cedar planking, thwarts, oars, ironwork — merged into 2 draw calls) with **Rowing boat & wake** control (`auto sail / WASD steer / off`; W/A/S/D or arrow keys steer anytime with soft shore repulsion).
+  - 4-point CPU buoyancy evaluates the exact same 28-wave Gerstner sum (`evalWaterHeight`) at bow, stern, port and starboard for smooth heave, pitch and roll; a curved depth-only hull mask (`renderOrder: 1`) keeps water out of the boat interior; acts as a grass wind motor near the shore (`src/grass.ts`).
+  - `256×256` RGBA16F ping-pong wave-equation wake simulation (`48 m` world-snapped grid with Doom Eternal UV reprojection when moving) drives Kelvin-wedge displacement, normals, caustics and decaying whitewater foam trails in `src/water.ts`.
+- **A4 — Rain, puddles & wet stone as a material layer (`src/ripples.ts`, `src/world.ts`, `src/water.ts`):**
+  - Shared analytic Lagarde rain-impact ripple normals (two staggered octaves of expanding circular wavelets, guarded when dry) perturb both the lake surface and the plaza's puddle film.
+  - Plaza wetness upgraded to a Substrate-style vertical water layer on `MeshPhysicalNodeMaterial` (exposed via new `clearcoat` / `clearcoatRoughness` / `clearcoatNormal` slots in `src/shaderfx.ts`): separate porous-stone darkening + Beer-Lambert pool absorption, dual normals (cobble POM diffuse normal underneath, rippled glossy water-film clearcoat normal on top), `coverage × waterFresnel` SSR reflectivity mask, and **Wet droplet caustics** toggle implementing TLOU2's in-BRDF refractive brightening & micro-shadowing term.
+- **A5 — Mountain stream & rapids (`src/stream.ts`, `src/world.ts`):**
+  - Carved downhill creek channel from the eastern hillside spring into the lake (automatically avoided by grass and trees), framed by 14 mossy granite boulders (1 merged draw call).
+  - Uncharted 4-style `128×128` tileable Yuksel wave-particle displacement/normal/strain texture advected along the stream via two half-period cross-faded flow phases on a single subdivided ribbon (`1` draw call), with boulder-driven rapids amplitude, bed refraction, whitewater foam, and sloped-surface SSR via `SurfaceSsrNode`.
+
 ## 0.8.0 — 2026-12-11
 Nature plan Batch A2 complete: Crest-style multi-resolution lake water and geometric refracted caustics (`src/water.ts`).
 - **4-cascade Gerstner wave simulation:** 28 fetch-limited Gerstner waves across four camera-focused `256×256` RGBA16F displacement cascades (`16 / 32 / 64 / 128 m`), snapped to whole texels with shallow-water dispersion, crest-pinching horizontal sign, shore damping and a wavelength-normalised scatter mask in `.w`, combined coarse-to-fine in 4 tiny fullscreen passes. Also exports `evalWaterHeight()` using the exact same 28-wave table for A3 boat buoyancy.

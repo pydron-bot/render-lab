@@ -6,7 +6,7 @@
 import * as THREE from 'three/webgpu';
 import { cameraViewMatrix, mix, normalize, positionView, vec4 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { heightAt, LAKE, NO_DEPTH, PLAZA_HALF } from './world';
+import { heightAt, LAKE, NO_DEPTH, PLAZA_HALF, streamInfoAt } from './world';
 import { hash2 } from './tex';
 import { TOPDOWN } from './topdown';
 import { fx } from './shaderfx';
@@ -115,6 +115,7 @@ export function buildForest(renderer: THREE.WebGPURenderer): Forest {
     const r = Math.hypot(x, z);
     if (r > 250 || Math.max(Math.abs(x), Math.abs(z)) < PLAZA_HALF + 14) continue;
     if (Math.hypot(x - LAKE.x, (z - LAKE.z) * 0.8) < LAKE.r + 10) continue;
+    if (x > 8 && x < 68 && z > -4 && z < 52 && streamInfoAt(x, z).dist < 4.5) continue;
     if (Math.abs(r - 205) < 10) continue;
     const h = heightAt(x, z);
     if (h < 0.2) continue;

@@ -102,7 +102,9 @@ class SurfaceSsrNode extends THREE.Node {
     }) | null;
     const refl = (mat?.userData?.reflectivity as N | undefined) ?? float(0);
     let rough: N;
-    if (mat && typeof mat.clearcoat === 'number' && mat.clearcoat > 0.5) {
+    if (typeof mat?.userData?.ssrRoughness === 'number') {
+      rough = float(mat.userData.ssrRoughness);
+    } else if (mat && typeof mat.clearcoat === 'number' && mat.clearcoat > 0.5) {
       rough = float(mat.clearcoatRoughness ?? 0.04);
     } else if (mat?.roughnessNode) {
       rough = float(mat.roughnessNode);

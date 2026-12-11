@@ -15,8 +15,9 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  dot, float, floor, Fn, fract, materialAO, materialColor, materialEmissive, materialMetalness, materialNormal,
-  materialRoughness, mix, output, positionLocal, sin, vec2,
+  dot, float, floor, Fn, fract, materialAO, materialClearcoat, materialClearcoatNormal, materialClearcoatRoughness,
+  materialColor, materialEmissive, materialMetalness, materialNormal, materialRoughness, mix, output, positionLocal,
+  sin, vec2,
 } from 'three/tsl';
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -36,12 +37,19 @@ export const SLOTS = {
   /** Multiplies the indirect (sky and probe) light, diffuse and specular. */
   ao: 'aoNode',
   emissive: 'emissiveNode',
+  /** Physical top-layer clearcoat / water film (MeshPhysicalNodeMaterial). */
+  clearcoat: 'clearcoatNode',
+  clearcoatRoughness: 'clearcoatRoughnessNode',
+  clearcoatNormal: 'clearcoatNormalNode',
   /** The final colour after lighting (debug views). */
   output: 'outputNode',
 } as const;
 export type Slot = keyof typeof SLOTS;
 /** Each slot's node type. */
-export interface SlotTypes { position: 'vec3'; color: 'vec4'; roughness: 'float'; metalness: 'float'; normal: 'vec3'; ao: 'float'; emissive: 'vec3'; output: 'vec4' }
+export interface SlotTypes {
+  position: 'vec3'; color: 'vec4'; roughness: 'float'; metalness: 'float'; normal: 'vec3'; ao: 'float';
+  emissive: 'vec3'; clearcoat: 'float'; clearcoatRoughness: 'float'; clearcoatNormal: 'vec3'; output: 'vec4';
+}
 
 export interface Feature {
   /** Unique per material. */
@@ -88,6 +96,9 @@ function fallback(material: THREE.NodeMaterial, slot: Slot): N {
     case 'normal': return materialNormal;
     case 'ao': return (material as THREE.NodeMaterial & { aoMap?: THREE.Texture | null }).aoMap ? materialAO : float(1);
     case 'emissive': return materialEmissive;
+    case 'clearcoat': return materialClearcoat;
+    case 'clearcoatRoughness': return materialClearcoatRoughness;
+    case 'clearcoatNormal': return materialClearcoatNormal;
     case 'output': return output;
   }
 }

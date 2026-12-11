@@ -27,6 +27,8 @@ import {
   sin, smoothstep, texture, uniform, uv, varyingProperty, vec2, vec3, vec4, viewportSharedTexture,
 } from 'three/tsl';
 import { fx } from './shaderfx';
+import { rainRippleSlope } from './ripples';
+import type { WakeField } from './boat';
 import { heightAt, holdShadows, LAKE, NO_DEPTH, WATER_Y } from './world';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
@@ -238,7 +240,7 @@ export interface CrestWater {
   /** Project animated caustics onto a terrain / lakebed node material via `shaderfx`. */
   addCausticsTo(material: THREE.NodeMaterial): void;
   /** Step the 4 wave cascades and optional geometric caustics (call once per frame in `pre`). */
-  update(renderer: THREE.WebGPURenderer, camera: THREE.Camera, time: number, wind: number, sunDir: THREE.Vector3, sunColor: THREE.Color, night: number): void;
+  update(renderer: THREE.WebGPURenderer, camera: THREE.Camera, time: number, wind: number, rain: number, sunDir: THREE.Vector3, sunColor: THREE.Color, night: number): void;
   /** Free unused reflector mirror targets. */
   pruneMirrors(): void;
   dispose(): void;
@@ -248,6 +250,7 @@ export function buildCrestWater(
   scene: THREE.Scene,
   waterNormalsTex: THREE.Texture,
   notInMirror: THREE.Object3D[],
+  wake?: WakeField,
 ): CrestWater {
   const depthTex = bakeLakeDepth();
   const depthNode = texture(depthTex);
@@ -274,6 +277,7 @@ export function buildCrestWater(
   ];
   const uTime = uniform(0);
   const uWind = uniform(1);
+  const uRain = uniform(0.35);
   const uSunDir = uniform(new THREE.Vector3(0.5, 0.5, 0.5));
   const uSunCol = uniform(new THREE.Color(1, 0.9, 0.8));
   const uSkyCol = uniform(new THREE.Color(0.45, 0.6, 0.85));
@@ -364,7 +368,20 @@ export function buildCrestWater(
     transparent: true,
     side: THREE.DoubleSide,
   });
-  // Evaluate wave normal from cascade 2 (64 m) in the caustics vertex shader and refract onto the lake bed.
+  /** Sample the A3 boat wake simulation (r = height, b = foam) at world (wx, wz) with smooth edge fade. */
+  const sampleWake = (wx: N, wz: N): N => {
+    if (!wake) return vec2(0, 0);
+    const p = vec2(
+      wx.sub(wake.centerUniform.x).div(wake.span).add(0.5),
+      wz.sub(wake.centerUniform.y).div(wake.span).add(0.5),
+    ).toVar();
+    const edge = max(abs(p.x.sub(0.5)), abs(p.y.sub(0.5)));
+    const fade = float(1).sub(smoothstep(0.42, 0.5, edge)).mul(wake.activeUniform);
+    const s = wake.textureNode.sample(clamp(p, 0, 1)).level(float(0));
+    return vec2(s.r.mul(0.85), s.b).mul(fade);
+  };
+
+  // Evaluate wave normal from cascade 2 (64 m) + boat wake in the caustics vertex shader and refract onto the lake bed.
   const vOldPos = varyingProperty('vec3', 'vCaustOld');
   const vNewPos = varyingProperty('vec3', 'vCaustNew');
   const vCaustDepth = varyingProperty('float', 'vCaustDepth');
@@ -380,10 +397,10 @@ export function buildCrestWater(
     const cExt = EXTENTS[2];
     const dt = 1 / SIM_RES;
     const cuv = clamp(vec2(wx.sub(uCenters[2].x).div(cExt).add(0.5), wz.sub(uCenters[2].y).div(cExt).add(0.5)), 0, 1).toVar();
-    const hL = cascadeTexNodes[2].sample(clamp(cuv.sub(vec2(dt, 0)), 0, 1)).level(float(0)).y;
-    const hR = cascadeTexNodes[2].sample(clamp(cuv.add(vec2(dt, 0)), 0, 1)).level(float(0)).y;
-    const hD = cascadeTexNodes[2].sample(clamp(cuv.sub(vec2(0, dt)), 0, 1)).level(float(0)).y;
-    const hU = cascadeTexNodes[2].sample(clamp(cuv.add(vec2(0, dt)), 0, 1)).level(float(0)).y;
+    const hL = cascadeTexNodes[2].sample(clamp(cuv.sub(vec2(dt, 0)), 0, 1)).level(float(0)).y.add(sampleWake(wx.sub(cExt * dt), wz).x);
+    const hR = cascadeTexNodes[2].sample(clamp(cuv.add(vec2(dt, 0)), 0, 1)).level(float(0)).y.add(sampleWake(wx.add(cExt * dt), wz).x);
+    const hD = cascadeTexNodes[2].sample(clamp(cuv.sub(vec2(0, dt)), 0, 1)).level(float(0)).y.add(sampleWake(wx, wz.sub(cExt * dt)).x);
+    const hU = cascadeTexNodes[2].sample(clamp(cuv.add(vec2(0, dt)), 0, 1)).level(float(0)).y.add(sampleWake(wx, wz.add(cExt * dt)).x);
     const stepM = (2 * cExt) / SIM_RES;
     const wn = normalize(vec3(hL.sub(hR).div(stepM), float(1), hD.sub(hU).div(stepM))).toVar();
 
@@ -493,14 +510,15 @@ export function buildCrestWater(
     const wx = uMeshCenter.x.add(xz.x).toVar();
     const wz = uMeshCenter.y.add(xz.y).toVar();
     const cData = sampleBlendedCascade(r, morph, wx, wz).toVar();
+    const wakeY = sampleWake(wx, wz).x;
 
     vWorldXZ.assign(vec2(wx, wz));
     vRing.assign(r);
     vMorph.assign(morph);
     vScatter.assign(cData.w);
-    vWaveY.assign(cData.y);
+    vWaveY.assign(cData.y.add(wakeY));
 
-    return vec3(xz.x.add(cData.x), cData.y, xz.y.add(cData.z));
+    return vec3(xz.x.add(cData.x), cData.y.add(wakeY), xz.y.add(cData.z));
   })();
 
   // Fragment shader: wave normals + Jacobian foam, cascade detail normals, Beer-Lambert refraction, scatter & reflections.
@@ -519,10 +537,15 @@ export function buildCrestWater(
     const dR = sampleBlendedCascade(r, morph, wx.add(eps), wz).xyz.toVar();
     const dD = sampleBlendedCascade(r, morph, wx, wz.sub(eps)).xyz.toVar();
     const dU = sampleBlendedCascade(r, morph, wx, wz.add(eps)).xyz.toVar();
+    const wkL = sampleWake(wx.sub(eps), wz).x;
+    const wkR = sampleWake(wx.add(eps), wz).x;
+    const wkD = sampleWake(wx, wz.sub(eps)).x;
+    const wkU = sampleWake(wx, wz.add(eps)).x;
+    const wkCenter = sampleWake(wx, wz).toVar();
     const span = eps.mul(2).toVar();
 
-    const dPdx = vec3(span.add(dR.x.sub(dL.x)), dR.y.sub(dL.y), dR.z.sub(dL.z)).div(span).toVar();
-    const dPdz = vec3(dU.x.sub(dD.x), dU.y.sub(dD.y), span.add(dU.z.sub(dD.z))).div(span).toVar();
+    const dPdx = vec3(span.add(dR.x.sub(dL.x)), dR.y.add(wkR).sub(dL.y.add(wkL)), dR.z.sub(dL.z)).div(span).toVar();
+    const dPdz = vec3(dU.x.sub(dD.x), dU.y.add(wkU).sub(dD.y.add(wkD)), span.add(dU.z.sub(dD.z))).div(span).toVar();
     const waveN = normalize(cross(dPdz, dPdx)).toVar();
 
     // 2D Jacobian determinant J = det(I + ∇D_xz): < 1 means crest compression, < 0.7 triggers crest whitecaps.
@@ -540,11 +563,12 @@ export function buildCrestWater(
     };
     const s0 = cExt.mul(0.18).toVar();
     const det = mix(detailAt(s0), detailAt(s0.mul(2)), morph).mul(float(0.16).add(max(uWind, 0).mul(0.08))).mul(smoothstep(0.0, 0.35, depth));
-    const Nn = normalize(vec3(waveN.x.add(det.x), max(waveN.y, 0.25), waveN.z.add(det.y))).toVar();
-
     const toEye = cameraPosition.sub(positionWorld);
     const viewDist = length(toEye).toVar();
     const V = toEye.div(max(viewDist, 1e-4)).toVar();
+    // Analytic rain-impact ripples on the lake surface (A4), faded cleanly with distance.
+    const rainRip = rainRippleSlope(vec2(wx, wz), uTime, uRain, viewDist, 36.0).mul(smoothstep(0.0, 0.2, depth));
+    const Nn = normalize(vec3(waveN.x.add(det.x).add(rainRip.x), max(waveN.y, 0.25), waveN.z.add(det.y).add(rainRip.y))).toVar();
     const NdotV = max(dot(Nn, V), 0.001).toVar();
 
     // ---- Refraction + Beer-Lambert absorption
@@ -583,7 +607,8 @@ export function buildCrestWater(
     const shoreWave = sin(depth.mul(14.0).sub(uTime.mul(2.8)).add(foamTex.mul(3.0))).mul(0.5).add(0.5);
     const shoreBand = smoothstep(0.55, 0.02, depth).mul(shoreFade).mul(smoothstep(0.32, 0.78, shoreWave.mul(0.7).add(foamTex.mul(0.55))));
     const crestFoam = smoothstep(0.76, 0.32, J).mul(smoothstep(0.25, 0.75, foamTex)).mul(clamp(uWind, 0, 1.5));
-    const foam = clamp(shoreBand.mul(0.85).add(crestFoam.mul(0.75)), 0, 1).toVar();
+    const wakeFoam = wkCenter.y.mul(smoothstep(0.15, 0.72, foamTex.mul(0.7).add(wkCenter.y.mul(0.5))));
+    const foam = clamp(shoreBand.mul(0.85).add(crestFoam.mul(0.75)).add(wakeFoam.mul(0.95)), 0, 1).toVar();
     const foamCol = mix(vec3(0.86, 0.91, 0.94).mul(uSunCol.mul(0.65).add(uSkyCol.mul(0.5))), vec3(0.10, 0.13, 0.18), uNight);
     const finalCol = mix(waterRgb, foamCol, foam).toVar();
 
@@ -614,6 +639,7 @@ export function buildCrestWater(
   const mesh = new THREE.Mesh(clipGeo, material);
   mesh.position.set(LAKE.x, WATER_Y, LAKE.z);
   mesh.layers.set(NO_DEPTH);
+  mesh.renderOrder = 2; // draws after A3 boat hullMask (renderOrder = 1) so water never enters the hull
   mesh.frustumCulled = false;
   mesh.name = 'crest water';
   // ReflectorNode uses target's local +Z as the mirror plane normal; clipGeo lies in XZ, so rotate target to face +Y.
@@ -676,9 +702,10 @@ export function buildCrestWater(
         },
       });
     },
-    update(renderer, camera, time, wind, sunDir, sunColor, night) {
+    update(renderer, camera, time, wind, rain, sunDir, sunColor, night) {
       uTime.value = time;
       uWind.value = wind;
+      uRain.value = rain;
       uSunDir.value.copy(sunDir);
       uSunCol.value.copy(sunColor);
       uNight.value = night;
