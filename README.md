@@ -27,8 +27,11 @@ npm run typecheck
 | `src/stream.ts` | Uncharted 4-style mountain stream & rapids: flow-advected Yuksel wave particles, boulders, bed refraction and sloped-water SSR |
 | `src/water-mesh.ts` | Legacy flat planar-reflection water (`WaterMesh`) driven by the demo clock, with mirror-target pruning |
 | `src/skylight.ts` | Sky irradiance environment node for Lambert and Phong node materials |
-| `src/trees.ts` | Forest: LOD, impostors, instancing |
-| `src/grass.ts` | Chunked instanced grass with TSL vertex wind |
+| `src/trees.ts` | Mixed forest (conifers + L-system broadleafs), seasons, backlit foliage lighting, hierarchical wind, 32 m spatial cells & smooth dithered LOD |
+| `src/impostor.ts` | 8×8 hemi-octahedral impostor baker (`1024²` albedo + world-normal atlases) and 3-view barycentric runtime billboard shader |
+| `src/wind.ts` | Unified 2D curl-noise wind field & local motors (boat, camera wake, meadow vortex, `G`-key gust burst) shared by grass, trees & particles |
+| `src/grass.ts` | Curved rounded-normal grass with terrain-matched roots, Marschner backlighting, width-compensated shuffled LOD & far segment skipping |
+| `src/clusters.ts` | Hero granite cliff with 24-cluster Nanite-style screen-error LOD cuts (`1` dynamic index-buffer draw) & `clusters` / `LOD error` views |
 | `src/mud.ts` | Deformable mud (deformation map, cart wheel, pointer drawing) |
 | `src/probe.ts` | Scene reflection probe (baked / live one face a frame) |
 | `src/topdown.ts` | Top-down world occlusion (height map from above, pre-baked into a 2D occlusion texture) |

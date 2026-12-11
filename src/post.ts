@@ -11,7 +11,7 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  abs, clamp, convertToTexture, dot, exp, Fn, float, fract, getViewPosition, If, length, log2, Loop, max, min, mix, mrt, normalView,
+  abs, clamp, convertToTexture, dFdx, dFdy, dot, exp, Fn, float, fract, getViewPosition, If, length, log2, Loop, max, min, mix, mrt, normalView,
   output, pass, pow, renderOutput, screenUV, select, sin, smoothstep, step, uniform, vec2, vec3, vec4, velocity,
 } from 'three/tsl';
 import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
@@ -121,9 +121,9 @@ export function buildPost(
   renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings,
   volHide: THREE.Object3D[] = [], topFallback: TopDownFallback | null = null,
 ): Post {
-  // Show → shader features is an overlay panel on the normal image, world occlusion and water cascades are drawn by
+  // Show → shader features is an overlay panel, world occlusion / water cascades / clusters / LOD error are drawn by
   // the materials themselves, and history length replaces the finished image at the end.
-  const view = ['shader features', 'history length', 'world occlusion', 'water cascades'].includes(String(s.view)) ? 'final' : String(s.view);
+  const view = ['shader features', 'history length', 'world occlusion', 'water cascades', 'clusters', 'LOD error'].includes(String(s.view)) ? 'final' : String(s.view);
   // Show → SSR hits / SSR steps: the refined trace's debug output, whatever the SSR settings.
   const ssrDebug: SSRDebug = view === 'SSR hits' ? 'hits' : view === 'SSR steps' ? 'steps' : 'off';
   const final = view === 'final';
@@ -150,7 +150,7 @@ export function buildPost(
   // layer (sky, water, impostor cards, stars, dust, distant lights, flare), as v0.5.0's depth pre-pass did. In the
   // scene pass the dust motes and stars would write their depth and normals over what is behind them, and GTAO
   // turned every mote into a black block.
-  const needDepth = needNormal || (final && (!!s.fog || volOn || !!s.godrays || !!s.dof)) || view === 'depth';
+  const needDepth = needNormal || (final && (!!s.fog || volOn || !!s.godrays || !!s.dof)) || view === 'depth' || view === 'quad utilisation';
   let prePass: ReturnType<typeof pass> | null = null;
   if (needDepth) {
     prePass = own(pass(scene, camera));
@@ -257,6 +257,22 @@ export function buildPost(
     color = view === 'AO only' ? vec4(vec3(aoValue), 1) : vec4(color.rgb.mul(aoValue), color.a);
   }
   if (view === 'normals') color = vec4(normal!.rgb.mul(0.5).add(0.5), 1);
+  // B5 debug: Show → quad utilisation visualizes 2×2 pixel quad depth/edge density (blue = efficient large surfaces,
+  // orange/red = high sub-pixel edge/depth discontinuities where tiny triangles waste 2×2 GPU shading lanes).
+  if (view === 'quad utilisation') {
+    color = Fn(() => {
+      const d = depthOf().r.toVar();
+      const vp = getViewPosition(screenUV, select(d.greaterThanEqual(1), 0.9999, d), uProjInv).toVar();
+      const dx = length(dFdx(vp)), dy = length(dFdy(vp));
+      const disc = clamp(dx.add(dy).div(max(vp.z.negate().mul(0.018), 0.02)).sub(0.35), 0, 1).toVar();
+      const heat = select(
+        disc.lessThan(0.5),
+        mix(vec3(0.05, 0.14, 0.42), vec3(0.14, 0.78, 0.35), disc.mul(2)),
+        mix(vec3(0.14, 0.78, 0.35), vec3(0.98, 0.20, 0.08), disc.sub(0.5).mul(2)),
+      );
+      return vec4(select(d.greaterThanEqual(1), vec3(0.03, 0.05, 0.08), heat), 1);
+    })();
+  }
 
   color = finite(color, cap);
 

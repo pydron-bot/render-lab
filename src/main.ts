@@ -7,7 +7,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
 import { DEFAULTS, PRESETS, type Settings } from './features';
 import { buildWorld, heightAt, NO_DEPTH, TRANSMISSIVE, PLAZA_HALF, PLAZA_TOP } from './world';
-import { buildForest } from './trees';
+import { buildForest, type Season } from './trees';
 import { buildGrass } from './grass';
 import { buildProbe } from './probe';
 import { buildPost, CHAIN_KEYS, type Post } from './post';
@@ -77,13 +77,13 @@ controls.autoRotateSpeed = 0.35;
 // ---- the world
 const world = buildWorld();
 const scene = world.scene;
-const forest = buildForest(renderer);
+const forest = buildForest(renderer, world.wind);
 scene.add(forest.group);
-const grass = buildGrass();
+const grass = buildGrass(world.wind);
 scene.add(grass.group);
 // Skip instanced grass in the water's planar reflection (saves ~15–80 draws per frame in the mirror pass).
 world.notInMirror.push(grass.group);
-world.textures.push(forest.impostorMat.map!);
+world.textures.push(...forest.textures);
 const mud = buildMud(renderer, scene, camera, controls);
 // Top-down world occlusion: terrain (both materials), plaza and grass read the height map. It is baked on the first
 // frame, once the scene's pipelines exist (a bake during start-up comes out empty on WebGPU).
@@ -305,6 +305,7 @@ function apply(key: string): void {
     case 'view':
       wao.uniforms.uWaoDebug.value = v === 'world occlusion' ? 1 : 0;
       world.crestWater.setDebugCascades(v === 'water cascades');
+      world.clusters.setDebug(v === 'clusters' ? 'clusters' : v === 'LOD error' ? 'error' : 'off');
       fxPanel.show(v === 'shader features');
       break;
     case 'pom':
@@ -405,6 +406,12 @@ function save(): void {
 }
 
 addEventListener('resize', () => resize());
+// Press 'G' to fire an interactive radial wind gust through the meadow and forest (B3).
+addEventListener('keydown', (e) => {
+  const tag = (e.target as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+  if (e.key.toLowerCase() === 'g') world.wind.triggerGust(controls.target.x, controls.target.z);
+});
 
 // ---- the loop
 let lastNow = performance.now();
@@ -479,13 +486,24 @@ function frame(): void {
   }
 
   const hour = Number(s.hour);
+  const season = (String(s.season) as Season) || 'Summer';
   world.update(dt, time, camera, hour, { flowClouds: true });
   world.boat.step(dt, time, Number(s.wind));
+  world.wind.update(dt, time, s.windAnim ? Number(s.wind) : 0, camera, world.boat.motor);
   world.stream.update(time, Number(s.wind), world.sunDir, world.sun.color, world.night);
   mud.update(dt, Number(s.rain));
   world.flare.visible = world.flare.visible && !!s.flare && (s.view === 'final' || s.view === 'shader features');
-  forest.update(camera, { instancing: !!s.instancing, lod: !!s.lod, impostors: !!s.impostors, lodColours: !!s.lodColours, culling: !!s.culling });
-  grass.update(camera, { density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling, wind: !!s.windAnim, windStrength: Number(s.wind), time, motor: world.boat.motor });
+  forest.update(camera, {
+    instancing: !!s.instancing, lod: !!s.lod, smoothLod: !!s.smoothLod, impostors: !!s.impostors,
+    lodColours: !!s.lodColours, culling: !!s.culling, windAnim: !!s.windAnim, season,
+    sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, deviceFactor: phone ? 0.65 : 1.0,
+  });
+  grass.update(camera, {
+    density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling,
+    wind: !!s.windAnim, windStrength: Number(s.wind), time, season,
+    sunDir: world.sunDir, sunColor: world.sun.color, night: world.night,
+  });
+  world.clusters.update(camera, renderer.getDrawingBufferSize(bufSize).y || innerHeight, !!s.lod);
 
   if (csmSun) {
     // The CSM light points along the key light (the moon's direction at night) and takes its colour.

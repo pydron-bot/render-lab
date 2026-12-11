@@ -14,6 +14,8 @@ import { WaterMesh } from './water-mesh';
 import { buildCrestWater, type CrestWater } from './water';
 import { buildBoat, type Boat } from './boat';
 import { buildStream, type Stream } from './stream';
+import { buildWind, type WindField } from './wind';
+import { buildHeroClusters, type HeroClusters } from './clusters';
 import { LensflareElement, LensflareMesh } from 'three/examples/jsm/objects/LensflareMesh.js';
 import { makeCobble, makeDetail, makeGlow, makeRing, makeWaterNormals, tileFbm } from './tex';
 
@@ -163,6 +165,8 @@ export interface World {
   crestWater: CrestWater;
   boat: Boat;
   stream: Stream;
+  wind: WindField;
+  clusters: HeroClusters;
   water: WaterMesh;
   cheapWater: THREE.Mesh;
   /** Materials that cascaded shadows can take over (no custom vertex work of their own). */
@@ -315,6 +319,9 @@ export function buildWorld(): World {
   textures.push(wn);
   // Objects hidden while any water planar reflection renders (filled below as those meshes are built).
   const notInMirror: THREE.Object3D[] = [];
+  // Unified wind field (B3) shared by grass, trees & particles + hero cluster-LOD granite cliff outcrop (B8).
+  const wind = buildWind();
+  const clusters = buildHeroClusters(scene, csmMaterials);
   // Rowing boat (A3): 4-point buoyancy, hull water mask, 256² ping-pong wave-equation wake.
   const boat = buildBoat(scene, csmMaterials);
   notInMirror.push(boat.hullMask);
@@ -669,10 +676,16 @@ export function buildWorld(): World {
   const particleUniforms = { uTime, uNight };
   const seedN = instancedBufferAttribute<'float'>(new THREE.InstancedBufferAttribute(seed, 1), 'float');
   const pMat = new THREE.PointsNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, sizeAttenuation: false });
-  // Each one drifts on its own slow loop (all on the GPU).
+  // Each one drifts on its own slow loop + blows along the unified wind field (B3).
   const t = uTime.mul(mix(0.25, 0.6, uNight));
-  const particles = pointSprites(pp, pMat, (c) => c.add(vec3(
-    sin(t.add(seedN.mul(40))).mul(1.6), sin(t.mul(1.3).add(seedN.mul(17))).mul(0.7), cos(t.mul(0.8).add(seedN.mul(29))).mul(1.6))));
+  const particles = pointSprites(pp, pMat, (c) => {
+    const wv = wind.windAt(c.xz);
+    return c.add(vec3(
+      sin(t.add(seedN.mul(40))).mul(1.6).add(wv.x.mul(0.85)),
+      sin(t.mul(1.3).add(seedN.mul(17))).mul(0.7),
+      cos(t.mul(0.8).add(seedN.mul(29))).mul(1.6).add(wv.y.mul(0.85)),
+    ));
+  });
   // Sized in drawing-buffer pixels as before (400 / distance): the material multiplies its size by the pixel ratio.
   pMat.sizeNode = mix(0.05, 0.16, uNight).mul(400).div(positionView.z.negate()).div(screenDPR);
   const blink = sin(uTime.mul(2.6).add(seedN.mul(60))).mul(0.5).add(0.5);
@@ -713,7 +726,7 @@ export function buildWorld(): World {
   const dayLight = new THREE.Color(), sunCol = new THREE.Color(), horizonDay = new THREE.Color(0.7, 0.8, 0.95);
 
   const w: World = {
-    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
+    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
     normalMapped, textures,
     showcase: { knot, knotMat, glass, cushion, bubble, bubbleMesh },
     lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor, notInMirror,

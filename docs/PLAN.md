@@ -6,7 +6,7 @@ Index of Render Lab's feature plans. Each plan lists its source, what is done (w
 | --- | --- | --- |
 | [RDR2](RDR2.md) | Red Dead Redemption 2 frame study | Batches 1 (v0.3.0) and 2 (v0.4.0) done; three candidates unscheduled |
 | [WebGPU](WEBGPU.md) | Port to `WebGPURenderer` + TSL (WebGL 2 fallback built in) | ✅ Done (v0.6.0) — all 5 stages shipped, legacy GLSL removed, benchmark mode & perf pass included |
-| [Nature](NATURE.md) | 29 SIGGRAPH talks summarised in [papers](papers/README.md), plus HZD, Ghost of Tsushima, Crytek | 0 foundations done (v0.5.0); ✅ Batch A complete in TSL (A1 refined SSR v0.7.0–v0.7.1, A2 Crest water + caustics v0.8.0, A3 boat + wake + A4 wet layer + A5 stream v0.9.0; next: Batch B foliage + smooth LOD). Batches: A water + boat + SSR fix, B foliage + smooth LOD, C volumetric clouds, D surface detail, E atmosphere and lights, F indirect light, G materials, H performance |
+| [Nature](NATURE.md) | 29 SIGGRAPH talks summarised in [papers](papers/README.md), plus HZD, Ghost of Tsushima, Crytek | 0 foundations done (v0.5.0); ✅ Batch A complete (v0.7.0–v0.9.1); ✅ Batch B foliage, wind, octahedral impostors, smooth LOD & hero cluster-LOD cliff complete (v0.10.0; next: Batch C volumetric clouds). Batches: A water + boat + SSR fix, B foliage + smooth LOD, C volumetric clouds, D surface detail, E atmosphere and lights, F indirect light, G materials, H performance |
 
 ## WebGPU / TSL performance guardrails
 
