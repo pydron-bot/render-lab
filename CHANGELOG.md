@@ -11,7 +11,7 @@ The [WebGPU plan](docs/WEBGPU.md), stage by stage. The version stays at 0.5.0 un
 - **`WebGPURenderer`**, on WebGPU where the browser has it and on its built-in WebGL 2 backend elsewhere. `?backend=webgl` forces the WebGL 2 backend for comparison. The top bar shows which one is running (blue WebGPU, yellow WebGL 2).
 - Every material is its node version. The sky, water and lens flare are three's node versions of the same objects (`SkyMesh`, `WaterMesh`, `LensflareMesh`), and CSM is `CSMShadowNode`. The probe, lamp shadows (off / one live / all baked / all live, with sizes by distance) and the staggered cascades work as before.
 - A short "Starting the renderer… / Compiling shaders…" message while start-up compiles every pipeline ahead of the first frame.
-- **Not ported yet, greyed out in the panel** with the stage that brings them back (your settings are kept): wetness, wind, mud, parallax and world occlusion (stage 2, now back); AO, fog, god rays, bloom, SSR, DoF, motion blur, grade, lens, FXAA / SMAA / TAA and the debug views (stage 3); volumetric light (stage 4). GPU time shows the frame total only; the per-section breakdown returns in stage 4.
+- **Not ported yet, greyed out in the panel** with the stage that brings them back (your settings are kept): wetness, wind, mud, parallax and world occlusion (stage 2, now back); AO, fog, god rays, bloom, SSR, DoF, motion blur, grade, lens, FXAA / SMAA / TAA and the debug views (stage 3, now back); volumetric light (stage 4). GPU time shows the frame total only; the per-section breakdown returns in stage 4.
 - Differences from v0.5.0, noted in the ⓘ texts: the clouds and the water's waves move on the renderer's clock, so pausing time no longer stops them, and the water's mirror image is half the screen's resolution rather than 512 × 512. The water's mirror image now shows the sky (v0.5.0's lake reflected the hills on black). The glass sphere and the bubble are left out of it and out of the reflection probe (on the node renderer, drawing them into those as well broke the screen copy they refract and blacked out the water).
 - Lambert and Phong materials (grass, and every surface with PBR off) take the sky's light as before through a small environment node (`skylight.ts`). Their node versions treat the sky only as a reflection, which left the grass black.
 
@@ -20,6 +20,15 @@ The [WebGPU plan](docs/WEBGPU.md), stage by stage. The version stays at 0.5.0 un
 - Back on both backends: grass wind, plaza parallax and wetness, top-down world occlusion (and Show → world occlusion), deformable mud, and the impostors' lighting. Wetness, Wind, Vertex animation, Top-down world occlusion, Deformable mud and Parallax occlusion are no longer greyed out.
 - **Show → shader features** works again. It lists each extended material, its features and the slots they fill, with a link that logs the WGSL or GLSL three built for it.
 - The puddles show only the probe and the sky until SSR returns in stage 3.
+
+**Stage 3: the post chain.**
+- `post.ts` is a `RenderPipeline` on both backends. three's nodes do GTAO (denoised), SSR, TRAA, depth of field, threshold bloom, SMAA and FXAA. Fog, god rays, motion blur, grade, lens, the depth view, the NaN/inf clamp and the energy-conserving bloom are written in TSL.
+- Back on both backends: every effect but volumetric light, and the wireframe, normals, depth and AO only views. Only volumetric light, its quality and Show → history length are still greyed out (stage 4).
+- **SSR follows the reflectivity mask** (puddles, wet stone, the knot), now a node on each material. v0.5.0 ignored it and reflected on dry stone too.
+- GTAO no longer draws dark specks around the dust and stars: normals come from a pre-pass that skips them.
+- Wireframe and normals views work with SSR on (broken in v0.5.0). Normals shows the lighting's own normals (normal maps, grass blades).
+- Motion blur follows the velocity buffer, so moving objects blur too. TAA keeps accumulating while the camera moves.
+- Threshold bloom runs at quarter resolution so the lamps glow as before. The neon ring's halo is narrower than in v0.5.0.
 
 ## 0.5.0 — 2026-12-11
 Nature plan Batch 0: foundations for the batches after it.

@@ -104,7 +104,6 @@ export interface World {
   flare: LensflareMesh;
   flareAnchor: THREE.Object3D;
   /** Reflective things for SSR. */
-  ssrSelects: THREE.Mesh[];
   update(dt: number, time: number, camera: THREE.Camera, hour: number, opts: { flowClouds: boolean }): void;
   /** Re-capture the sky for image-based lighting. */
   captureEnv(renderer: THREE.WebGPURenderer): void;
@@ -129,7 +128,6 @@ export function buildWorld(): World {
   const dual: World['dual'] = [];
   const normalMapped: World['normalMapped'] = [];
   const textures: THREE.Texture[] = [];
-  const ssrSelects: THREE.Mesh[] = [];
 
   // ---- sky, sun, moon, stars
   // three's node version of the Preetham sky (same model, same cloud layer). Its clouds drift on the renderer's
@@ -313,10 +311,10 @@ export function buildWorld(): World {
   plaza.name = 'plaza';
   scene.add(plaza);
   csmMaterials.push(plazaMat);
-  ssrSelects.push(plaza);
   // How much screen-space reflection each plaza pixel gets: mirror-like in the puddles, a faint sheen on wet stone,
-  // nothing when dry (the same puddle noise as above, without the parallax). For SSR's reflectivity, stage 3.
-  plaza.userData.reflectivity = max(mix(wet.mul(0.06), 0.75, puddleAt(float(0.5))), 0.004);
+  // nothing when dry (the same puddle noise as above, without the parallax). Written to the scene pass's
+  // reflectivity target, which SSR reads (post.ts).
+  plazaMat.userData.reflectivity = max(mix(wet.mul(0.06), 0.75, puddleAt(float(0.5))), 0.004);
 
   const stone = new THREE.MeshStandardNodeMaterial({ color: 0xaaa293, roughness: 0.7 });
   const stoneLegacy = skyLit(new THREE.MeshPhongNodeMaterial({ color: 0xaaa293, shininess: 8 }));
@@ -376,9 +374,9 @@ export function buildWorld(): World {
   knot.castShadow = knot.receiveShadow = true;
   scene.add(knot);
   csmMaterials.push(knotMat);
-  dual.push([knot, knotMat, skyLit(new THREE.MeshPhongNodeMaterial({ color: 0x9a0c0c, shininess: 60 }))]);
-  ssrSelects.push(knot);
-  knot.userData.ssrMask = new THREE.MeshBasicNodeMaterial({ color: new THREE.Color(0.35, 0.35, 0.35) });
+  const knotLegacy = skyLit(new THREE.MeshPhongNodeMaterial({ color: 0x9a0c0c, shininess: 60 }));
+  dual.push([knot, knotMat, knotLegacy]);
+  knotMat.userData.reflectivity = knotLegacy.userData.reflectivity = float(0.35);
 
   pedestal(4, -1.5, 0.6);
   const glass = new THREE.MeshPhysicalNodeMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transmission: 1, thickness: 1.2, ior: 1.5, attenuationColor: new THREE.Color(0xbfe8ff), attenuationDistance: 3 });
@@ -532,7 +530,7 @@ export function buildWorld(): World {
     scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
     normalMapped, textures,
     showcase: { knot, knotMat, glass, cushion, bubble, bubbleMesh },
-    lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor, ssrSelects,
+    lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor,
     captureEnv(renderer) {
       pmrem ??= new THREE.PMREMGenerator(renderer);
       envRT?.dispose();

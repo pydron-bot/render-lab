@@ -291,8 +291,8 @@ function apply(key: string): void {
     case 'mud':
       mud.setEnabled(!!v);
       break;
-    // Not on WebGPU yet (see PORT_PENDING): the post chain and the other debug views (stage 3); volumetric light
-    // (stage 4). Wind is read every frame (grass.update).
+    // Not on WebGPU yet (see PORT_PENDING): volumetric light and Show → history length (stage 4). Wind is read
+    // every frame (grass.update); the post chain's settings rebuild it (CHAIN_KEYS) or are read in post.update.
   }
   if (CHAIN_KEYS.includes(key)) rebuildPost();
 }
@@ -391,7 +391,7 @@ function frame(): void {
   const hour = Number(s.hour);
   world.update(dt, time, camera, hour, { flowClouds: true });
   mud.update(dt, Number(s.rain));
-  world.flare.visible = world.flare.visible && !!s.flare && (s.view === 'final' || isPending(s, 'view'));
+  world.flare.visible = world.flare.visible && !!s.flare && (s.view === 'final' || s.view === 'shader features' || isPending(s, 'view'));
   forest.update(camera, { instancing: !!s.instancing, lod: !!s.lod, impostors: !!s.impostors, lodColours: !!s.lodColours, culling: !!s.culling });
   grass.update(camera, { density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling, wind: !!s.windAnim, windStrength: Number(s.wind), time });
 
@@ -411,6 +411,9 @@ function frame(): void {
     waoBaked = true;
     wao.bake(renderer, scene, [grass.group, world.particles, mud.wheel]);
   }
+
+  camera.updateProjectionMatrix();
+  post!.update({ dt, time, sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, rain: Number(s.rain), focus: camera.position.distanceTo(controls.target) });
 
   renderer.info.reset();
   // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).

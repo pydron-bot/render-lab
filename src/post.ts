@@ -1,18 +1,53 @@
 /**
- * Post-processing on WebGPURenderer: a RenderPipeline fed by a scene pass, rebuilt when a setting that changes the
- * chain flips.
+ * Post-processing on WebGPURenderer: a RenderPipeline fed by one scene pass with multiple render targets (colour,
+ * depth, and when an effect needs them view normals, velocity and per-surface reflectivity), rebuilt when a
+ * setting that changes the chain flips.
  *
- * Stage 1 of the WebGPU port (docs/WEBGPU.md): render, the NaN/inf guard, tone mapping and output. The rest of the
- * v0.5.0 chain (post-webgl.ts: GTAO, SSR, TAA/SMAA/FXAA, fog and volumetric light, god rays, motion blur, DoF,
- * both blooms, grade and lens, the debug views) returns in stages 3 and 4; the panel greys those controls out
- * until then.
+ * The chain, in order: scene → SSR → GTAO → HDR clamp → height fog → god rays → TAA → motion blur → depth of
+ * field → bloom → tone mapping and output → grade and lens → SMAA / FXAA (→ the depth view). three's nodes where
+ * they exist (SSR, GTAO, TRAA, DoF, threshold bloom, SMAA, FXAA); our own fog, god rays, motion blur, grade, lens,
+ * depth view and energy-conserving bloom in TSL.
+ *
+ * Stage 3 of the WebGPU port (docs/WEBGPU.md). Volumetric light and Show → history length come back in stage 4.
  */
 import * as THREE from 'three/webgpu';
-import { clamp, max, pass, select, vec3, vec4 } from 'three/tsl';
+import {
+  abs, clamp, convertToTexture, dot, exp, Fn, float, fract, getViewPosition, If, length, log2, Loop, max, mix, mrt, normalView,
+  output, pass, pow, renderOutput, screenUV, select, sin, smoothstep, step, uniform, vec2, vec3, vec4, velocity,
+} from 'three/tsl';
+import { ao } from 'three/examples/jsm/tsl/display/GTAONode.js';
+import { denoise } from 'three/examples/jsm/tsl/display/DenoiseNode.js';
+import { ssr } from 'three/examples/jsm/tsl/display/SSRNode.js';
+import { traa } from 'three/examples/jsm/tsl/display/TRAANode.js';
+import { dof } from 'three/examples/jsm/tsl/display/DepthOfFieldNode.js';
+import { bloom } from 'three/examples/jsm/tsl/display/BloomNode.js';
+import { smaa } from 'three/examples/jsm/tsl/display/SMAANode.js';
+import { fxaa } from 'three/examples/jsm/tsl/display/FXAANode.js';
 import type { Settings } from './features';
+import { EnergyBloomNode } from './bloom-node';
+import { NO_DEPTH } from './world';
+
+/** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
+type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+/** What the per-frame uniforms are set from. */
+export interface PostFrame {
+  dt: number;
+  time: number;
+  sunDir: THREE.Vector3;
+  sunColor: THREE.Color;
+  night: number;
+  rain: number;
+  /** Distance the depth of field focuses at (the orbit target's). */
+  focus: number;
+}
 
 export interface Post {
   pipeline: THREE.RenderPipeline;
+  /** The scene pass and the effects' nodes (for poking from the console). */
+  scenePass: ReturnType<typeof pass>;
+  nodes: Record<string, unknown>;
+  update(f: PostFrame): void;
   render(): void;
   dispose(): void;
 }
@@ -20,28 +55,303 @@ export interface Post {
 /** The settings that change which passes are in the chain (anything else is a uniform). */
 export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'dof', 'bloom', 'fog', 'volumetric', 'volQuality', 'godrays', 'motionBlur', 'grade', 'lens', 'view'];
 
+const GRADES: Record<string, { lift: number[]; gamma: number[]; gain: number[]; sat: number; contrast: number }> = {
+  off: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 1, contrast: 1 },
+  warm: { lift: [0.02, 0.01, 0.0], gamma: [1.02, 1.0, 0.96], gain: [1.04, 1.0, 0.93], sat: 1.08, contrast: 1.05 },
+  cool: { lift: [0.0, 0.01, 0.03], gamma: [0.97, 1.0, 1.04], gain: [0.94, 1.0, 1.06], sat: 0.95, contrast: 1.06 },
+  cinematic: { lift: [0.0, 0.02, 0.04], gamma: [1.0, 1.0, 0.98], gain: [1.06, 1.0, 0.9], sat: 1.12, contrast: 1.12 },
+  bleach: { lift: [0.02, 0.02, 0.02], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 0.45, contrast: 1.25 },
+};
+
+function smooth(a: number, b: number, x: number): number {
+  const t = Math.max(0, Math.min(1, (x - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+/** A per-pixel hash in [0, 1). */
+const hash = (p: N): N => fract(sin(dot(p, vec2(12.9898, 78.233))).mul(43758.5453));
+
 /**
  * The sky's sun disc is thousands of times brighter than anything else and can overflow half float to inf, and one
  * NaN pixel can spread through any blur after it. Clamp first (inf -> 6e4, so a later rescale can't make inf * 0 =
  * NaN) and reject NaN with plain comparisons, which no compiler may optimise away (as v0.4.1 learned of isnan()).
+ * Then cap the brightest channel at `cap`, keeping the hue, so bloom and god rays spread a glow rather than a
+ * white-out. Energy-conserving bloom needs the real range (a lamp must be far brighter than a wall to glow at 5%),
+ * so it gets a much higher cap.
  */
-function finite(c: THREE.Node<'vec4'>): THREE.Node<'vec4'> {
+function finite(c: N, cap: number): N {
   const v = c.rgb;
   const t = v.r.add(v.g).add(v.b);
   const ok = t.greaterThanEqual(0).and(t.lessThan(1.0e30));
-  const rgb = select(ok, clamp(v, 0, 6.0e4), select(t.greaterThan(0), vec3(60), vec3(0)));
+  const rgb: N = (select(ok, clamp(v, 0, 6.0e4), select(t.greaterThan(0), vec3(cap), vec3(0))) as N).toVar();
+  const m = max(max(rgb.r, rgb.g), rgb.b);
   // Opaque: the scene pass's alpha is below 1 where transparent surfaces drew, and the page would show through.
-  return vec4(max(rgb, vec3(0)), 1);
+  return vec4(select(m.greaterThan(cap), rgb.mul(float(cap).div(m)), rgb) as N, 1);
+}
+
+/** A material's SSR reflectivity (its `userData.reflectivity` node, or none), for the scene pass's MRT. */
+class ReflectivityNode extends THREE.Node {
+  static get type(): string { return 'ReflectivityNode'; }
+  constructor() { super('float'); }
+  setup(builder: THREE.NodeBuilder): N {
+    const r = (builder.material as THREE.Material | null)?.userData?.reflectivity as N | undefined;
+    return r ?? float(0);
+  }
 }
 
 export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings): Post {
+  // Show → shader features is an overlay panel on the normal image, world occlusion is drawn by the materials, and
+  // history length (stage 4) shows the normal image until then.
+  const view = ['shader features', 'history length', 'world occlusion'].includes(String(s.view)) ? 'final' : String(s.view);
+  const final = view === 'final';
+  const taaOn = s.aa === 'TAA';
+  const ssrOn = !!s.ssr && final;
+  const aoOn = !!s.ao || view === 'AO only';
+  const motionOn = !!s.motionBlur && final;
+  const needNormal = aoOn || ssrOn || view === 'normals';
+  const needVelocity = taaOn || motionOn;
+
+  const cap = s.bloom === 'energy-conserving' ? 60 : 3;
   const scenePass = pass(scene, camera, { samples: s.aa === 'MSAA 4×' ? 4 : 0 });
-  const pipeline = new THREE.RenderPipeline(renderer, finite(scenePass.getTextureNode('output')));
+  if (needVelocity) scenePass.setMRT(mrt({ output, velocity }));
+  // Depth, normals and reflectivity for the screen-space effects come from a pre-pass that leaves out the NO_DEPTH
+  // layer (sky, water, impostor cards, stars, dust, distant lights, flare), as v0.5.0's depth pre-pass did. In the
+  // scene pass the dust motes and stars would write their depth and normals over what is behind them, and GTAO
+  // turned every mote into a black block.
+  const needDepth = needNormal || (final && (!!s.fog || !!s.godrays || !!s.dof)) || view === 'depth';
+  let prePass: ReturnType<typeof pass> | null = null;
+  if (needDepth) {
+    prePass = pass(scene, camera);
+    const layers = new THREE.Layers();
+    layers.mask = camera.layers.mask & ~(1 << NO_DEPTH);
+    prePass.setLayers(layers);
+    const pre: Record<string, N> = { output: vec4(normalView, 1) };
+    if (ssrOn) pre.reflectivity = new ReflectivityNode();
+    prePass.setMRT(mrt(pre));
+  }
+  let wire: THREE.Material | null = null;
+  if (view === 'wireframe') scenePass.overrideMaterial = wire = new THREE.MeshBasicNodeMaterial({ color: 0x9fe8ff, wireframe: true });
+
+  const depthOf = (): N => prePass!.getTextureNode('depth');
+  const normal = needNormal ? prePass!.getTextureNode('output') as N : null;
+  const vel = needVelocity ? scenePass.getTextureNode('velocity') as N : null;
+  let color: N = scenePass.getTextureNode('output');
+
+  // ---- per-frame uniforms
+  const uProjInv = uniform(new THREE.Matrix4()), uCamWorld = uniform(new THREE.Matrix4()), uCamPos = uniform(new THREE.Vector3());
+  const uSunDir = uniform(new THREE.Vector3()), uFogCol = uniform(new THREE.Color()), uSunCol = uniform(new THREE.Color());
+  const uDensity = uniform(0.012), uFalloff = uniform(0.09);
+  const uSunUv = uniform(new THREE.Vector2()), uGodCol = uniform(new THREE.Color()), uGodStrength = uniform(0), uAspect = uniform(1);
+  const uMotion = uniform(1), uTime = uniform(0), uFocus = uniform(20);
+  const uNear = uniform(camera.near);
+
+  // ---- screen-space reflections: three's SSR, scaled by each surface's reflectivity (its "metalness" input).
+  // v0.5.0's SSRPass blended toward the reflection; SSRNode returns the reflection already weighted, added on.
+  let ssrNode: ReturnType<typeof ssr> | null = null;
+  if (ssrOn) {
+    const refl = prePass!.getTextureNode('reflectivity') as N;
+    // SSR reads the HDR-clamped frame: on stone that reflects a few percent, scattered hits on the neon ring's raw
+    // emissive (24) would otherwise sparkle.
+    const ssrInput = convertToTexture(finite(color, 3));
+    ssrNode = ssr(ssrInput, depthOf(), normal!, { metalnessNode: refl.r, roughnessNode: float(0.08), camera });
+    ssrNode.maxDistance.value = 14;
+    ssrNode.thickness.value = 0.1;
+    // SSRNode returns the reflection already weighted (reflectivity × distance falloff × Fresnel) with the hit's
+    // distance in alpha. v0.5.0's SSRPass blended the frame TOWARD the reflection by that weight, so rebuild it here
+    // and blend the same way; adding it on top washes the reflection out over bright wet stone.
+    const sr = ssrNode as N, c = color;
+    color = Fn(() => {
+      const vp = getViewPosition(screenUV, depthOf().r, uProjInv).toVar();
+      const I = vp.normalize().toVar(), Nn = normal!.rgb.normalize().toVar();
+      const R = I.sub(Nn.mul(dot(I, Nn).mul(2)));
+      const dPlane = sr.a.mul(abs(dot(I, Nn)));
+      const att = clamp(float(1).sub(dPlane.div(14)), 0, 1);
+      const w = refl.r.mul(att.mul(att)).mul(dot(I, R).add(1).div(2)).mul(step(1e-4, sr.a));
+      return vec4(c.rgb.mul(float(1).sub(clamp(w, 0, 1))).add(sr.rgb), c.a);
+    })();
+  }
+
+  // ---- ambient occlusion: three's GTAO, denoised, multiplied into the frame (as v0.5.0's GTAOPass did).
+  let aoNode: ReturnType<typeof ao> | null = null;
+  if (aoOn) {
+    aoNode = ao(depthOf(), normal!, camera);
+    aoNode.radius.value = 0.6;
+    aoNode.distanceExponent.value = 1;
+    aoNode.thickness.value = 1;
+    aoNode.scale.value = 1.2;
+    const aoValue = (denoise(aoNode.getTextureNode(), depthOf(), normal!, camera) as N).r;
+    color = view === 'AO only' ? vec4(vec3(aoValue), 1) : vec4(color.rgb.mul(aoValue), color.a);
+  }
+  if (view === 'normals') color = vec4(normal!.rgb.mul(0.5).add(0.5), 1);
+
+  color = finite(color, cap);
+
+  // ---- exponential height fog with a glow toward the sun, integrated along each pixel's ray.
+  if (s.fog && final) {
+    const c = color;
+    color = Fn(() => {
+      const d = depthOf().r;
+      const vp = getViewPosition(screenUV, d, uProjInv);
+      const wp = uCamWorld.mul(vec4(vp, 1)).xyz;
+      const ray = wp.sub(uCamPos);
+      const dist = length(ray).toVar();
+      const dir = ray.div(dist).toVar();
+      const k = uFalloff.mul(dir.y).toVar();
+      const base = uDensity.mul(exp(uFalloff.negate().mul(max(uCamPos.y, 0)))).toVar();
+      const amount = select(abs(k).greaterThan(1e-4), base.mul(float(1).sub(exp(k.negate().mul(dist)))).div(k), base.mul(dist));
+      const f = float(1).sub(exp(amount.negate()));
+      const mu: N = max(dot(dir, uSunDir), 0);
+      const fc = (uFogCol as N).add((uSunCol as N).mul(pow(mu, 8).mul(0.25).add(pow(mu, 48).mul(0.9))));
+      return select(d.greaterThanEqual(1), c, vec4(mix(c.rgb, fc, f), c.a));
+    })();
+  }
+
+  // ---- god rays: march from each pixel toward the sun on screen; open sky (depth 1) along the way lets light through.
+  if (s.godrays && final) {
+    const c = color;
+    color = Fn(() => {
+      const out = c.toVar();
+      If(uGodStrength.greaterThan(0), () => {
+        const steps = 40;
+        const delta = uSunUv.sub(screenUV).div(steps).toVar();
+        const p = screenUV.add(delta.mul(hash(screenUV.mul(1000)))).toVar();
+        const acc = float(0).toVar(), w = float(1).toVar();
+        Loop(steps, () => {
+          p.addAssign(delta);
+          const off = p.sub(uSunUv).mul(vec2(uAspect, 1));
+          const disc = exp(dot(off, off).mul(-28));
+          acc.addAssign(step(0.99999, depthOf().sample(clamp(p, 0, 1)).r).mul(disc).mul(w));
+          w.mulAssign(0.975);
+        });
+        out.assign(vec4(c.rgb.add(uGodCol.mul(acc.div(steps)).mul(uGodStrength)), c.a));
+      });
+      return out;
+    })();
+  }
+
+  // ---- temporal anti-aliasing: three's TRAA (jitters the camera itself), on the lit, fogged HDR frame.
+  let taaNode: ReturnType<typeof traa> | null = null;
+  if (taaOn) {
+    taaNode = traa(color, scenePass.getTextureNode('depth'), vel!, camera);
+    color = taaNode as N;
+  }
+
+  // ---- camera motion blur: 10 taps along each pixel's screen motion since last frame, capped.
+  if (motionOn) {
+    const src = convertToTexture(color) as N;
+    color = Fn(() => {
+      // Velocity is in NDC (y up); screen UVs run down, so flip y and halve.
+      const v = vel!.sample(screenUV).xy.mul(vec2(0.5, -0.5)).mul(uMotion).toVar();
+      const len = length(v);
+      v.assign(select(len.greaterThan(0.08), v.mul(float(0.08).div(len)), v));
+      const sum = vec3(0).toVar();
+      for (let i = 0; i < 10; i++) sum.addAssign(src.sample(screenUV.sub(v.mul(i / 9 - 0.5))).rgb);
+      return vec4(sum.div(10), 1);
+    })();
+  }
+
+  // ---- depth of field: three's bokeh DoF, focused on the orbit target.
+  if (s.dof && final) color = dof(color, prePass!.getViewZNode() as N, uFocus, float(9), float(1.2)) as N;
+
+  // ---- bloom
+  let thresholdBloom: ReturnType<typeof bloom> | null = null;
+  if (s.bloom === 'threshold' && final) {
+    // At a quarter of the screen, where v0.5.0's UnrealBloomPass started its mip chain (given half the size, it
+    // halves again): the same glow radius in screen pixels.
+    thresholdBloom = bloom(color, 0.45, 0.35, 1.8).setResolutionScale(0.25);
+    color = color.add(thresholdBloom as N);
+  } else if (s.bloom === 'energy-conserving' && final) {
+    color = new EnergyBloomNode(color) as unknown as N;
+  }
+
+  // ---- tone mapping and the output colour space, then display-space touches.
+  color = renderOutput(color);
+  const grade = GRADES[String(s.grade)] ?? GRADES.off;
+  if ((s.grade !== 'off' || s.lens) && final) {
+    const lens = !!s.lens;
+    const src = lens ? convertToTexture(color) as N : null;
+    const c0 = color;
+    const v3 = (a: number[]) => vec3(a[0], a[1], a[2]);
+    color = Fn(() => {
+      const cc = screenUV.sub(0.5).toVar();
+      let c: N;
+      if (src) {
+        // Chromatic aberration: red and blue pulled apart toward the edges.
+        const off = cc.mul(dot(cc, cc)).mul(0.018);
+        c = vec3(src.sample(screenUV.sub(off)).r, src.sample(screenUV).g, src.sample(screenUV.add(off)).b).toVar();
+      } else c = c0.rgb.toVar();
+      c.assign(c.mul(v3(grade.gain)).add(v3(grade.lift).mul(float(1).sub(c))));
+      c.assign(pow(max(c, vec3(0)), float(1).div(v3(grade.gamma))));
+      const l = dot(c, vec3(0.2126, 0.7152, 0.0722));
+      c.assign(mix(vec3(l), c, grade.sat));
+      c.assign(c.sub(0.5).mul(grade.contrast).add(0.5));
+      if (lens) {
+        const v = smoothstep(0.85, 0.25, length(cc.mul(vec2(uAspect, 1))).mul(0.9));
+        c.mulAssign(mix(0.55, 1, v));
+        const g = hash(screenUV.mul(1000).add(uTime.mul(61)));
+        c.addAssign(g.sub(0.5).mul(0.035));
+      }
+      return vec4(clamp(c, 0, 1) as N, 1);
+    })();
+  }
+  if (s.aa === 'SMAA') color = smaa(color) as N;
+  else if (s.aa === 'FXAA') color = fxaa(color) as N;
+
+  // ---- Show → depth: log distance, white near.
+  if (view === 'depth') {
+    const z = prePass!.getViewZNode() as N;
+    const v = float(1).sub(clamp(log2(max(z.negate(), uNear)).div(Math.log2(800)), 0, 1));
+    color = vec4(vec3(v), 1);
+  }
+
+  const pipeline = new THREE.RenderPipeline(renderer, color);
+  pipeline.outputColorTransform = false;
+
+  const sunNdc = new THREE.Vector3(), fwd = new THREE.Vector3(), fogA = new THREE.Color(), fogB = new THREE.Color();
   return {
     pipeline,
+    scenePass,
+    get nodes() { return { prePass, ssr: ssrNode, ao: aoNode, taa: taaNode, bloom: thresholdBloom, renderOutput, vec4, vec3, float }; },
+    update(f) {
+      uProjInv.value.copy(camera.projectionMatrixInverse);
+      uCamWorld.value.copy(camera.matrixWorld);
+      uCamPos.value.copy(camera.position);
+      uSunDir.value.copy(f.sunDir);
+      uNear.value = camera.near;
+      uAspect.value = camera.aspect;
+      uTime.value = f.time;
+      uFocus.value = f.focus;
+      const el = f.sunDir.y, day = 1 - f.night;
+      fogA.setRGB(0.42, 0.5, 0.62);
+      fogB.setRGB(0.55, 0.42, 0.33);
+      uFogCol.value.copy(fogA).lerp(fogB, smooth(0.35, 0.03, el)).multiplyScalar(0.025 + 0.9 * day);
+      uSunCol.value.copy(f.sunColor).multiplyScalar(day * smooth(-0.05, 0.1, el) * 0.8);
+      uDensity.value = 0.0015 + 0.003 * f.rain;
+      // God rays: the sun's position on screen (UVs run down), faded as it leaves the screen or sets.
+      sunNdc.copy(camera.position).addScaledVector(f.sunDir, 4000).project(camera);
+      const inFront = f.sunDir.dot(camera.getWorldDirection(fwd)) > 0;
+      uSunUv.value.set(sunNdc.x * 0.5 + 0.5, 0.5 - sunNdc.y * 0.5);
+      const onScreen = smooth(1.6, 1.0, Math.max(Math.abs(sunNdc.x), Math.abs(sunNdc.y)));
+      uGodStrength.value = inFront ? 0.55 * onScreen * smooth(-0.03, 0.06, el) * day : 0;
+      uGodCol.value.copy(f.sunColor).multiplyScalar(0.9);
+      // Motion blur as long as a 60 fps camera's shutter, whatever the frame rate.
+      uMotion.value = Math.min(1.5, 0.75 / 60 / Math.max(f.dt, 1 / 240));
+      if (thresholdBloom) {
+        // Threshold bloom: by day only the truly hot things bloom (sun glare on wet stone would smear everywhere);
+        // at night lamps and neon do.
+        thresholdBloom.threshold.value = THREE.MathUtils.lerp(2.4, 0.75, f.night);
+        thresholdBloom.strength.value = THREE.MathUtils.lerp(0.45, 0.7, f.night);
+      }
+    },
     render() { pipeline.render(); },
     dispose() {
       scenePass.dispose();
+      prePass?.dispose();
+      ssrNode?.dispose();
+      aoNode?.dispose();
+      taaNode?.dispose();
+      thresholdBloom?.dispose();
+      wire?.dispose();
       pipeline.dispose();
     },
   };

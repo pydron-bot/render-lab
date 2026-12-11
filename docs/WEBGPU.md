@@ -35,7 +35,7 @@ Why now, in brief (the longer case is in [NATURE.md § WebGPU](NATURE.md#webgpu)
 
 1. ✅ **Renderer and scene** (done; see [Stage 1 results](#stage-1-results-renderer-and-scene)). `WebGPURenderer` with the WebGL 2 fallback, `?backend=` switch, every built-in material on its node version, sky, sun, CSM, lamps, probe, plain post (render, tone mapping, output). Custom effects may be off for now; the panel greys out the ones not yet ported. Top bar shows which backend is running.
 2. ✅ **Feature layer as node materials** (done; see [Stage 2 results](#stage-2-results-feature-layer)). Rewrite `shaderfx.ts` around node slots; port grass wind, impostor lighting, plaza parallax and wetness, world occlusion and mud. Show → shader features works again.
-3. **Post chain.** `RenderPipeline` with MRT. three's nodes for GTAO, SSR (with our reflectivity mask), TRAA, SMAA/FXAA, DoF, motion blur, god rays; our own fog, grade, lens and depth view in TSL; energy-conserving and threshold bloom; the NaN/inf clamp. Debug views (wireframe, normals, depth, AO only).
+3. ✅ **Post chain** (done; see [Stage 3 results](#stage-3-results-post-chain)). `RenderPipeline` with MRT. three's nodes for GTAO, SSR (with our reflectivity mask), TRAA, SMAA/FXAA, DoF, motion blur, god rays; our own fog, grade, lens and depth view in TSL; energy-conserving and threshold bloom; the NaN/inf clamp. Debug views (wireframe, normals, depth, AO only).
 4. **Our own effects.** Volumetric light (both qualities) with the history module, Show → history length, blue noise, GPU timing per section.
 5. **Clean-up and release (0.6.0).** Delete the GLSL paths, update the README layout table, changelog, and the ⓘ texts that mention WebGL. Measure both backends on one machine and note the numbers here.
 
@@ -77,7 +77,7 @@ Done: `WebGPURenderer` with `?backend=webgl`, every material on its node version
 - *Point-light shadows:* per-shadow `autoUpdate` and `needsUpdate` work as the WebGL renderer's did, so off / one live / all baked / all live are unchanged. A new map size takes effect on the next draw of that shadow. The node renderer redraws a live shadow map for every camera that renders in a frame, so the probe holds them (`autoUpdate` off) while it draws its six faces.
 - *Async start-up:* `await renderer.init()` at the top level, then `compileAsync()` before the first frame, behind a "Starting the renderer… / Compiling shaders…" message.
 - *Transmission and the planar mirror:* both work, with the change above.
-- *Bundle size:* 1,014 kB (gzip 285 kB) against v0.5.0's 885 kB (gzip 257 kB), about 15% more for three's WebGPU build with both backends. The kept WebGL post chain (`post-webgl.ts`) is not imported, so it is not in the bundle. Stage 3 adds three's TSL post nodes; check again then.
+- *Bundle size:* 1,014 kB (gzip 285 kB) against v0.5.0's 885 kB (gzip 257 kB), about 15% more for three's WebGPU build with both backends. The kept WebGL post chain (`post-webgl.ts`) is not imported, so it is not in the bundle. Stage 3 adds three's TSL post nodes; see [Stage 3 results](#stage-3-results-post-chain).
 - *GPU timing:* the frame total from `resolveTimestampsAsync(TimestampQuery.RENDER)` works on both backends; the per-section breakdown returns in stage 4. SwiftShader's timestamps are meaningless (tens of seconds per frame), so check the figure on real hardware.
 
 **Testing headless.** WebGPU in headless Chromium needs full Chromium (not the headless shell) with `--enable-unsafe-webgpu --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader --use-angle=vulkan` and `VK_DRIVER_FILES` pointing at Chromium's `vk_swiftshader_icd.json`. `--use-angle=swiftshader` loses the device, and `--disable-vulkan-surface` captures blank canvases. SwiftShader presents WebGPU frames many seconds late, so put settings in localStorage before load, wait long, and screenshot without stopping the frame loop.
@@ -107,3 +107,23 @@ The `rain`, `wind`, `windAnim`, `worldAo`, `mud` and `pom` controls and the *wor
 - *Bundle:* 1,017 kB (gzip 287 kB), up 3 kB on stage 1.
 - *Drawing into a target during start-up can come out empty* on WebGPU (as the impostor bake did in stage 1). The world occlusion bake and the mud's first clear now happen on the first frame.
 
+
+
+## Stage 3 results (post chain)
+
+Done: `post.ts` is a `RenderPipeline` on both backends. Order: scene pass (with an MRT velocity target when TAA or motion blur is on, 4× samples for MSAA) → SSR → GTAO → NaN/inf clamp → fog → god rays → TRAA → motion blur → DoF → bloom → tone mapping and output → grade → lens → SMAA / FXAA. three's nodes do GTAO (`ao` + `denoise`), SSR, TRAA, DoF, threshold bloom, SMAA and FXAA. Ours, in TSL, are the clamp, fog, god rays, motion blur (along the velocity buffer), grade, lens, the depth view and the energy-conserving bloom (`bloom-node.ts`: copy, 7 levels down with a 13-tap filter and a Karis average on the first, a 3×3 tent back up, mixed in at 6%). The debug views wireframe, normals, depth and AO only are back. Only volumetric light, its quality and Show → history length wait for stage 4.
+
+A **pre-pass** draws normals (and the reflectivity mask, when SSR is on) for GTAO, SSR, fog, god rays, DoF and the depth view. It skips the `NO_DEPTH` layer, as v0.5.0's depth pre-pass did. With the normals in the scene pass's MRT instead, the dust and stars wrote depth and normals (MRT targets other than the colour get no blending), and GTAO drew black specks and blocks around them.
+
+The **reflectivity mask** is a node on each material (`material.userData.reflectivity`: wet stone, puddles, the knot). A small `ReflectivityNode` reads it into the pre-pass's MRT, and SSR's weight is multiplied by it. This replaces v0.5.0's `ssrSelects` list. `material.mrtNode` was the obvious way, but with no renderer MRT and a render target set, it replaces the material's output altogether.
+
+**Same picture.** Compared v0.5.0 with the port on both backends at 12, 17.6 and 23 with Ultra and Phone. v0.5.0 was also shot with volumetric light off (it is most of v0.5.0's haze, and comes back in stage 4), and each effect was compared on its own: AO only, depth, normals, wireframe, DoF, the cinematic grade, threshold and energy-conserving bloom. Phone at 17.6 matches closely on both backends (fog, grade, lens, energy bloom, FXAA). WebGPU and WebGL 2 match each other at every hour. The differences:
+- *SSR follows the reflectivity mask.* With rain at 0, v0.5.0 still reflected the knot and the ring on dry stone, so its mask never took effect. The port does what the mask says: puddles mirror, wet stone reflects a little, dry stone hardly at all. Noted in SSR's ⓘ.
+- *Threshold bloom* runs at a quarter of the screen's resolution. At half (v0.5.0's size, and three's default), the lamps' glow was clearly smaller than v0.5.0's. At a quarter the lamps match, but the thin neon ring's halo is narrower: at that size the ring averages below the 1.8 threshold over most of its width. Noted in Bloom's ⓘ. Turning TAA off doesn't change this.
+- *Normals view* shows the normals the lighting uses (normal maps, each grass blade) rather than a `MeshNormalMaterial` override, and no particle dots.
+- *Wireframe and normals with SSR on* were broken in v0.5.0 (`SSRPass` replaced the render pass that carried the override material). Both work now. Wireframe is a clean wire on black where v0.5.0's looked grey and filled.
+- *TAA* is three's TRAA. It keeps accumulating while the camera moves, where v0.5.0 re-rendered a still frame. *Motion blur* reads the velocity buffer, so moving objects blur too, not only the camera. Both are noted in the ⓘ.
+
+**Checked:** no errors or warnings on either backend with Ultra, over runs of 1.5 to 4.5 minutes that cycle through every AA mode, both blooms, DoF, motion blur, lens, the cinematic grade and every debug view. SMAA and motion blur were checked for errors only, not by eye.
+
+**Bundle size:** 1,139 kB (gzip 344 kB), up from 1,014 kB (gzip 285 kB) after stage 2, for three's TSL post nodes. That is about 29% more than v0.5.0's 885 kB (gzip 257 kB). Stage 5 deletes the unused GLSL chain, but that chain is not in the bundle now.
