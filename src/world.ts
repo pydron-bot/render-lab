@@ -63,15 +63,46 @@ export const WATER_Y = -0.8;
 export const MUD = { x: -20, z: 2, half: 6, y: 0.08 };
 /** Stream centreline control points [x, z, waterY, halfWidth] winding from eastern hillside down into the lake (A5). */
 export const STREAM_PTS: readonly [number, number, number, number][] = [
-  [58, 7, 3.35, 1.05],
-  [51, 13, 2.25, 1.25],
-  [45, 13, 1.48, 1.40],
-  [39, 18, 0.78, 1.55],
-  [33, 23, 0.05, 1.75],
-  [29.5, 27.5, -0.45, 1.95],
-  [26.5, 31.5, -0.82, 2.35],
+  [58, 7, 3.25, 1.05],
+  [51, 13, 2.42, 1.25],
+  [45, 13, 1.72, 1.40],
+  [39, 18, 1.08, 1.55],
+  [33, 23, 0.08, 1.75],
+  [29.5, 27.5, -0.70, 2.05],
+  [27.5, 30.2, WATER_Y, 2.55],
+  [25.0, 33.8, WATER_Y, 3.20],
 ];
 const HIGHWAY_R = 205;
+
+/** Smoothly sample the stream centreline Catmull-Rom spline at `t ∈ [0, 1]` (shared by terrain carving & stream meshes). */
+export function sampleStreamSpline(t: number): { x: number; z: number; y: number; w: number; tx: number; tz: number; slope: number } {
+  const n = STREAM_PTS.length - 1;
+  const f = Math.max(0, Math.min(n - 1e-5, t * n));
+  const i = Math.floor(f);
+  const u = f - i;
+  const p = (idx: number) => STREAM_PTS[Math.max(0, Math.min(n, idx))];
+  const p0 = p(i - 1), p1 = p(i), p2 = p(i + 1), p3 = p(i + 2);
+  const cr = (k: number) => {
+    const a = p0[k], b = p1[k], c = p2[k], d = p3[k];
+    return 0.5 * ((2 * b) + (-a + c) * u + (2 * a - 5 * b + 4 * c - d) * u * u + (-a + 3 * b - 3 * c + d) * u * u * u);
+  };
+  const dcr = (k: number) => {
+    const a = p0[k], b = p1[k], c = p2[k], d = p3[k];
+    return 0.5 * ((-a + c) + 2 * (2 * a - 5 * b + 4 * c - d) * u + 3 * (-a + 3 * b - 3 * c + d) * u * u);
+  };
+  const x = cr(0), z = cr(1), y = cr(2), w = cr(3);
+  const dx = dcr(0), dz = dcr(1), dy = dcr(2);
+  const len = Math.max(1e-4, Math.hypot(dx, dz));
+  return { x, z, y, w, tx: dx / len, tz: dz / len, slope: Math.max(0, -dy / len) };
+}
+
+// Pre-sampled Catmull-Rom polyline so `streamInfoAt` matches the curved stream ribbon 1:1 (no straight-chord drift).
+const STREAM_POLY_N = 40;
+const STREAM_POLY = Array.from({ length: STREAM_POLY_N + 1 }, (_, i) => {
+  const t = i / STREAM_POLY_N;
+  const s = sampleStreamSpline(t);
+  return { x: s.x, z: s.z, y: s.y, w: s.w, t };
+});
 
 /** Closest distance and interpolated stream channel metrics at world (x, z), for terrain carving and foliage culling. */
 export function streamInfoAt(x: number, z: number): { dist: number; t: number; waterY: number; halfW: number } {
@@ -79,19 +110,18 @@ export function streamInfoAt(x: number, z: number): { dist: number; t: number; w
   let bestT = 0;
   let bestY = WATER_Y;
   let bestW = 2;
-  const n = STREAM_PTS.length - 1;
-  for (let i = 0; i < n; i++) {
-    const a = STREAM_PTS[i], b = STREAM_PTS[i + 1];
-    const abx = b[0] - a[0], abz = b[1] - a[1];
+  for (let i = 0; i < STREAM_POLY_N; i++) {
+    const a = STREAM_POLY[i], b = STREAM_POLY[i + 1];
+    const abx = b.x - a.x, abz = b.z - a.z;
     const len2 = abx * abx + abz * abz;
-    const u = Math.max(0, Math.min(1, ((x - a[0]) * abx + (z - a[1]) * abz) / len2));
-    const px = a[0] + abx * u, pz = a[1] + abz * u;
+    const u = Math.max(0, Math.min(1, ((x - a.x) * abx + (z - a.z) * abz) / len2));
+    const px = a.x + abx * u, pz = a.z + abz * u;
     const d2 = (x - px) * (x - px) + (z - pz) * (z - pz);
     if (d2 < bestD2) {
       bestD2 = d2;
-      bestT = (i + u) / n;
-      bestY = a[2] + (b[2] - a[2]) * u;
-      bestW = a[3] + (b[3] - a[3]) * u;
+      bestT = a.t + (b.t - a.t) * u;
+      bestY = a.y + (b.y - a.y) * u;
+      bestW = a.w + (b.w - a.w) * u;
     }
   }
   return { dist: Math.sqrt(bestD2), t: bestT, waterY: bestY, halfW: bestW };
@@ -121,14 +151,15 @@ export function heightAt(x: number, z: number): number {
   const dl = Math.hypot(x - LAKE.x, (z - LAKE.z) * 0.8);
   const basin = 1 - smooth(LAKE.r - 14, LAKE.r + 6, dl);
   h = h * (1 - basin) + -4.4 * basin * smooth(0, LAKE.r - 6, LAKE.r + 2 - dl + 6);
-  // Carve a hillside gully for the A5 mountain stream (deep & wide enough that the 5 m terrain grid never pokes through).
-  if (x > 14 && x < 70 && z > -4 && z < 44) {
+  // Carve a natural hillside gully for the A5 mountain stream: recessed under the water ribbon, gently sloping
+  // up into the surrounding grass banks, and fading smoothly into the sandy beach at the mouth.
+  if (x > 16 && x < 68 && z > -2 && z < 44) {
     const st = streamInfoAt(x, z);
-    const bankOuter = st.halfW + 7.5;
+    const bankOuter = st.halfW + 3.6;
     if (st.dist < bankOuter) {
-      const bed = st.waterY - 0.95;
-      const channel = 1 - smooth(st.halfW * 1.1, bankOuter, st.dist);
-      const endFade = smooth(0, 0.04, st.t) * (1 - smooth(0.92, 1.0, st.t));
+      const bed = st.waterY - 0.65;
+      const channel = 1 - smooth(st.halfW * 0.65, bankOuter, st.dist);
+      const endFade = smooth(0, 0.04, st.t) * (1 - smooth(0.74, 0.90, st.t));
       const w = channel * endFade;
       h = h * (1 - w) + Math.min(h, bed) * w;
     }
@@ -331,7 +362,7 @@ export function buildWorld(): World {
   crestWater.addCausticsTo(terrainMat);
   crestWater.addCausticsTo(terrainLegacy);
   // Mountain stream & rapids feeding the lake (A5): flow-advected wave particles + boulders + SSR on sloped water.
-  const stream = buildStream(scene, wn, notInMirror, csmMaterials);
+  const stream = buildStream(scene, wn, detail, notInMirror, csmMaterials);
   // Legacy flat planar water (kept selectable as Water → flat planar).
   const water = new WaterMesh(new THREE.PlaneGeometry(420, 360), {
     waterNormals: wn, sunDirection: new THREE.Vector3(), sunColor: 0xffffff, waterColor: 0x0c2b33, distortionScale: 2.2,

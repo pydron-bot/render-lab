@@ -5,7 +5,7 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  abs, attribute, cameraPosition, clamp, Discard, dot, float, Fn, instancedBufferAttribute, length, max, mix,
+  abs, attribute, cameraPosition, clamp, Discard, dot, float, Fn, length, max, mix,
   normalize, positionWorld, pow, screenCoordinate, select, sin, smoothstep, texture, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
@@ -413,7 +413,6 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
   const makeFoliageMat = (
     species: 0 | 1,
     lodIdx: 0 | 1,
-    metaAttr: THREE.InstancedBufferAttribute,
     lodColorHex: number,
   ): THREE.MeshStandardNodeMaterial => {
     const isBroad = species === 1;
@@ -426,7 +425,8 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
     mat.name = `${isBroad ? 'broadleaf' : 'conifer'} LOD${lodIdx}`;
 
     const aFol = attribute<'vec4'>('aFoliage', 'vec4'); // (leafMask, trunkBend, branchBend, crownAO)
-    const aMeta = instancedBufferAttribute<'vec4'>(metaAttr, 'vec4'); // (lodFade, rootX, rootZ, seed)
+    // Read attached per-instance attribute directly so `.needsUpdate = true` re-uploads every frame on WebGPU.
+    const aMeta = attribute<'vec4'>('aTreeMeta', 'vec4'); // (lodFade, rootX, rootZ, seed)
     const lodCol = new THREE.Color(lodColorHex);
     const tintU = isBroad ? uBroadTint : uConiferTint;
 
@@ -454,17 +454,18 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
           const isLeaf = aFol.x.greaterThan(0.5);
           const cardSample = isBroad ? leafTexNode.sample(uv()) : vec4(1);
 
-          // Complementary Bayer 4×4 dither for smooth LOD cross-fade (aMeta.x > 0 fade in, < 0 fade out).
+          // Strictly complementary Bayer 4×4 dither for smooth LOD cross-fade:
+          // fade >= 0 (fading in, weight f) drops thr >= f (keeps thr < f); fade < 0 (fading out, -f) drops thr < f (keeps thr >= f).
           const thr = bayer4(screenCoordinate.xy);
           const fade = aMeta.x;
           const fadeAbs = abs(fade);
-          const keepLod = select(fade.greaterThanEqual(0), fadeAbs.greaterThan(thr), float(1).sub(fadeAbs).greaterThan(thr));
+          const dropLod = select(fade.greaterThanEqual(0), fadeAbs.lessThanEqual(thr), fadeAbs.greaterThan(thr));
 
           // Winter leaf drop + alpha test on broadleaf leaf cards (wood bark stays intact in Winter!).
           const winterDrop = isBroad
             ? isLeaf.and(uLeafPresence.lessThan(0.05).or(cardSample.a.lessThan(mix(float(0.95), float(0.40), uLeafPresence))))
             : float(0).greaterThan(1);
-          Discard(keepLod.not().or(winterDrop));
+          Discard(dropLod.or(winterDrop));
 
           // Seasonal foliage palette: vivid gold/orange/crimson per-tree variety on broadleaf maples in Autumn.
           const autumnCol = mix(vec3(1.15, 0.72, 0.16), vec3(0.92, 0.28, 0.14), aMeta.w);
@@ -506,7 +507,7 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
     const metaAttr = new THREE.InstancedBufferAttribute(metaArr, 4);
     metaAttr.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('aTreeMeta', metaAttr);
-    const mat = makeFoliageMat(species, lodIdx, metaAttr, lodHex);
+    const mat = makeFoliageMat(species, lodIdx, lodHex);
     const mesh = new THREE.InstancedMesh(geo, mat, cap);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
@@ -565,7 +566,8 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
       lod1Meshes[0].mat, lod1Meshes[1].mat,
       impostors[0].material, impostors[1].material,
     ],
-    textures: [leafTex, impostors[0].albedoTexture, impostors[1].albedoTexture],
+    // Keep impostor RenderTargetTextures out of world.textures so anisotropy/mipmap toggles never touch them.
+    textures: [leafTex],
     update(camera, o) {
       if (!baked) {
         baked = true;
@@ -637,9 +639,10 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField): Fo
       const c2 = [0, 0];
 
       // Projected-area thresholds (one metric everywhere, scaled by deviceFactor; B5).
-      const t01 = o.lod ? 0.018 / Math.max(0.35, o.deviceFactor) : 0;      // ~48 m for a 5 m radius tree at desktop
-      const t12 = o.impostors ? 0.0036 / Math.max(0.35, o.deviceFactor) : 0; // ~108 m
-      const band = o.smoothLod ? 0.14 : 0;
+      // Keep full LOD0 out to ~68 m so close/midground trees stay crisp without visible screen-door transitions.
+      const t01 = o.lod ? 0.0085 / Math.max(0.35, o.deviceFactor) : 0;     // ~68 m for a 5 m radius tree at desktop
+      const t12 = o.impostors ? 0.0030 / Math.max(0.35, o.deviceFactor) : 0; // ~118 m
+      const band = o.smoothLod ? 0.09 : 0;
 
       const push0 = (s: TreeSpot, fade: number) => {
         const sp = s.species;

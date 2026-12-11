@@ -253,7 +253,11 @@ function apply(key: string): void {
       sc.cushion.needsUpdate = sc.bubble.needsUpdate = true;
       break;
     case 'aniso':
-      for (const t of world.textures) { t.anisotropy = v === 'max' ? maxAniso : v === '4×' ? Math.min(4, maxAniso) : 1; t.needsUpdate = true; }
+      for (const t of world.textures) {
+        if ((t as THREE.Texture & { isRenderTargetTexture?: boolean }).isRenderTargetTexture) continue;
+        t.anisotropy = v === 'max' ? maxAniso : v === '4×' ? Math.min(4, maxAniso) : 1;
+        t.needsUpdate = true;
+      }
       break;
     case 'mipmaps':
       for (const t of world.textures) {

@@ -183,7 +183,10 @@ export function buildGrass(wind: WindField): Grass {
         if (Math.hypot(x - 15, z - 22) < 4.8) continue;
         const h = heightAt(x, z);
         if (h < -0.35 || Math.hypot(x - LAKE.x, (z - LAKE.z) * 0.8) < LAKE.r - 2) continue;
-        if (x > 10 && x < 66 && z > -2 && z < 50 && streamInfoAt(x, z).dist < 3.0) continue;
+        if (x > 10 && x < 66 && z > -2 && z < 50) {
+          const st = streamInfoAt(x, z);
+          if (st.dist < st.halfW + 0.65) continue;
+        }
         if (hash2(Math.floor(x * 0.7), Math.floor(z * 0.7)) < 0.16) continue;
         items.push({
           x, h, z,

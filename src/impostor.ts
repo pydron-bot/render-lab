@@ -15,7 +15,7 @@
 import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraPosition, cameraViewMatrix, clamp, cos, Discard, dot, float, floor, Fn, fract,
-  instancedBufferAttribute, length, max, min, mix, normalLocal, normalize, positionGeometry, positionWorld,
+  length, max, min, mix, normalLocal, normalize, positionGeometry, positionWorld,
   screenCoordinate, select, sin, smoothstep, step, texture, uniform, uv, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import type { WindField } from './wind';
@@ -37,17 +37,18 @@ function hemiOctDecode(u: number, v: number, out = new THREE.Vector3()): THREE.V
   return out.set(px, py, pz).normalize();
 }
 
-/** 4×4 Bayer ordered dither threshold in [0, 1) from screen pixel coordinates (for smooth LOD cross-fade). */
+/** 4×4 Bayer ordered dither threshold in (0, 1) from screen pixel coordinates (16 distinct levels, WGSL-uniform). */
 export const bayer4 = (px: N): N => {
   const x = floor(px.x).mod(4.0).toVar();
   const y = floor(px.y).mod(4.0).toVar();
-  // Compact arithmetic Bayer 4×4 hash (zero lookup texture, WGSL-uniform).
-  const b0 = x.div(2).floor().add(y.div(2).floor().mul(2)).mod(2);
-  const b1 = x.mod(2).add(y.mod(2).mul(2));
-  const row0 = select(b1.lessThan(0.5), float(0), select(b1.lessThan(1.5), float(8), select(b1.lessThan(2.5), float(12), float(4))));
-  const row1 = select(b0.lessThan(0.5), float(0), float(2));
-  const fine = x.div(2).floor().add(y.div(2).floor()).mod(2).mul(1);
-  return row0.add(row1).add(fine).add(0.5).div(16.0);
+  // Low bit pair (x0, y0) selects the 4× coarse pattern [0, 8, 12, 4]; high bit pair (x1, y1) selects [0, 2, 3, 1].
+  const x0 = x.mod(2.0), y0 = y.mod(2.0);
+  const x1 = x.div(2.0).floor(), y1 = y.div(2.0).floor();
+  const i0 = x0.add(y0.mul(2.0));
+  const i1 = x1.add(y1.mul(2.0));
+  const coarse = select(i0.lessThan(0.5), float(0), select(i0.lessThan(1.5), float(8), select(i0.lessThan(2.5), float(12), float(4))));
+  const fine = select(i1.lessThan(0.5), float(0), select(i1.lessThan(1.5), float(2), select(i1.lessThan(2.5), float(3), float(1))));
+  return coarse.add(fine).add(0.5).div(16.0);
 };
 
 export interface OctImpostor {
@@ -151,17 +152,19 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
       // NOT `renderer.setViewport()` (which only mutates the canvas target).
       rt.viewport.set(0, 0, ATLAS, ATLAS);
       rt.scissor.set(0, 0, ATLAS, ATLAS);
+      rt.scissorTest = false;
       renderer.setRenderTarget(rt);
       renderer.setScissorTest(false);
       renderer.setClearColor(clearHex, 0);
       renderer.clear(true, true, false);
       renderer.autoClear = false;
+      rt.scissorTest = true;
       renderer.setScissorTest(true);
       for (let iy = 0; iy < GRID; iy++) {
         // Match runtime `octUv * (GRID - 1)` exactly so grid texel centres align 1:1 with hemi-octahedral angles.
         const v = iy / (GRID - 1);
-        // Three normalizes viewport y = 0 to bottom on both backends; top-down atlas row iy = 0 sits at top.
-        const vpY = (GRID - 1 - iy) * CELL;
+        // Three r186 unifies render-target viewports & sampling to top-down on both WebGPU and WebGL 2.
+        const vpY = iy * CELL;
         for (let ix = 0; ix < GRID; ix++) {
           const u = ix / (GRID - 1);
           hemiOctDecode(u, v, dir);
@@ -175,6 +178,7 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
           renderer.render(sc, cam);
         }
       }
+      rt.scissorTest = false;
       rt.viewport.set(0, 0, ATLAS, ATLAS);
       rt.scissor.set(0, 0, ATLAS, ATLAS);
     };
@@ -207,8 +211,10 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
   quad.setAttribute('aImpPose', poseAttr);
   quad.setAttribute('aImpMeta', metaAttr);
 
-  const aPose = instancedBufferAttribute<'vec4'>(poseAttr, 'vec4');
-  const aMeta = instancedBufferAttribute<'vec4'>(metaAttr, 'vec4');
+  // Read directly from the geometry's attached InstancedBufferAttributes (NOT `instancedBufferAttribute(...)`, which
+  // wraps arrays in a private StaticDrawUsage InterleavedBuffer that ignores per-frame `.needsUpdate = true`!).
+  const aPose = attribute<'vec4'>('aImpPose', 'vec4');
+  const aMeta = attribute<'vec4'>('aImpMeta', 'vec4');
   const albedoNode = texture(albedoRT.texture);
   const normalNode = texture(normalRT.texture);
 
@@ -290,18 +296,21 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
 
   material.colorNode = Fn(() => {
     const q = vQuadUv;
-    const a0 = albedoNode.sample(cellUv(vCell0, q));
-    const a1 = albedoNode.sample(cellUv(vCell1, q));
-    const a2 = albedoNode.sample(cellUv(vCell2, q));
+    // Explicit `.level(0)` emits WGSL `textureSampleLevel` (both atlases have generateMipmaps = false, and explicit
+    // LOD keeps fragment shaders valid under WGSL uniform control flow even alongside `Discard`).
+    const a0 = albedoNode.sample(cellUv(vCell0, q)).level(float(0));
+    const a1 = albedoNode.sample(cellUv(vCell1, q)).level(float(0));
+    const a2 = albedoNode.sample(cellUv(vCell2, q)).level(float(0));
     const col = a0.mul(vWeights.x).add(a1.mul(vWeights.y)).add(a2.mul(vWeights.z)).toVar();
 
-    // Complementary Bayer 4×4 dither for smooth LOD cross-fade (vFade > 0 = fade in, < 0 = fade out).
+    // Strictly complementary Bayer 4×4 dither for smooth LOD cross-fade:
+    // vFade >= 0 (fading in, weight f) drops thr >= f (keeps thr < f); vFade < 0 (fading out, -f) drops thr < f (keeps thr >= f).
     const thr = bayer4(screenCoordinate.xy);
     const fadeAbs = abs(vFade);
-    const keep = select(vFade.greaterThanEqual(0), fadeAbs.greaterThan(thr), float(1).sub(fadeAbs).greaterThan(thr));
+    const dropLod = select(vFade.greaterThanEqual(0), fadeAbs.lessThanEqual(thr), fadeAbs.greaterThan(thr));
     // Alpha test + dither discard (winter leaf presence raises alpha cutoff on deciduous crowns).
     const cutoff = deciduous ? mix(float(0.86), float(0.42), uLeafPresence) : float(0.42);
-    const dead = col.a.lessThan(cutoff).or(keep.not());
+    const dead = col.a.lessThan(cutoff).or(dropLod);
     Discard(dead);
 
     // Subtle per-tree seasonal colour variation (vivid autumn gold/crimson on broadleaf, cool frost in winter).
@@ -315,11 +324,12 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
   })();
 
   // Blend baked object-space normals across the 3 octahedral views, rotate by tree Y rotation, and convert to view space.
+  // Explicit `.level(0)` is REQUIRED in WGSL because `colorNode` runs `Discard(...)` before `normalNode` executes.
   material.normalNode = Fn(() => {
     const q = vQuadUv;
-    const n0 = normalNode.sample(cellUv(vCell0, q)).xyz.mul(2).sub(1);
-    const n1 = normalNode.sample(cellUv(vCell1, q)).xyz.mul(2).sub(1);
-    const n2 = normalNode.sample(cellUv(vCell2, q)).xyz.mul(2).sub(1);
+    const n0 = normalNode.sample(cellUv(vCell0, q)).level(float(0)).xyz.mul(2).sub(1);
+    const n1 = normalNode.sample(cellUv(vCell1, q)).level(float(0)).xyz.mul(2).sub(1);
+    const n2 = normalNode.sample(cellUv(vCell2, q)).level(float(0)).xyz.mul(2).sub(1);
     const locN = normalize(n0.mul(vWeights.x).add(n1.mul(vWeights.y)).add(n2.mul(vWeights.z))).toVar();
     const cR = cos(vRotY), sR = sin(vRotY);
     const worldN = normalize(vec3(
