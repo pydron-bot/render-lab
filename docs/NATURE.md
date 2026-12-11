@@ -38,6 +38,9 @@ Small infrastructure that several batches rely on, each with its own debug view.
 
 ## Batch A: water and SSR
 
+Next after the [WebGPU port](WEBGPU.md), and written in TSL. Check three's `SSRNode` before writing A1's trace from scratch.
+
+
 1. **SSR rewrite.** A `ShaderPass` of our own replacing `SSRPass`, toggle **SSR quality: three.js / refined**:
    - View-space ray with a 4–8 px stride and blue-noise jitter, binary-search and secant refinement of the hit, thickness from linear depth, start offset along the normal, ray length from roughness, edge and backface fades, hit confidence in alpha. [AC Shadows], McGuire & Mara (JCGT 2014), Stachowiak (SIGGRAPH 2015)
    - **Fail dark:** when the ray passes far behind the depth buffer, or the step budget runs out while it is still hidden, step back to the last visible sample and count it as a miss instead of a false hit or the sky. [UE5 RT], [AC Shadows]
@@ -172,9 +175,11 @@ Options:
 - **A WebGPU track:** port to `WebGPURenderer` + TSL as its own batch after Batch 0, keeping a WebGL build for unsupported browsers.
 - **A side-by-side toggle:** doubles every shader. Not recommended.
 
+**Chosen (after Batch 0): the WebGPU track, now.** `WebGPURenderer`'s own WebGL 2 fallback covers browsers without WebGPU, so no separate WebGL build is kept. The port has its own plan: [WEBGPU.md](WEBGPU.md). The batches below are then written in TSL, and the *adapted* WebGL 2 workarounds above become compute passes where that is simpler.
+
 ## Order
 
-0 (foundations) → A (SSR fix, water and the boat: the most visible) → B (foliage and pop-in) → C (clouds) → F (indirect light) → D (texturing) → E, G, H as wanted. A WebGPU port, if chosen, goes after 0 and before B7 and C.
+0 (foundations) → **[WebGPU port](WEBGPU.md)** → A (SSR fix, water and the boat: the most visible) → B (foliage and pop-in) → C (clouds) → F (indirect light) → D (texturing) → E, G, H as wanted.
 
 [AC Shadows]: papers/assassins-creed-shadows-ray-tracing.md
 [Adaptive tessellation]: papers/adaptive-tessellation-subdivision-hable.md
