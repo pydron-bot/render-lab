@@ -23,6 +23,7 @@ import { DEFAULTS, PRESETS, type Settings } from './features';
 import { buildWorld, heightAt, NO_DEPTH, PLAZA_HALF, PLAZA_TOP } from './world';
 import { buildForest } from './trees';
 import { buildGrass } from './grass';
+import { buildMud } from './mud';
 import { buildPost, CHAIN_KEYS, renderDepth, type Post } from './post';
 import { buildUi } from './ui';
 
@@ -71,6 +72,7 @@ scene.add(forest.group);
 const grass = buildGrass();
 scene.add(grass.group);
 world.textures.push(forest.impostorMat.map!);
+const mud = buildMud(renderer, scene, camera, controls);
 
 let post: Post | null = null;
 let scale = Number(s.renderScale);
@@ -276,6 +278,9 @@ function apply(key: string): void {
     case 'particles':
       world.particles.visible = !!v;
       break;
+    case 'mud':
+      mud.setEnabled(!!v);
+      break;
     case 'toneMap':
       renderer.toneMapping = TONE[v as string] ?? THREE.AgXToneMapping;
       break;
@@ -381,6 +386,7 @@ function frame(): void {
 
   const hour = Number(s.hour);
   world.update(dt, time, camera, hour, { flowClouds: true });
+  mud.update(dt, Number(s.rain));
   world.flare.visible = world.flare.visible && !!s.flare && s.view === 'final';
   // Recapture the sky's reflections when the sun has moved about a degree.
   if (s.ibl && world.sunDir.distanceTo(lastEnvSun) > 0.017) {

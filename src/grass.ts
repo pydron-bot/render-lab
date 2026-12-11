@@ -3,7 +3,7 @@
  * skipped), swaying in the vertex shader, thinning with distance.
  */
 import * as THREE from 'three';
-import { heightAt, LAKE, PLAZA_HALF } from './world';
+import { heightAt, LAKE, MUD, PLAZA_HALF } from './world';
 import { hash2 } from './tex';
 
 const CHUNK = 8;
@@ -88,6 +88,7 @@ export function buildGrass(): Grass {
         const r = Math.hypot(x, z);
         if (r > REACH) continue;
         if (Math.abs(x) < PLAZA_HALF + 0.6 && Math.abs(z) < PLAZA_HALF + 0.6) continue;
+        if (Math.abs(x - MUD.x) < MUD.half - 0.3 && Math.abs(z - MUD.z) < MUD.half - 0.3) continue;
         const h = heightAt(x, z);
         if (h < -0.35 || Math.hypot(x - LAKE.x, (z - LAKE.z) * 0.8) < LAKE.r - 2) continue;
         // Clumps: thinner in patches.

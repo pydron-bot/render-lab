@@ -17,6 +17,8 @@ export const PLAZA_HALF = 12;
 export const PLAZA_TOP = 0.25;
 /** The lake's surface, m (the land round the plaza sits a little above it). */
 export const WATER_Y = -0.8;
+/** The deformable mud patch (see mud.ts): centre, half-size, surface height. */
+export const MUD = { x: -20, z: 2, half: 6, y: 0.08 };
 const HIGHWAY_R = 205;
 
 // ---------------------------------------------------------------- terrain height
@@ -36,6 +38,9 @@ export function heightAt(x: number, z: number): number {
   // Flat round the plaza.
   h *= smooth(16, 34, Math.max(Math.abs(x), Math.abs(z)));
   h += 0.08;
+  // Flat (and a touch lower, so the mud sits on top) under the mud patch.
+  const dm = Math.max(Math.abs(x - MUD.x), Math.abs(z - MUD.z));
+  h += (MUD.y - 0.05 - h) * smooth(MUD.half + 3, MUD.half - 0.5, dm);
   // The lake's basin, a beach round it.
   const dl = Math.hypot(x - LAKE.x, (z - LAKE.z) * 0.8);
   const basin = 1 - smooth(LAKE.r - 14, LAKE.r + 6, dl);

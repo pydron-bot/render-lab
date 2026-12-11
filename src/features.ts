@@ -117,6 +117,10 @@ export const GROUPS: Group[] = [
   {
     name: 'Surfaces & materials',
     controls: [
+      { key: 'mud', label: 'Deformable mud', kind: 'toggle',
+        what: 'The muddy patch west of the plaza keeps every track pressed into it. Whatever touches the ground (the rolling cart wheel, or you: drag across the mud) is drawn into a "deformation map" texture, and the ground shader reads it to sink the surface, push up ridges beside the rut, re-light the walls and pool rain water in the deep parts. Flip it off and on to smooth the mud.',
+        seen: 'RDR2 (horse hooves, boots and wagon wheels in mud and snow; a 2048² height map read with parallax occlusion mapping), Death Stranding, Spider-Man\'s snow, Horizon\'s snow.', cost: 'low',
+        costWhy: 'One tiny draw into a texture per frame plus a texture read in the ground shader. The map\'s memory limits how big an area can deform, so games scroll it with the player.' },
       { key: 'normalMaps', label: 'Normal maps', kind: 'toggle',
         what: 'A texture that bends the surface\'s normal per pixel, so flat polygons light as if they had bumps, grooves and grain. Turn it off and look at the cobbles and the hills.',
         seen: 'On nearly every surface in every modern game.', cost: 'low' },
@@ -238,7 +242,7 @@ export const DEFAULTS: Settings = {
   sky: true, clouds: true, fog: true, godrays: true, flare: true,
   normalMaps: true, pom: true, clearcoat: true, transmission: true, sheen: true, aniso: 'max', mipmaps: true,
   instancing: true, lod: true, impostors: true, lodColours: false, grass: 0.7, grassLod: true, culling: true, windAnim: true,
-  water: 'planar reflection', particles: true,
+  water: 'planar reflection', particles: true, mud: true,
   toneMap: 'AgX', exposure: 1, bloom: true, ssr: false, dof: false, motionBlur: false, grade: 'warm', lens: true,
   aa: 'SMAA', renderScale: 1, dynRes: false,
   view: 'final',
