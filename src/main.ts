@@ -63,15 +63,20 @@ renderer.domElement.style.display = 'block';
 renderer.domElement.style.touchAction = 'none';
 
 const camera = new THREE.PerspectiveCamera(55, innerWidth / innerHeight, 0.25, 6000);
-camera.position.set(9, 5.5, -19);
+const HOME_CAM = new THREE.Vector3(9, 5.5, -19);
+const HOME_TARGET = new THREE.Vector3(0, 1.6, 4);
+camera.position.copy(HOME_CAM);
 camera.layers.enable(NO_DEPTH);
 camera.layers.enable(TRANSMISSIVE);
 const controls = new OrbitControls(camera, renderer.domElement);
-controls.target.set(0, 1.6, 4);
+controls.target.copy(HOME_TARGET);
 controls.enableDamping = true;
-controls.maxPolarAngle = 1.53;
-controls.minDistance = 2.5;
-controls.maxDistance = 260;
+controls.maxPolarAngle = Math.PI - 0.04;
+controls.minDistance = 0.4;
+controls.maxDistance = 1200;
+controls.screenSpacePanning = true;
+controls.panSpeed = 1.25;
+controls.zoomToCursor = true;
 controls.autoRotateSpeed = 0.35;
 
 // ---- the world
@@ -102,20 +107,33 @@ const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, 
 let post: Post | null = null;
 let scale = Number(s.renderScale);
 let suppressPostRebuild = false;
+let resizeRebuildTimer = 0;
 
 function pixelRatio(): number {
   return Math.min(devicePixelRatio, 2) * scale;
 }
 
-function resize(): void {
+function resize(fromWindow = false): void {
   renderer.setPixelRatio(pixelRatio());
   renderer.setSize(innerWidth, innerHeight);
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   // CSMShadowNode gets its camera on the first frame drawn with it; before that there is nothing to update.
   if (csm && (csm as unknown as { camera: THREE.Camera | null }).camera) csm.updateFrustums();
-  // Post nodes (PassNode, GTAO, SSR, TRAA, Bloom, Volumetric) auto-resize from getDrawingBufferSize(); only build once here.
-  if (!post) rebuildPost();
+  if (!post) {
+    rebuildPost();
+    return;
+  }
+  // Reset temporal histories immediately so aspect/size changes never reproject stale frames.
+  const nodes = post.nodes;
+  (nodes.ssr as { history?: { reset(): void } } | null)?.history?.reset();
+  (nodes.vol as { history?: { reset(): void } } | null)?.history?.reset();
+  // On browser window resizes (not dynRes steps), debounce-rebuild the post chain so WebGPU TRAANode's internal
+  // history/depth copies and prePass/scenePass targets never get stuck out of sync after a resize.
+  if (fromWindow) {
+    clearTimeout(resizeRebuildTimer);
+    resizeRebuildTimer = window.setTimeout(() => { if (post) rebuildPost(); }, 150);
+  }
 }
 
 function rebuildPost(): void {
@@ -409,13 +427,33 @@ function save(): void {
   saveTimer = window.setTimeout(() => { try { localStorage.setItem(STORE, JSON.stringify(s)); } catch { /* storage blocked: settings just won't persist */ } }, 300);
 }
 
-addEventListener('resize', () => resize());
-// Press 'G' to fire an interactive radial wind gust through the meadow and forest (B3).
+addEventListener('resize', () => resize(true));
+// Unrestricted free-fly camera movement (WASD / Arrows move along view direction, E/Space up, Q/C down, Shift 3× boost,
+// R resets to plaza) plus 'G' radial wind gust. Yields WASD/Arrows to the boat when Boat → WASD steer is active.
+const moveKeys = new Set<string>();
+const flyFwd = new THREE.Vector3();
+const flyRight = new THREE.Vector3();
+const flyDelta = new THREE.Vector3();
+const WORLD_UP = new THREE.Vector3(0, 1, 0);
+const FLY_KEYS = new Set(['w', 'a', 's', 'd', 'q', 'e', 'c', ' ', 'shift', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright']);
 addEventListener('keydown', (e) => {
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
-  if (e.key.toLowerCase() === 'g') world.wind.triggerGust(controls.target.x, controls.target.z);
+  const k = e.key.toLowerCase();
+  if (k === 'g') { world.wind.triggerGust(controls.target.x, controls.target.z); return; }
+  if (k === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    camera.position.copy(HOME_CAM);
+    controls.target.copy(HOME_TARGET);
+    controls.update();
+    return;
+  }
+  if (FLY_KEYS.has(k)) {
+    moveKeys.add(k);
+    if (k === ' ' || k.startsWith('arrow')) e.preventDefault();
+  }
 });
+addEventListener('keyup', (e) => { moveKeys.delete(e.key.toLowerCase()); });
+addEventListener('blur', () => { moveKeys.clear(); });
 
 // ---- the loop
 let lastNow = performance.now();
@@ -481,10 +519,45 @@ function frame(): void {
   if (bench?.running) {
     bench.tick(now);
   } else {
+    if (moveKeys.size > 0 && s.boat !== 'WASD steer') {
+      const fwdIn = (moveKeys.has('w') || moveKeys.has('arrowup') ? 1 : 0) - (moveKeys.has('s') || moveKeys.has('arrowdown') ? 1 : 0);
+      const strafeIn = (moveKeys.has('d') || moveKeys.has('arrowright') ? 1 : 0) - (moveKeys.has('a') || moveKeys.has('arrowleft') ? 1 : 0);
+      const vertIn = (moveKeys.has('e') || moveKeys.has(' ') ? 1 : 0) - (moveKeys.has('q') || moveKeys.has('c') ? 1 : 0);
+      if (fwdIn !== 0 || strafeIn !== 0 || vertIn !== 0) {
+        if (s.autoRotate) {
+          s.autoRotate = false;
+          controls.autoRotate = false;
+          ui.refresh();
+          save();
+        }
+        camera.getWorldDirection(flyFwd).normalize();
+        flyRight.crossVectors(flyFwd, WORLD_UP);
+        if (flyRight.lengthSq() < 1e-6) flyRight.set(1, 0, 0);
+        else flyRight.normalize();
+        flyDelta.set(0, 0, 0)
+          .addScaledVector(flyFwd, fwdIn)
+          .addScaledVector(flyRight, strafeIn)
+          .addScaledVector(WORLD_UP, vertIn);
+        if (flyDelta.lengthSq() > 0) {
+          // Scale speed gently with altitude so close-up inspection stays precise while valley flight feels brisk.
+          const groundH = heightAt(camera.position.x, camera.position.z);
+          const altBoost = 1 + Math.min(3.5, Math.max(0, camera.position.y - groundH) / 35);
+          const speed = 15 * altBoost * (moveKeys.has('shift') ? 3 : 1);
+          flyDelta.normalize().multiplyScalar(speed * dt);
+          camera.position.add(flyDelta);
+          controls.target.add(flyDelta);
+          // Clamp softly within the 1.4 km world extent so you can fly anywhere over hills, lake, stream & highway.
+          const LIM = 640;
+          camera.position.x = Math.max(-LIM, Math.min(LIM, camera.position.x));
+          camera.position.z = Math.max(-LIM, Math.min(LIM, camera.position.z));
+          camera.position.y = Math.min(450, camera.position.y);
+        }
+      }
+    }
     controls.update();
-    // Stay above the ground (and the plaza).
-    let floor = heightAt(camera.position.x, camera.position.z) + 0.6;
-    if (Math.abs(camera.position.x) < PLAZA_HALF && Math.abs(camera.position.z) < PLAZA_HALF) floor = Math.max(floor, PLAZA_TOP + 0.5);
+    // Stay gently above terrain/plaza surface without restricting exploration height or polar look angles.
+    let floor = heightAt(camera.position.x, camera.position.z) + 0.35;
+    if (Math.abs(camera.position.x) < PLAZA_HALF && Math.abs(camera.position.z) < PLAZA_HALF) floor = Math.max(floor, PLAZA_TOP + 0.35);
     if (camera.position.y < floor) camera.position.y = floor;
     camera.updateMatrixWorld();
   }

@@ -19,7 +19,7 @@ import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraPosition, clamp, dot, exp, float, Fn, fract, length, max, mix, normalize, positionLocal,
   positionWorld, pow, screenUV, smoothstep, texture, uniform, uv, varyingProperty, vec2, vec3, vec4,
-  viewportSharedTexture,
+  viewportTexture,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { fxNoise } from './shaderfx';
@@ -500,8 +500,10 @@ export function buildStream(
     const NdotV = max(dot(Nn, V), 0.001).toVar();
 
     // Clear shallow refractive creek water showing the pebbled bed clearly and clearing completely at the lake mouth.
+    // Use per-target viewportTexture (not global viewportSharedTexture) so WebGPU never shares one FramebufferTexture
+    // across distinct render targets or across resizes.
     const refrUv = clamp(screenUV.add(Nn.xz.mul(0.015).mul(bankFade)), 0.002, 0.998);
-    const behind = viewportSharedTexture(refrUv).rgb.toVar();
+    const behind = viewportTexture(refrUv).rgb.toVar();
     const creekDepth = float(0.14).add(bankFade.mul(0.46)).mul(float(1).sub(mouthMix.mul(0.82)));
     const absorb = exp(creekDepth.negate().mul(vec3(1.10, 0.42, 0.28)));
     const creekTint = mix(vec3(0.016, 0.068, 0.078), vec3(0.002, 0.009, 0.015), uNight);
@@ -531,6 +533,7 @@ export function buildStream(
 
   const mesh = new THREE.Mesh(geo, material);
   mesh.layers.set(TRANSMISSIVE);
+  mesh.renderOrder = 3; // draws after crestWater (renderOrder = 2) so the feathered mouth blends smoothly over lake waves
   mesh.name = 'stream water';
   notInMirror.push(mesh);
 

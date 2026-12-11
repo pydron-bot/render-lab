@@ -24,7 +24,7 @@ import { smaa } from 'three/examples/jsm/tsl/display/SMAANode.js';
 import { fxaa } from 'three/examples/jsm/tsl/display/FXAANode.js';
 import type { Settings } from './features';
 import { EnergyBloomNode } from './bloom';
-import { holdShadows, NO_DEPTH } from './world';
+import { holdShadows, NO_DEPTH, TRANSMISSIVE } from './world';
 import { advanceBlueNoise } from './bluenoise';
 import { dfgApprox, RefinedSSRNode, type SSRDebug } from './ssr';
 import type { TopDownFallback } from './topdown';
@@ -163,9 +163,14 @@ export function buildPost(
       const restore = holdShadows(scene);
       try { return draw(frame); } finally { restore(); }
     };
+    // Exclude NO_DEPTH and TRANSMISSIVE (stream water, glass sphere, soap bubble) and render opaque geometry only:
+    // drawing transmissive/transparent meshes in the pre-pass triggered full-screen framebuffer copies of normalView
+    // into WebGPU's shared framebuffer texture mid-pass (splitting the render pass, zeroing its timestamp, and risking
+    // stale/dropped prePass depth & normals when the stream entered the frustum).
     const layers = new THREE.Layers();
-    layers.mask = camera.layers.mask & ~(1 << NO_DEPTH);
+    layers.mask = camera.layers.mask & ~(1 << NO_DEPTH) & ~(1 << TRANSMISSIVE);
     prePass.setLayers(layers);
+    prePass.transparent = false;
     if (needNormal || ssrOn) {
       const pre: Record<string, N> = { output: vec4(normalView, 1) };
       if (ssrOn) pre.reflectivity = new SurfaceSsrNode();
@@ -350,6 +355,10 @@ export function buildPost(
   if (taaOn) {
     // three's helpers wrap their input in a texture copy that nothing disposes: make it here, owned.
     taaNode = own(traa(own(convertToTexture(color)), scenePass.getTextureNode('depth'), vel!, camera));
+    // Tighter velocity rejection (default 128 px kept ~65% stale history on 40 px pans at ultrawide/4K) and stricter
+    // depth disocclusion rejection so moving past silhouettes (colonnade, lamp posts) never leaves ghost trails.
+    taaNode.maxVelocityLength = 24;
+    taaNode.depthThreshold = 0.0002;
     color = taaNode as N;
   }
 

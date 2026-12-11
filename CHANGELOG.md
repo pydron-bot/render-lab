@@ -4,6 +4,12 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.10.2 — 2026-12-11
+WebGPU pond-water ghosting fix, cleaner pre-pass, and unrestricted free-fly camera movement:
+- **Fixed WebGPU pond-water ghosting (`src/post.ts`, `src/stream.ts`, `src/water.ts`):** excluded `TRANSMISSIVE` meshes (stream water, glass sphere, soap bubble) and transparent draws from `prePass` (`prePass.transparent = false`), and switched `stream.ts` and `water.ts` refraction from the global singleton `viewportSharedTexture` to per-target `viewportTexture`. Previously, when the stream entered the frustum while looking toward the pond, `prePass` triggered mid-pass full-screen `copyTextureToTexture` copies of `normalView` into the shared framebuffer texture — splitting the render pass, zeroing its GPU timestamp, and causing `prePass` depth/normals to drop or freeze behind `scenePass` (producing dark un-fogged ghost silhouettes). Also set `stream.mesh.renderOrder = 3` so the feathered creek mouth always blends cleanly over lake waves (`renderOrder = 2`).
+- **Tighter TRAA rejection & clean window-resize sync (`src/post.ts`, `src/main.ts`):** lowered `TRAANode.maxVelocityLength` (`128 → 24`) and `depthThreshold` (`0.0005 → 0.0002`), reset SSR/volumetric temporal histories immediately on resize, and debounce-rebuilt the post chain (`150 ms`) after browser window resizes (keeping dynamic resolution steps rebuild-free).
+- **Unrestricted free-fly movement (`src/main.ts`, `src/boat.ts`, `src/ui.ts`):** unlocked `OrbitControls` (`maxPolarAngle = π − 0.04`, `minDistance = 0.4`, `maxDistance = 1200`, `screenSpacePanning = true`, `zoomToCursor = true`), added smooth 3D free-fly **WASD / Arrow** movement + **E / Space** (up), **Q / C** (down), **Shift** (3× speed boost), and **R** (reset to plaza) across the entire 1.4 km environment, and scoped boat steering keys strictly to `Boat → WASD steer` so camera flight never fights the boat.
+
 ## 0.10.1 — 2026-12-11
 Stream, lake-wave cascade seam, and tree LOD dithering fixes (verified in headless Chromium):
 - **Fixed rectangular holes in stream water (`src/stream.ts`):** clamped boulder-rapids falloff to `[0, 1]` before `Math.pow(..., 1.45)` — previously, vertices in the annulus `rk.r * 0.5 + 1.9 < d < rk.r + 1.9` around each mid-stream boulder produced `NaN` in `aFlow.y`, causing the vertex shader to drop entire quads of the water ribbon.

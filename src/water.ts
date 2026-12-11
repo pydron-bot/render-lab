@@ -24,7 +24,7 @@ import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraPosition, clamp, cos, cross, dFdx, dFdy, dot, exp, float, floor, Fn, fract, If, length, max, min,
   mix, normalize, positionGeometry, positionLocal, positionWorld, pow, reflector, round, screenUV, select,
-  sin, smoothstep, texture, uniform, uv, varyingProperty, vec2, vec3, vec4, viewportSharedTexture,
+  sin, smoothstep, texture, uniform, uv, varyingProperty, vec2, vec3, vec4, viewportTexture,
 } from 'three/tsl';
 import { fx, fxNoise } from './shaderfx';
 import { tileFbm } from './tex';
@@ -687,9 +687,10 @@ export function buildCrestWater(
     const NdotV = max(dot(Nn, V), 0.001).toVar();
 
     // ---- Refraction + Beer-Lambert absorption (clear golden shallows → rich deep navy-teal)
+    // Use per-target viewportTexture so WebGPU isolates this target's screen copy across resizes and passes.
     const refrStrength = smoothstep(0.0, 0.6, depth).mul(clamp(float(6).div(viewDist.add(3)), 0.12, 1.0)).mul(0.03);
     const refrUv = clamp(screenUV.add(Nn.xz.mul(refrStrength)), 0.002, 0.998);
-    const sceneBehind = viewportSharedTexture(refrUv).rgb.toVar();
+    const sceneBehind = viewportTexture(refrUv).rgb.toVar();
     const opticalDepth = depth.div(max(NdotV, 0.35)).toVar();
     const absorb = exp(opticalDepth.negate().mul(vec3(0.95, 0.38, 0.20))).toVar();
     const shallowTint = mix(vec3(0.022, 0.095, 0.11), vec3(0.004, 0.014, 0.022), uNight);

@@ -382,10 +382,7 @@ export function buildBoat(scene: THREE.Scene, csmMaterials: THREE.Material[]): B
       if (mode === 'off') return;
       const stepDt = Math.min(dt, 0.05);
 
-      const userDrive = keys.has('w') || keys.has('s') || keys.has('a') || keys.has('d')
-        || keys.has('arrowup') || keys.has('arrowdown') || keys.has('arrowleft') || keys.has('arrowright');
-
-      if (mode === 'WASD steer' || userDrive) {
+      if (mode === 'WASD steer') {
         const throttle = (keys.has('w') || keys.has('arrowup') ? 1 : 0) - (keys.has('s') || keys.has('arrowdown') ? 1 : 0);
         const steer = (keys.has('a') || keys.has('arrowleft') ? 1 : 0) - (keys.has('d') || keys.has('arrowright') ? 1 : 0);
         speed += (throttle * 4.2 - speed * 0.9) * stepDt * 2.2;
