@@ -8,7 +8,7 @@ import { Break, Fn, If, Loop, cameraPosition, clamp, cos, dFdx, dFdy, float, fra
 import { skyLit } from './skylight';
 import { fx, fxNoise } from './shaderfx';
 import { SkyMesh } from 'three/examples/jsm/objects/SkyMesh.js';
-import { WaterMesh } from 'three/examples/jsm/objects/WaterMesh.js';
+import { WaterMesh } from './water-mesh';
 import { LensflareElement, LensflareMesh } from 'three/examples/jsm/objects/LensflareMesh.js';
 import { makeCobble, makeDetail, makeGlow, makeRing, makeWaterNormals, tileFbm } from './tex';
 
@@ -222,7 +222,7 @@ export function buildWorld(): World {
   const wn = makeWaterNormals();
   textures.push(wn);
   // three's node version of the same water: a planar reflection (now at half the screen's resolution rather than
-  // 512²) under moving normal maps. Its waves run on the renderer's clock.
+  // 512²) under moving normal maps. Its waves run on the demo's clock at v0.5.0's rate (water-mesh.ts).
   const water = new WaterMesh(new THREE.PlaneGeometry(420, 360), {
     waterNormals: wn, sunDirection: new THREE.Vector3(), sunColor: 0xffffff, waterColor: 0x0c2b33, distortionScale: 2.2,
   });
@@ -585,6 +585,8 @@ export function buildWorld(): World {
       // Water follows the sun.
       water.sunDirection.value.copy(sunDir);
       water.sunColor.value.copy(sunCol).multiplyScalar(w.night > 0.5 ? 0.15 : 1);
+      water.time.value = time * 0.6;
+      water.pruneMirrors();
       const wn2 = (cheapWater.material as THREE.MeshStandardNodeMaterial).normalMap!;
       wn2.offset.set(time * 0.01, time * 0.006);
       // Lamps on at dusk.

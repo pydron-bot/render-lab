@@ -3,12 +3,10 @@
  * depth, and when an effect needs them view normals, velocity and per-surface reflectivity), rebuilt when a
  * setting that changes the chain flips.
  *
- * The chain, in order: scene → SSR → GTAO → HDR clamp → height fog → god rays → TAA → motion blur → depth of
+ * The chain, in order: scene → SSR → GTAO → HDR clamp → height fog and volumetric light → god rays → TAA → motion blur → depth of
  * field → bloom → tone mapping and output → grade and lens → SMAA / FXAA (→ the depth view). three's nodes where
  * they exist (SSR, GTAO, TRAA, DoF, threshold bloom, SMAA, FXAA); our own fog, god rays, motion blur, grade, lens,
- * depth view and energy-conserving bloom in TSL.
- *
- * Stage 3 of the WebGPU port (docs/WEBGPU.md). Volumetric light and Show → history length come back in stage 4.
+ * depth view, volumetric light (volumetric.ts) and energy-conserving bloom in TSL.
  */
 import * as THREE from 'three/webgpu';
 import {
@@ -26,6 +24,8 @@ import { fxaa } from 'three/examples/jsm/tsl/display/FXAANode.js';
 import type { Settings } from './features';
 import { EnergyBloomNode } from './bloom-node';
 import { NO_DEPTH } from './world';
+import { advanceBlueNoise } from './bluenoise';
+import { VolShadow, VolumetricLightNode, volumetricFull, type VolUniforms } from './volumetric';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -89,6 +89,28 @@ function finite(c: N, cap: number): N {
   return vec4(select(m.greaterThan(cap), rgb.mul(float(cap).div(m)), rgb) as N, 1);
 }
 
+/** Every shadow in the scene (CSM cascades included) with its update flags cleared; returns the undo. */
+function holdShadows(scene: THREE.Scene): () => void {
+  const held: [THREE.LightShadow, boolean, boolean][] = [];
+  const hold = (sh: THREE.LightShadow | undefined) => { if (sh) { held.push([sh, sh.autoUpdate, sh.needsUpdate]); sh.autoUpdate = sh.needsUpdate = false; } };
+  for (const l of shadowLights(scene)) {
+    hold(l.shadow);
+    (l.shadow as N)?.shadowNode?.lights?.forEach((c: N) => hold(c.shadow));
+  }
+  return () => { for (const [sh, a, n] of held) { sh.autoUpdate = a; sh.needsUpdate = n; } };
+}
+let lightCache: { scene: THREE.Scene; at: number; lights: (THREE.Light & { shadow?: THREE.LightShadow })[] } | null = null;
+/** The scene's shadow-casting lights, looked up at most once a second. */
+function shadowLights(scene: THREE.Scene): (THREE.Light & { shadow?: THREE.LightShadow })[] {
+  const now = performance.now();
+  if (!lightCache || lightCache.scene !== scene || now - lightCache.at > 1000) {
+    const lights: (THREE.Light & { shadow?: THREE.LightShadow })[] = [];
+    scene.traverse((o) => { const l = o as THREE.Light & { shadow?: THREE.LightShadow }; if (l.isLight && l.castShadow && l.shadow) lights.push(l); });
+    lightCache = { scene, at: now, lights };
+  }
+  return lightCache.lights;
+}
+
 /** A material's SSR reflectivity (its `userData.reflectivity` node, or none), for the scene pass's MRT. */
 class ReflectivityNode extends THREE.Node {
   static get type(): string { return 'ReflectivityNode'; }
@@ -101,7 +123,7 @@ class ReflectivityNode extends THREE.Node {
 
 export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera, s: Settings): Post {
   // Show → shader features is an overlay panel on the normal image, world occlusion is drawn by the materials, and
-  // history length (stage 4) shows the normal image until then.
+  // history length replaces the finished image at the end (or shows it, when no history is running).
   const view = ['shader features', 'history length', 'world occlusion'].includes(String(s.view)) ? 'final' : String(s.view);
   const final = view === 'final';
   const taaOn = s.aa === 'TAA';
@@ -110,18 +132,35 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   const motionOn = !!s.motionBlur && final;
   const needNormal = aoOn || ssrOn || view === 'normals';
   const needVelocity = taaOn || motionOn;
+  const volOn = !!s.volumetric && final;
+  const volHistory = volOn && s.volQuality !== 'full res, every frame';
 
   const cap = s.bloom === 'energy-conserving' ? 60 : 3;
-  const scenePass = pass(scene, camera, { samples: s.aa === 'MSAA 4×' ? 4 : 0 });
+  // Everything this chain creates that holds GPU resources (render targets, materials), disposed with it: a
+  // rebuild used to leak ~18 textures (bloom levels, the denoiser, DoF, SMAA, texture copies), until the tab ran
+  // out of memory.
+  const owned: { dispose(): void }[] = [];
+  const own = <T>(n: T): T => { if (typeof (n as { dispose?: unknown })?.dispose === 'function') owned.push(n as unknown as { dispose(): void }); return n; };
+  const scenePass = own(pass(scene, camera, { samples: s.aa === 'MSAA 4×' ? 4 : 0 }));
+  (scenePass as N).diagName = 'scene pass';
   if (needVelocity) scenePass.setMRT(mrt({ output, velocity }));
   // Depth, normals and reflectivity for the screen-space effects come from a pre-pass that leaves out the NO_DEPTH
   // layer (sky, water, impostor cards, stars, dust, distant lights, flare), as v0.5.0's depth pre-pass did. In the
   // scene pass the dust motes and stars would write their depth and normals over what is behind them, and GTAO
   // turned every mote into a black block.
-  const needDepth = needNormal || (final && (!!s.fog || !!s.godrays || !!s.dof)) || view === 'depth';
+  const needDepth = needNormal || (final && (!!s.fog || volOn || !!s.godrays || !!s.dof)) || view === 'depth';
   let prePass: ReturnType<typeof pass> | null = null;
   if (needDepth) {
-    prePass = pass(scene, camera);
+    prePass = own(pass(scene, camera));
+    (prePass as N).diagName = 'normals pre-pass';
+    // The pre-pass renders through its own copy of the camera (it needs different layers), and three redraws live
+    // shadow maps once per frame for each camera: every shadow was drawn twice. It only writes normals, so it
+    // holds them all while it draws.
+    const draw = prePass.updateBefore.bind(prePass);
+    prePass.updateBefore = (frame: THREE.NodeFrame) => {
+      const restore = holdShadows(scene);
+      try { return draw(frame); } finally { restore(); }
+    };
     const layers = new THREE.Layers();
     layers.mask = camera.layers.mask & ~(1 << NO_DEPTH);
     prePass.setLayers(layers);
@@ -129,8 +168,7 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
     if (ssrOn) pre.reflectivity = new ReflectivityNode();
     prePass.setMRT(mrt(pre));
   }
-  let wire: THREE.Material | null = null;
-  if (view === 'wireframe') scenePass.overrideMaterial = wire = new THREE.MeshBasicNodeMaterial({ color: 0x9fe8ff, wireframe: true });
+  if (view === 'wireframe') scenePass.overrideMaterial = own(new THREE.MeshBasicNodeMaterial({ color: 0x9fe8ff, wireframe: true }));
 
   const depthOf = (): N => prePass!.getTextureNode('depth');
   const normal = needNormal ? prePass!.getTextureNode('output') as N : null;
@@ -144,6 +182,8 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   const uSunUv = uniform(new THREE.Vector2()), uGodCol = uniform(new THREE.Color()), uGodStrength = uniform(0), uAspect = uniform(1);
   const uMotion = uniform(1), uTime = uniform(0), uFocus = uniform(20);
   const uNear = uniform(camera.near);
+  const uVolMat = uniform(new THREE.Matrix4()), uVolStrength = uniform(0);
+  const vu: VolUniforms = { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos, sunDir: uSunDir, sunCol: uSunCol, density: uDensity, volMat: uVolMat, strength: uVolStrength };
 
   // ---- screen-space reflections: three's SSR, scaled by each surface's reflectivity (its "metalness" input).
   // v0.5.0's SSRPass blended toward the reflection; SSRNode returns the reflection already weighted, added on.
@@ -152,8 +192,8 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
     const refl = prePass!.getTextureNode('reflectivity') as N;
     // SSR reads the HDR-clamped frame: on stone that reflects a few percent, scattered hits on the neon ring's raw
     // emissive (24) would otherwise sparkle.
-    const ssrInput = convertToTexture(finite(color, 3));
-    ssrNode = ssr(ssrInput, depthOf(), normal!, { metalnessNode: refl.r, roughnessNode: float(0.08), camera });
+    const ssrInput = own(convertToTexture(finite(color, 3)));
+    ssrNode = own(ssr(ssrInput, depthOf(), normal!, { metalnessNode: refl.r, roughnessNode: float(0.08), camera }));
     ssrNode.maxDistance.value = 14;
     ssrNode.thickness.value = 0.1;
     // SSRNode returns the reflection already weighted (reflectivity × distance falloff × Fresnel) with the hit's
@@ -174,20 +214,46 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   // ---- ambient occlusion: three's GTAO, denoised, multiplied into the frame (as v0.5.0's GTAOPass did).
   let aoNode: ReturnType<typeof ao> | null = null;
   if (aoOn) {
-    aoNode = ao(depthOf(), normal!, camera);
+    aoNode = own(ao(depthOf(), normal!, camera));
     aoNode.radius.value = 0.6;
     aoNode.distanceExponent.value = 1;
     aoNode.thickness.value = 1;
     aoNode.scale.value = 1.2;
-    const aoValue = (denoise(aoNode.getTextureNode(), depthOf(), normal!, camera) as N).r;
+    const aoValue = (own(denoise(aoNode.getTextureNode(), depthOf(), normal!, camera)) as N).r;
     color = view === 'AO only' ? vec4(vec3(aoValue), 1) : vec4(color.rgb.mul(aoValue), color.a);
   }
   if (view === 'normals') color = vec4(normal!.rgb.mul(0.5).add(0.5), 1);
 
   color = finite(color, cap);
 
+  // ---- volumetric light: the air's shadow map is drawn in update(); the march is per pixel or half-res + history.
+  const volShadow = volOn ? own(new VolShadow(renderer)) : null;
+  const volNode = volHistory ? own(new VolumetricLightNode(vu, volShadow!.depth, depthOf())) : null;
+  if (volOn) {
+    const c = color, baseFog = !!s.fog;
+    const L: N = volNode ?? volumetricFull(vu, volShadow!.depth, depthOf());
+    color = Fn(() => {
+      const d = depthOf().r;
+      const vp = getViewPosition(screenUV, select(d.greaterThanEqual(1), 0.9999, d), uProjInv);
+      const wp = uCamWorld.mul(vec4(vp, 1)).xyz;
+      const ray = wp.sub(uCamPos);
+      const dist = length(ray).toVar();
+      const dir = ray.div(dist).toVar();
+      const l = L.toVar();
+      // The haze also dims what is behind it (extinction), which is what makes lit beams stand out.
+      const lit = c.rgb.mul(mix(1, l.a, uVolStrength)).toVar();
+      if (!baseFog) return vec4(lit.add(l.rgb), c.a);
+      // Height fog as below, but the sun's share of it now comes from the shafts (with shadows): no flat glow.
+      const k = uFalloff.mul(dir.y).toVar();
+      const base = uDensity.mul(exp(uFalloff.negate().mul(max(uCamPos.y, 0)))).toVar();
+      const amount = select(abs(k).greaterThan(1e-4), base.mul(float(1).sub(exp(k.negate().mul(dist)))).div(k), base.mul(dist));
+      const f = float(1).sub(exp(amount.negate()));
+      return vec4(select(d.greaterThanEqual(1), lit, mix(lit, uFogCol, f)).add(l.rgb), c.a);
+    })();
+  }
+
   // ---- exponential height fog with a glow toward the sun, integrated along each pixel's ray.
-  if (s.fog && final) {
+  if (s.fog && final && !volOn) {
     const c = color;
     color = Fn(() => {
       const d = depthOf().r;
@@ -232,13 +298,14 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   // ---- temporal anti-aliasing: three's TRAA (jitters the camera itself), on the lit, fogged HDR frame.
   let taaNode: ReturnType<typeof traa> | null = null;
   if (taaOn) {
-    taaNode = traa(color, scenePass.getTextureNode('depth'), vel!, camera);
+    // three's helpers wrap their input in a texture copy that nothing disposes: make it here, owned.
+    taaNode = own(traa(own(convertToTexture(color)), scenePass.getTextureNode('depth'), vel!, camera));
     color = taaNode as N;
   }
 
   // ---- camera motion blur: 10 taps along each pixel's screen motion since last frame, capped.
   if (motionOn) {
-    const src = convertToTexture(color) as N;
+    const src = own(convertToTexture(color)) as N;
     color = Fn(() => {
       // Velocity is in NDC (y up); screen UVs run down, so flip y and halve.
       const v = vel!.sample(screenUV).xy.mul(vec2(0.5, -0.5)).mul(uMotion).toVar();
@@ -251,17 +318,17 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   }
 
   // ---- depth of field: three's bokeh DoF, focused on the orbit target.
-  if (s.dof && final) color = dof(color, prePass!.getViewZNode() as N, uFocus, float(9), float(1.2)) as N;
+  if (s.dof && final) color = own(dof(own(convertToTexture(color)), prePass!.getViewZNode() as N, uFocus, float(9), float(1.2))) as N;
 
   // ---- bloom
   let thresholdBloom: ReturnType<typeof bloom> | null = null;
   if (s.bloom === 'threshold' && final) {
     // At a quarter of the screen, where v0.5.0's UnrealBloomPass started its mip chain (given half the size, it
     // halves again): the same glow radius in screen pixels.
-    thresholdBloom = bloom(color, 0.45, 0.35, 1.8).setResolutionScale(0.25);
+    thresholdBloom = own(bloom(color, 0.45, 0.35, 1.8).setResolutionScale(0.25));
     color = color.add(thresholdBloom as N);
   } else if (s.bloom === 'energy-conserving' && final) {
-    color = new EnergyBloomNode(color) as unknown as N;
+    color = own(new EnergyBloomNode(color)) as unknown as N;
   }
 
   // ---- tone mapping and the output colour space, then display-space touches.
@@ -269,7 +336,7 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
   const grade = GRADES[String(s.grade)] ?? GRADES.off;
   if ((s.grade !== 'off' || s.lens) && final) {
     const lens = !!s.lens;
-    const src = lens ? convertToTexture(color) as N : null;
+    const src = lens ? own(convertToTexture(color)) as N : null;
     const c0 = color;
     const v3 = (a: number[]) => vec3(a[0], a[1], a[2]);
     color = Fn(() => {
@@ -294,8 +361,8 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
       return vec4(clamp(c, 0, 1) as N, 1);
     })();
   }
-  if (s.aa === 'SMAA') color = smaa(color) as N;
-  else if (s.aa === 'FXAA') color = fxaa(color) as N;
+  if (s.aa === 'SMAA') color = own(smaa(own(convertToTexture(color)))) as N;
+  else if (s.aa === 'FXAA') color = own(fxaa(own(convertToTexture(color)))) as N;
 
   // ---- Show → depth: log distance, white near.
   if (view === 'depth') {
@@ -304,14 +371,20 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
     color = vec4(vec3(v), 1);
   }
 
+  // ---- Show → history length (needs the half-res + history volumetric light; otherwise the image as it is).
+  // (The light itself stays in the graph, at zero weight, or nothing would run its march and history passes.)
+  if (s.view === 'history length' && volNode) color = vec4(volNode.historyView().rgb.add((volNode as N).rgb.mul(0)), 1);
+
   const pipeline = new THREE.RenderPipeline(renderer, color);
   pipeline.outputColorTransform = false;
 
   const sunNdc = new THREE.Vector3(), fwd = new THREE.Vector3(), fogA = new THREE.Color(), fogB = new THREE.Color();
+  const ahead = new THREE.Vector3(), viewProj = new THREE.Matrix4(), lastViewProj = new THREE.Matrix4();
+  let first = true;
   return {
     pipeline,
     scenePass,
-    get nodes() { return { prePass, ssr: ssrNode, ao: aoNode, taa: taaNode, bloom: thresholdBloom, renderOutput, vec4, vec3, float }; },
+    get nodes() { return { prePass, ssr: ssrNode, ao: aoNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, renderOutput, vec4, vec3, float }; },
     update(f) {
       uProjInv.value.copy(camera.projectionMatrixInverse);
       uCamWorld.value.copy(camera.matrixWorld);
@@ -327,6 +400,22 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
       uFogCol.value.copy(fogA).lerp(fogB, smooth(0.35, 0.03, el)).multiplyScalar(0.025 + 0.9 * day);
       uSunCol.value.copy(f.sunColor).multiplyScalar(day * smooth(-0.05, 0.1, el) * 0.8);
       uDensity.value = 0.0015 + 0.003 * f.rain;
+      if (volShadow) {
+        // The air's shadow map: centred ~45 m ahead of the camera, where shafts are seen.
+        camera.getWorldDirection(ahead);
+        ahead.y = 0;
+        ahead.normalize().multiplyScalar(45).add(camera.position);
+        ahead.y = 0;
+        const sunUp = f.sunDir.y > -0.02 && f.night < 0.5;
+        if (sunUp) volShadow.render(renderer, scene, ahead, f.sunDir, uVolMat.value);
+        uVolStrength.value = sunUp ? 1 : 0;
+        advanceBlueNoise();
+      }
+      // Last frame's camera, for reprojecting the history.
+      viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+      if (volNode) volNode.history.prevViewProj.value.copy(first ? viewProj : lastViewProj);
+      lastViewProj.copy(viewProj);
+      first = false;
       // God rays: the sun's position on screen (UVs run down), faded as it leaves the screen or sets.
       sunNdc.copy(camera.position).addScaledVector(f.sunDir, 4000).project(camera);
       const inFront = f.sunDir.dot(camera.getWorldDirection(fwd)) > 0;
@@ -345,14 +434,36 @@ export function buildPost(renderer: THREE.WebGPURenderer, scene: THREE.Scene, ca
     },
     render() { pipeline.render(); },
     dispose() {
-      scenePass.dispose();
-      prePass?.dispose();
-      ssrNode?.dispose();
-      aoNode?.dispose();
-      taaNode?.dispose();
-      thresholdBloom?.dispose();
-      wire?.dispose();
+      dropRenderObjects(renderer, owned);
+      for (const n of owned) {
+        n.dispose();
+        // Depth textures of a node's own targets: three frees them only for targets it rendered into, and TRAA's
+        // history target is only ever copied into.
+        for (const v of Object.values(n)) if ((v as N)?.isRenderTarget) (v as N).depthTexture?.dispose();
+      }
       pipeline.dispose();
     },
   };
 }
+
+/**
+ * three keeps a render object (bindings, pipeline, and the material's compiled node state) for every object drawn
+ * into every render target, until the object or its material is disposed; a disposed target doesn't free them. The
+ * scene and pre-pass draw every mesh into the chain's own targets, so each rebuild left a full set behind (~30 MB of
+ * node graphs). Here the render objects drawn into the old chain's targets are disposed with it. (Not on a target's
+ * own 'dispose': three's RenderTarget.setSize fires that, and dynamic resolution would recompile every frame it moves.)
+ */
+function dropRenderObjects(renderer: THREE.WebGPURenderer, nodes: object[]) {
+  const rts = new Set<unknown>();
+  const visit = (v: unknown, depth: number) => {
+    if (!v || typeof v !== 'object') return;
+    if ((v as N).isRenderTarget) { rts.add(v); return; }
+    if (depth === 0 || (v as N).isNode && depth < 2 || (v as N).isTexture) return;
+    for (const x of Array.isArray(v) ? v : Object.values(v)) visit(x, depth - 1);
+  };
+  for (const n of nodes) for (const v of Object.values(n)) visit(v, 2);
+  const all = (renderer as N)._objects?._renderObjects as Set<N> | undefined;
+  if (!all || rts.size === 0) return;
+  for (const ro of [...all]) if (rts.has(ro.context?.renderTarget)) ro.dispose();
+}
+

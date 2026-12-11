@@ -13,10 +13,15 @@ export interface Ui {
   refresh(): void;
 }
 
-export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: (name: string) => void): Ui {
+/** Phones (either way up) and small windows. */
+const SMALL = '(max-width: 760px), (pointer: coarse) and (max-height: 500px)';
+
+export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: (name: string) => void, onDiagnostics?: () => void): Ui {
   const style = document.createElement('style');
   style.textContent = `
-    #td-bar { position: fixed; left: 0; top: 0; right: 0; display: flex; gap: 8px; align-items: center; padding: 8px 10px;
+    #td-bar { position: fixed; left: 0; top: 0; right: 0; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center;
+      /* Clear of the notch and rounded corners (the page covers the whole screen: viewport-fit=cover). */
+      padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left));
       font: 12px/1.3 system-ui, sans-serif; color: #e8edf3; background: linear-gradient(#0009, #0000); pointer-events: none; z-index: 3; }
     #td-bar > * { pointer-events: auto; }
     #td-title { font-weight: 700; letter-spacing: .04em; margin-right: 6px; }
@@ -25,13 +30,20 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
     .td-row.pending label { color: #7b8794; }
     .td-pend { display: inline-block; font-size: 10.5px; color: #9aa7b4; border: 1px solid #ffffff30; border-radius: 4px; padding: 0 4px; margin-left: 4px; }
     .td-port { color: #e6c34a; }
-    #td-stats { font: 11px/1.35 ui-monospace, monospace; background: #0008; border-radius: 6px; padding: 4px 8px; white-space: nowrap; }
+    #td-stats { font: 11px/1.35 ui-monospace, monospace; background: #0008; border-radius: 6px; padding: 4px 8px; white-space: nowrap;
+      min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+    #td-toggle { margin-left: auto; flex: none; }
+    #td-stats { cursor: pointer; }
+    #td-stats:not(.full) .td-tap { display: none; }
+    #td-stats.full { white-space: normal; }
     .td-btn { background: #1d2733cc; color: #e8edf3; border: 1px solid #ffffff2a; border-radius: 6px; padding: 5px 9px; font: inherit; cursor: pointer; }
     .td-btn:hover { background: #2a394acc; }
     .td-btn.on { background: #2f6fbf; border-color: #7fb6ff; }
-    #td-reset { display: block; width: 100%; margin: 12px 0 4px; padding: 10px; }
-    #td-presets { display: flex; gap: 4px; flex-wrap: wrap; }
-    #td-panel { position: fixed; right: 0; top: 0; bottom: 0; width: 360px; overflow-y: auto; z-index: 2; padding: 56px 10px 24px;
+    #td-reset, #td-diag-open { display: block; width: 100%; margin: 12px 0 4px; padding: 10px; }
+    #td-presets { display: flex; gap: 4px; flex-wrap: nowrap; }
+    #td-presets .td-btn { flex: none; }
+    #td-panel { position: fixed; right: 0; top: 0; bottom: 0; width: 360px; overflow-y: auto; z-index: 2;
+      padding: 56px max(10px, env(safe-area-inset-right)) max(24px, env(safe-area-inset-bottom)) 10px;
       background: #0e141bdd; backdrop-filter: blur(6px); color: #dfe6ee; font: 13px/1.35 system-ui, sans-serif; box-sizing: border-box; }
     #td-panel.hidden { display: none; }
     .td-group { margin: 10px 0 4px; }
@@ -49,16 +61,34 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
     .td-cost { display: inline-block; border-radius: 4px; padding: 0 6px; color: #10161d; font-weight: 700; font-size: 11px; margin-right: 4px; }
     .td-val { font: 11px ui-monospace, monospace; color: #9aa7b4; min-width: 34px; text-align: right; display: inline-block; }
     #td-help { font-size: 12px; color: #9aa7b4; padding: 2px 4px 8px; }
-    @media (max-width: 760px), (pointer: coarse) and (max-height: 500px) {
-      #td-panel { width: 100%; top: auto; height: 52vh; padding-top: 10px; border-radius: 12px 12px 0 0; }
-      #td-stats { font-size: 10px; }
+    /* Phones and small windows: row 1 is the presets and the settings button (never pushed off screen), row 2 the
+       backend and a short line of stats (fps, ms, cpu, gpu; tap for the rest). */
+    @media ${SMALL} {
+      #td-bar { gap: 6px; }
       #td-title { display: none; }
+      #td-presets { order: 1; gap: 3px; }
+      #td-presets .td-btn { padding: 5px 7px; }
+      #td-toggle { order: 2; }
+      #td-backend { order: 3; }
+      #td-stats { order: 4; font-size: 10px; flex: 0 1 auto; max-width: calc(100% - 70px); cursor: pointer; }
+      #td-stats:not(.full) .td-more { display: none; }
+      #td-stats.full { white-space: normal; }
+      #td-toggle .td-label { display: none; }
+    }
+    /* Portrait phones: the panel is a sheet over the bottom half. */
+    @media (max-width: 760px) {
+      #td-panel { width: 100%; top: auto; height: 52vh; padding-top: 10px; border-radius: 12px 12px 0 0;
+        padding-left: max(10px, env(safe-area-inset-left)); }
+    }
+    /* Landscape phones: too short for a sheet, so a side panel under the bar. */
+    @media (orientation: landscape) and (max-height: 500px) {
+      #td-panel { width: min(360px, 52vw); height: auto; top: 0; border-radius: 0; padding-top: calc(max(8px, env(safe-area-inset-top)) + 48px); }
     }`;
   document.head.appendChild(style);
 
   const bar = document.createElement('div');
   bar.id = 'td-bar';
-  bar.innerHTML = `<span id="td-title">RENDER LAB <small>v${__APP_VERSION__}</small></span><span id="td-backend" title="Starting the renderer…">…</span><div id="td-presets"></div><span id="td-stats"></span><span style="flex:1"></span>`;
+  bar.innerHTML = `<span id="td-title">RENDER LAB <small>v${__APP_VERSION__}</small></span><span id="td-backend" title="Starting the renderer…">…</span><div id="td-presets"></div><span id="td-stats" title="Click for the GPU time per section"></span>`;
   document.body.appendChild(bar);
   const presets = bar.querySelector('#td-presets')!;
   const presetBtns: HTMLButtonElement[] = [];
@@ -75,12 +105,14 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
   }
   const toggle = document.createElement('button');
   toggle.className = 'td-btn';
-  toggle.textContent = '☰ Settings';
+  toggle.id = 'td-toggle';
+  toggle.innerHTML = '☰<span class="td-label"> Settings</span>';
+  toggle.title = 'Settings';
   bar.appendChild(toggle);
 
   const panel = document.createElement('div');
   panel.id = 'td-panel';
-  const small = window.matchMedia('(max-width: 760px)').matches;
+  const small = window.matchMedia(SMALL).matches;
   if (small) panel.classList.add('hidden');
   toggle.onclick = () => panel.classList.toggle('hidden');
   panel.innerHTML = `<div id="td-help">Flip anything and watch the image and the numbers up top. Tap ⓘ for what a technique is, where games use it and what it costs.</div>`;
@@ -104,6 +136,14 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
     presetBtns.forEach((x) => x.classList.remove('on'));
   };
   panel.appendChild(reset);
+  if (onDiagnostics) {
+    const diag = document.createElement('button');
+    diag.className = 'td-btn';
+    diag.id = 'td-diag-open';
+    diag.textContent = 'Diagnostics: what is the frame spending its time on?';
+    diag.onclick = () => onDiagnostics();
+    panel.appendChild(diag);
+  }
 
   function row(c: Control): HTMLElement {
     const r = document.createElement('div');
@@ -179,6 +219,7 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
   }
 
   const stats = bar.querySelector('#td-stats') as HTMLElement;
+  stats.onclick = () => stats.classList.toggle('full');
   const backend = bar.querySelector('#td-backend') as HTMLElement;
   const ui: Ui = {
     setStats(html) { stats.innerHTML = html; },

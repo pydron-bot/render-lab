@@ -1,5 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { GpuTimer } from './timing';
+import { Diagnostics } from './diagnostics';
+import './gpu-leaks';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
 import { DEFAULTS, PRESETS, isPending, type Settings } from './features';
@@ -291,8 +293,8 @@ function apply(key: string): void {
     case 'mud':
       mud.setEnabled(!!v);
       break;
-    // Not on WebGPU yet (see PORT_PENDING): volumetric light and Show → history length (stage 4). Wind is read
-    // every frame (grass.update); the post chain's settings rebuild it (CHAIN_KEYS) or are read in post.update.
+    // Wind is read every frame (grass.update); the post chain's settings rebuild it (CHAIN_KEYS) or are read in
+    // post.update.
   }
   if (CHAIN_KEYS.includes(key)) rebuildPost();
 }
@@ -313,8 +315,15 @@ const ui = buildUi(s, (key) => {
   resize();
   ui.refresh();
   save();
-});
+}, () => openDiagnostics());
 ui.setBackend(backendName, backendWhy);
+
+/** Settings → Diagnostics, or ?diag in the URL: the per-pass timing card and the sweep (diagnostics.ts). */
+let diag: Diagnostics | null = null;
+function openDiagnostics(): void {
+  diag ??= new Diagnostics(renderer, gpu, s, (key) => { apply(key); ui.refresh(); });
+  diag.show();
+}
 
 let saveTimer = 0;
 function save(): void {
@@ -367,6 +376,7 @@ function scheduleShadows(): void {
 }
 let fpsAcc = 0, fpsFrames = 0, fps = 0, ms = 0, cpuMs = 0;
 const gpu = new GpuTimer(renderer);
+if (new URLSearchParams(location.search).has('diag')) openDiagnostics();
 let dynTimer = 0;
 let time = 0;
 
@@ -412,12 +422,14 @@ function frame(): void {
     wao.bake(renderer, scene, [grass.group, world.particles, mud.wheel]);
   }
 
+  const cpuLogicEnd = performance.now();
   camera.updateProjectionMatrix();
+  // 'pre': the air's shadow map (drawn in post.update) and a live probe's cube face.
+  gpu.begin('pre');
   post!.update({ dt, time, sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, rain: Number(s.rain), focus: camera.position.distanceTo(controls.target) });
 
   renderer.info.reset();
   // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).
-  gpu.begin('pre');
   if (s.ibl && String(s.probe).startsWith('scene, live') && !envDirty) probe.step(renderer, camera.position);
   gpu.end();
   scheduleShadows();
@@ -452,7 +464,9 @@ function frame(): void {
     // gpu: the GPU's own time for the frame's work, from timestamp queries (n/a where the browser has none).
     const gpuText = gpu.supported ? `<span title="${gpu.breakdown()}">gpu ${gpu.total.toFixed(1)}</span>`
       : `<span title="No GPU timestamp queries here (${isWebGPU ? 'WebGPU\'s timestamp-query feature' : 'EXT_disjoint_timer_query_webgl2'}).">gpu n/a</span>`;
-    ui.setStats(`${fps.toFixed(0)} fps · ${ms.toFixed(1)} ms · cpu ${cpuMs.toFixed(1)} · ${gpuText} · ${info.drawCalls} draws · ${(info.triangles / 1e6).toFixed(2)}M tris · ${size.x}×${size.y}${s.dynRes ? ` (×${scale.toFixed(2)})` : ''} · grass ${(grass.total() / 1000).toFixed(0)}k`);
+    // On phones the part in .td-more shows only once the stats are tapped; .td-tap (the GPU time per section)
+    // shows on a tap anywhere.
+    ui.setStats(`${fps.toFixed(0)} fps · ${ms.toFixed(1)} ms · cpu ${cpuMs.toFixed(1)} · ${gpuText}<span class="td-more"> · ${info.drawCalls} draws · ${(info.triangles / 1e6).toFixed(2)}M tris · ${size.x}×${size.y}${s.dynRes ? ` (×${scale.toFixed(2)})` : ''} · grass ${(grass.total() / 1000).toFixed(0)}k</span>${gpu.supported ? `<span class="td-tap"> · gpu: ${gpu.breakdown()}</span>` : ''}`);
   }
   // Dynamic resolution: every 1.5 s, step the scale toward ~60 fps.
   dynTimer += dt;
@@ -471,7 +485,9 @@ function frame(): void {
     resize();
   }
   gpu.poll();
-  cpuMs = cpuMs * 0.9 + (performance.now() - cpuStart) * 0.1;
+  const cpuNow = performance.now() - cpuStart;
+  cpuMs = cpuMs * 0.9 + cpuNow * 0.1;
+  diag?.frame(realDt * 1000, cpuNow, cpuLogicEnd - cpuStart);
   if (frameNo === 2) loading.remove();
 }
 
@@ -494,4 +510,4 @@ try {
 renderer.setAnimationLoop(frame);
 
 // A handle for poking from the console.
-Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, wao, mud, forest, grass, backend: backendName, get post() { return post; }, get csm() { return csm; } } });
+Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, wao, mud, forest, grass, backend: backendName, get post() { return post; }, get csm() { return csm; }, get diag() { return diag; } } });

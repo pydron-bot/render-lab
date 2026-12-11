@@ -286,15 +286,12 @@ export const PRESETS: Record<string, Settings> = {
  * the setting itself is kept (and saved) so it takes effect again once ported. Emptied by stage 5.
  */
 export const PORT_PENDING: Record<string, { stage: number; options?: string[] }> = {
-  // Stage 4: our own effects on the history module.
-  volumetric: { stage: 4 }, volQuality: { stage: 4 },
-  view: { stage: 4, options: ['history length'] },
+  // Empty since stage 4: every control works on the node renderer. Kept until the clean-up (stage 5).
 };
 
 /** Controls that work on WebGPURenderer but behave a little differently from v0.5.0; shown at the top of their ⓘ. */
 export const PORT_NOTES: Record<string, string> = {
-  timeFlow: 'On the WebGPU renderer the clouds and the water\'s waves move on the renderer\'s own clock, so pausing time stops the sun but not them.',
-  clouds: 'Now three\'s node sky (SkyMesh): the same sky and cloud model, but the clouds drift on the renderer\'s clock and keep moving when time is paused.',
+  clouds: 'Now three\'s node sky (SkyMesh): the same sky and cloud model.',
   water: 'Planar reflection is now three\'s node water (WaterMesh): the mirrored scene is rendered at half the screen\'s resolution rather than a fixed 512 × 512.',
   ssr: 'Now three\'s node SSR. It follows the reflectivity mask as intended: puddles are near mirrors, wet stone reflects a little, and dry stone hardly at all (v0.5.0 ignored the mask and reflected on dry stone too).',
   ao: 'Now three\'s node GTAO, followed by its denoise pass. The dust and stars no longer write depth, so they don\'t cast dark specks.',

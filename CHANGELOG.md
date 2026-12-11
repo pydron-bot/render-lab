@@ -11,7 +11,7 @@ The [WebGPU plan](docs/WEBGPU.md), stage by stage. The version stays at 0.5.0 un
 - **`WebGPURenderer`**, on WebGPU where the browser has it and on its built-in WebGL 2 backend elsewhere. `?backend=webgl` forces the WebGL 2 backend for comparison. The top bar shows which one is running (blue WebGPU, yellow WebGL 2).
 - Every material is its node version. The sky, water and lens flare are three's node versions of the same objects (`SkyMesh`, `WaterMesh`, `LensflareMesh`), and CSM is `CSMShadowNode`. The probe, lamp shadows (off / one live / all baked / all live, with sizes by distance) and the staggered cascades work as before.
 - A short "Starting the renderer… / Compiling shaders…" message while start-up compiles every pipeline ahead of the first frame.
-- **Not ported yet, greyed out in the panel** with the stage that brings them back (your settings are kept): wetness, wind, mud, parallax and world occlusion (stage 2, now back); AO, fog, god rays, bloom, SSR, DoF, motion blur, grade, lens, FXAA / SMAA / TAA and the debug views (stage 3, now back); volumetric light (stage 4). GPU time shows the frame total only; the per-section breakdown returns in stage 4.
+- **Not ported yet, greyed out in the panel** with the stage that brings them back (your settings are kept): wetness, wind, mud, parallax and world occlusion (stage 2, now back); AO, fog, god rays, bloom, SSR, DoF, motion blur, grade, lens, FXAA / SMAA / TAA and the debug views (stage 3, now back); volumetric light (stage 4, now back). GPU time shows the frame total only; the per-section breakdown returns in stage 4.
 - Differences from v0.5.0, noted in the ⓘ texts: the clouds and the water's waves move on the renderer's clock, so pausing time no longer stops them, and the water's mirror image is half the screen's resolution rather than 512 × 512. The water's mirror image now shows the sky (v0.5.0's lake reflected the hills on black). The glass sphere and the bubble are left out of it and out of the reflection probe (on the node renderer, drawing them into those as well broke the screen copy they refract and blacked out the water).
 - Lambert and Phong materials (grass, and every surface with PBR off) take the sky's light as before through a small environment node (`skylight.ts`). Their node versions treat the sky only as a reflection, which left the grass black.
 
@@ -29,6 +29,15 @@ The [WebGPU plan](docs/WEBGPU.md), stage by stage. The version stays at 0.5.0 un
 - Wireframe and normals views work with SSR on (broken in v0.5.0). Normals shows the lighting's own normals (normal maps, grass blades).
 - Motion blur follows the velocity buffer, so moving objects blur too. TAA keeps accumulating while the camera moves.
 - Threshold bloom runs at quarter resolution so the lamps glow as before. The neon ring's halo is narrower than in v0.5.0.
+
+**Stage 4: our own effects.**
+- **Volumetric light** is back on both backends, at both qualities: full res every frame, or half res with history (the history module, now on node materials). Show → history length works again. Nothing in the panel is greyed out any more.
+- **GPU time per section** (pre / main / env): click or tap the stats in the top bar.
+- **Diagnostics** (Settings → Diagnostics, or `?diag`): GPU time, CPU time, draws and triangles for every render pass, named by what drew it. Also frame-time spread, pipeline compiles and the GPU adapter. A sweep turns each costly setting off in turn and measures what it saves on your machine. "Copy report" gives text to paste into an issue.
+- **Faster:** every shadow map was drawn twice a frame (once more for the normals pre-pass). Now once.
+- **Fix:** the water's waves moved 1.7× too fast (back to v0.5.0's speed).
+- **Fix:** memory. The node renderer kept a whole shader builder for every lamp-lit material (1.5 GB of heap at Ultra, now ~160 MB), compiled a separate shader for every material under CSM (259 programs at Ultra, now 81), and leaked textures and shaders on every setting change, so the tab crashed after a few. All three are fixed.
+- **Phones:** the top bar fits. The presets and settings button are on one row; the backend and a short line of stats are on the next (tap for more). The page fills the notch area with the controls inset from it. In landscape the settings open at the side.
 
 ## 0.5.0 — 2026-12-11
 Nature plan Batch 0: foundations for the batches after it.

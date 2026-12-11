@@ -36,7 +36,9 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
   const rawRT = new THREE.CubeRenderTarget(SIZE, {
     type: THREE.FloatType, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
   });
+  rawRT.texture.name = 'probe: scene';
   const cubeRT = new THREE.CubeRenderTarget(SIZE, { type: THREE.HalfFloatType, generateMipmaps: false });
+  cubeRT.texture.name = 'probe: copy';
   const cube = new THREE.CubeCamera(0.3, 6000, rawRT);
   const clampScene = new THREE.Scene();
   // No isnan() (some compilers drop it): clamp first (inf -> 6e4) so the rescale below can't make inf * 0 = NaN, then
