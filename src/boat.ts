@@ -225,14 +225,14 @@ function buildBoatMeshes(): {
   metalMesh.castShadow = true;
   metalMesh.name = 'boat fittings';
 
-  // ---- Curved depth-only hull water mask (matches interior gunwale outline so water never draws inside the hull)
+  // ---- Curved depth-only hull water mask (sits flush with gunwale rail so water never draws inside the bow/hull)
   const maskPts: number[] = [];
   const maskIdx: number[] = [];
   for (let ix = 0; ix <= NX; ix++) {
     const t = -1 + (ix / NX) * 2;
-    const z = t * L * 0.96;
-    const b = Math.max(0.005, hullHalfBeam(t) - 0.04);
-    const y = hullSheerY(t) - 0.02;
+    const z = t * L * 0.99;
+    const b = Math.max(0.005, hullHalfBeam(t) - 0.025);
+    const y = hullSheerY(t) + 0.04;
     maskPts.push(-b, y, z, b, y, z);
   }
   for (let ix = 0; ix < NX; ix++) {
@@ -320,16 +320,16 @@ export function buildBoat(scene: THREE.Scene, csmMaterials: THREE.Material[]): B
     const sideL = length(vec2(along.sub(0.2), across.sub(0.75)));
     const sideR = length(vec2(along.sub(0.2), across.add(0.75)));
 
-    const bowPulse = exp(bowD.mul(bowD).negate().mul(2.4)).mul(0.065).mul(spd.add(0.08));
-    const sternTrough = exp(sternD.mul(sternD).negate().mul(2.0)).mul(-0.048).mul(spd);
-    const sideWave = exp(sideL.mul(sideL).negate().mul(3.2)).add(exp(sideR.mul(sideR).negate().mul(3.2))).mul(0.025).mul(spd);
+    const bowPulse = exp(bowD.mul(bowD).negate().mul(3.4)).mul(0.016).mul(spd);
+    const sternTrough = exp(sternD.mul(sternD).negate().mul(2.8)).mul(-0.012).mul(spd);
+    const sideWave = exp(sideL.mul(sideL).negate().mul(4.0)).add(exp(sideR.mul(sideR).negate().mul(4.0))).mul(0.008).mul(spd);
     hNext.addAssign(bowPulse.add(sternTrough).add(sideWave));
-    hNext.assign(clamp(hNext, -0.45, 0.45));
+    hNext.assign(clamp(hNext, -0.14, 0.14));
 
     // Slowly decaying persistent foam trail in .b (stamped at bow splash & stern wash).
-    const foamStamp = exp(bowD.mul(bowD).negate().mul(2.8)).mul(0.55)
-      .add(exp(sternD.mul(sternD).negate().mul(1.8)).mul(0.65))
-      .mul(smoothstep(0.05, 0.6, spd));
+    const foamStamp = exp(bowD.mul(bowD).negate().mul(3.2)).mul(0.45)
+      .add(exp(sternD.mul(sternD).negate().mul(2.2)).mul(0.58))
+      .mul(smoothstep(0.08, 0.65, spd));
     const foamNext = clamp(max(c.b.mul(0.986).mul(edgeDamp), foamStamp), 0, 1);
 
     return vec4(hNext, c.r, foamNext, 1);
@@ -433,7 +433,7 @@ export function buildBoat(scene: THREE.Scene, csmMaterials: THREE.Material[]): B
       const hStbd = evalWaterHeight(posX + rx * 0.65, posZ + rz * 0.65, time, wind);
       const hPort = evalWaterHeight(posX - rx * 0.65, posZ - rz * 0.65, time, wind);
 
-      const targetY = (hBow + hStern + hStbd + hPort) * 0.25 + 0.03;
+      const targetY = (hBow + hStern + hStbd + hPort) * 0.25 + 0.09;
       const targetPitch = Math.atan2(hStern - hBow, 2.9);
       const targetRoll = Math.atan2(hStbd - hPort, 1.3);
       const k = Math.min(1, stepDt * 6.5);

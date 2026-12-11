@@ -26,7 +26,7 @@ import {
   mix, normalize, positionGeometry, positionLocal, positionWorld, pow, reflector, round, screenUV, select,
   sin, smoothstep, texture, uniform, uv, varyingProperty, vec2, vec3, vec4, viewportSharedTexture,
 } from 'three/tsl';
-import { fx } from './shaderfx';
+import { fx, fxNoise } from './shaderfx';
 import { rainRippleSlope } from './ripples';
 import type { WakeField } from './boat';
 import { heightAt, holdShadows, LAKE, NO_DEPTH, WATER_Y } from './world';
@@ -36,8 +36,8 @@ type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
 const CASCADES = 4;
 const SIM_RES = 256;
-/** World-space extents (m) of cascades 0..3. */
-const EXTENTS = [16, 32, 64, 128] as const;
+/** World-space extents (m) of cascades 0..3 (cascade 3 spans 192 m to cover the entire lake from any camera). */
+const EXTENTS = [16, 32, 64, 192] as const;
 /** Lake-depth domain covering the entire basin & beach (m), centred at (LAKE.x, LAKE.z). */
 const LAKE_SPAN = 180;
 const DEPTH_RES = 256;
@@ -64,12 +64,13 @@ function prng(i: number): number {
  * ~10–25 texels in its cascade. Total Σ(Q·k·A) stays safely below 0.72 so crests pinch without folding over.
  */
 function buildWaveTable(): WaveDef[][] {
-  // Band wavelength ranges (m) and per-wave amplitude budgets tuned for a 116 m wind-chop lake.
+  // Band wavelength ranges (m) and per-wave amplitude budgets tuned for realistic wind chop on a sheltered lake
+  // (max crest-to-trough ~0.22–0.32 m at wind = 1, crisp capillary slopes without ocean-storm swells).
   const bands: [number, number, number, number][] = [
-    [0.65, 1.35, 0.009, 0.55], // cascade 0 (16 m, 6.25 cm texels)
-    [1.45, 3.10, 0.022, 0.55], // cascade 1 (32 m, 12.5 cm texels)
-    [3.30, 6.60, 0.045, 0.50], // cascade 2 (64 m, 25 cm texels)
-    [7.00, 14.5, 0.080, 0.45], // cascade 3 (128 m, 50 cm texels)
+    [0.50, 1.15, 0.0045, 0.52], // cascade 0 (16 m, 6.25 cm texels)
+    [1.25, 2.75, 0.0090, 0.48], // cascade 1 (32 m, 12.5 cm texels)
+    [2.90, 5.80, 0.0155, 0.42], // cascade 2 (64 m, 25 cm texels)
+    [6.20, 13.0, 0.0220, 0.35], // cascade 3 (192 m, 75 cm texels)
   ];
   const windAngle = 0.55; // prevailing breeze across the lake
   const avgDepth = 3.0;
@@ -349,8 +350,8 @@ export function buildCrestWater(
   }
   const simQuad = new THREE.QuadMesh(simMats[0]);
 
-  // ---- Geometric refracted caustics (Doom Eternal): 96×96 grid pushed along refract(-sunDir, N) into 512² target
-  const CAUSTICS_SPAN = 96; // covers the near half of the lake & shoreline (m)
+  // ---- Geometric refracted caustics (Doom Eternal): 128×128 grid pushed gently along refract(-sunDir, N)
+  const CAUSTICS_SPAN = 48; // focused over the near shore & shallow sand where caustics are actually visible
   const causticsRT = new THREE.RenderTarget(CAUSTICS_RES, CAUSTICS_RES, { type: THREE.HalfFloatType, depthBuffer: false });
   causticsRT.texture.minFilter = causticsRT.texture.magFilter = THREE.LinearFilter;
   causticsRT.texture.wrapS = causticsRT.texture.wrapT = THREE.ClampToEdgeWrapping;
@@ -358,7 +359,7 @@ export function buildCrestWater(
   causticsRT.texture.name = 'water: caustics';
   const causticsTexNode = texture(causticsRT.texture);
 
-  const causticsGeo = new THREE.PlaneGeometry(CAUSTICS_SPAN, CAUSTICS_SPAN, 96, 96);
+  const causticsGeo = new THREE.PlaneGeometry(CAUSTICS_SPAN, CAUSTICS_SPAN, 128, 128);
   causticsGeo.rotateX(-Math.PI / 2);
   const causticsMat = new THREE.NodeMaterial();
   Object.assign(causticsMat, {
@@ -381,7 +382,7 @@ export function buildCrestWater(
     return vec2(s.r.mul(0.85), s.b).mul(fade);
   };
 
-  // Evaluate wave normal from cascade 2 (64 m) + boat wake in the caustics vertex shader and refract onto the lake bed.
+  // Evaluate wave normal from cascade 1 (32 m) + boat wake so caustics capture fine chop without coarse mesh folds.
   const vOldPos = varyingProperty('vec3', 'vCaustOld');
   const vNewPos = varyingProperty('vec3', 'vCaustNew');
   const vCaustDepth = varyingProperty('float', 'vCaustDepth');
@@ -393,23 +394,27 @@ export function buildCrestWater(
     vOldPos.assign(vec3(wx, 0, wz));
     vCaustDepth.assign(d);
 
-    // Sample cascade 2 (64 m) with central differences for crisp refracted wave slopes.
-    const cExt = EXTENTS[2];
+    // Sample cascade 1 (32 m) with central differences for crisp fine-wave lensing.
+    const cExt = EXTENTS[1];
     const dt = 1 / SIM_RES;
-    const cuv = clamp(vec2(wx.sub(uCenters[2].x).div(cExt).add(0.5), wz.sub(uCenters[2].y).div(cExt).add(0.5)), 0, 1).toVar();
-    const hL = cascadeTexNodes[2].sample(clamp(cuv.sub(vec2(dt, 0)), 0, 1)).level(float(0)).y.add(sampleWake(wx.sub(cExt * dt), wz).x);
-    const hR = cascadeTexNodes[2].sample(clamp(cuv.add(vec2(dt, 0)), 0, 1)).level(float(0)).y.add(sampleWake(wx.add(cExt * dt), wz).x);
-    const hD = cascadeTexNodes[2].sample(clamp(cuv.sub(vec2(0, dt)), 0, 1)).level(float(0)).y.add(sampleWake(wx, wz.sub(cExt * dt)).x);
-    const hU = cascadeTexNodes[2].sample(clamp(cuv.add(vec2(0, dt)), 0, 1)).level(float(0)).y.add(sampleWake(wx, wz.add(cExt * dt)).x);
+    const cuv = clamp(vec2(wx.sub(uCenters[1].x).div(cExt).add(0.5), wz.sub(uCenters[1].y).div(cExt).add(0.5)), 0, 1).toVar();
+    const hL = cascadeTexNodes[1].sample(clamp(cuv.sub(vec2(dt, 0)), 0, 1)).level(float(0)).y.add(sampleWake(wx.sub(cExt * dt), wz).x);
+    const hR = cascadeTexNodes[1].sample(clamp(cuv.add(vec2(dt, 0)), 0, 1)).level(float(0)).y.add(sampleWake(wx.add(cExt * dt), wz).x);
+    const hD = cascadeTexNodes[1].sample(clamp(cuv.sub(vec2(0, dt)), 0, 1)).level(float(0)).y.add(sampleWake(wx, wz.sub(cExt * dt)).x);
+    const hU = cascadeTexNodes[1].sample(clamp(cuv.add(vec2(0, dt)), 0, 1)).level(float(0)).y.add(sampleWake(wx, wz.add(cExt * dt)).x);
     const stepM = (2 * cExt) / SIM_RES;
     const wn = normalize(vec3(hL.sub(hR).div(stepM), float(1), hD.sub(hU).div(stepM))).toVar();
 
-    // Snell's law refraction of incoming sunlight (-uSunDir) through water (IOR 1.333) onto the lake bed.
-    const I = uSunDir.negate().normalize().toVar();
+    // Clamp effective sun elevation for caustic lensing so grazing sunset rays don't fold coarse triangles sideways.
+    const sunProj = normalize(vec3(uSunDir.x, max(uSunDir.y, 0.55), uSunDir.z));
+    const I = sunProj.negate().toVar();
     const eta = float(0.75);
-    const cosI = clamp(dot(wn, I.negate()), 0.05, 1.0);
+    const cosI = clamp(dot(wn, I.negate()), 0.25, 1.0);
     const refr = normalize(I.mul(eta).add(wn.mul(eta.mul(cosI).sub(max(float(0), float(1).sub(eta.mul(eta).mul(float(1).sub(cosI.mul(cosI))))).sqrt())))).toVar();
-    const shift = refr.xz.div(max(refr.y.negate(), 0.25)).mul(d).mul(1.8);
+    // Bound horizontal displacement so triangles focus cleanly into fine caustics without inverting into ribbons/beads.
+    const rawShift = refr.xz.div(max(refr.y.negate(), 0.55)).mul(min(d, 2.2)).mul(0.45);
+    const shiftLen = length(rawShift);
+    const shift = rawShift.mul(min(shiftLen, float(0.32)).div(max(shiftLen, 1e-4)));
     const nx = wx.add(shift.x), nz = wz.add(shift.y);
     vNewPos.assign(vec3(nx, 0, nz));
 
@@ -421,8 +426,8 @@ export function buildCrestWater(
   causticsMat.fragmentNode = Fn(() => {
     const oldArea = length(cross(dFdx(vOldPos), dFdy(vOldPos)));
     const newArea = length(cross(dFdx(vNewPos), dFdy(vNewPos)));
-    const focus = clamp(oldArea.div(max(newArea, 1e-4)).sub(0.35).mul(0.55), 0, 2.5);
-    const mask = smoothstep(0.02, 0.2, vCaustDepth).mul(smoothstep(4.6, 1.6, vCaustDepth));
+    const focus = clamp(oldArea.div(max(newArea, 1e-3)).sub(0.85).mul(0.55), 0, 0.9);
+    const mask = smoothstep(0.06, 0.35, vCaustDepth).mul(smoothstep(3.0, 0.7, vCaustDepth));
     const bright = focus.mul(mask);
     return vec4(uSunCol.mul(bright), 1);
   })();
@@ -551,65 +556,81 @@ export function buildCrestWater(
     // 2D Jacobian determinant J = det(I + ∇D_xz): < 1 means crest compression, < 0.7 triggers crest whitecaps.
     const J = dPdx.x.mul(dPdz.z).sub(dPdx.z.mul(dPdz.x)).toVar();
 
-    // Cascade-scaled detail normals (Crest 2019): sample at two cascade-aligned scales, scrolling proportional to scale.
-    const windMul = float(0.4).add(max(uWind, 0).mul(0.6));
+    // Cascade-scaled detail normals (Crest 2019) + broad rolling swell normals so grazing distant water NEVER flattens
+    // into dead mirror glass even on low-anisotropy GPUs.
+    const windMul = float(0.55).add(max(uWind, 0).mul(0.65));
     const detailAt = (scaleM: N) => {
-      const sp = uTime.mul(0.06).mul(windMul).div(scaleM.sqrt());
+      const sp = uTime.mul(0.08).mul(windMul).div(scaleM.sqrt());
       const uvA = vec2(wx, wz).div(scaleM).add(vec2(sp.mul(0.85), sp.mul(0.52)));
-      const uvB = vec2(wx, wz).div(scaleM.mul(1.73)).sub(vec2(sp.mul(0.45), sp.mul(-0.68)));
-      const nA = waterNormals.sample(uvA).xyz.mul(2).sub(1);
-      const nB = waterNormals.sample(uvB).xyz.mul(2).sub(1);
+      const uvB = vec2(wx, wz).div(scaleM.mul(1.62)).sub(vec2(sp.mul(0.48), sp.mul(-0.71)));
+      const nA = waterNormals.sample(uvA).bias(float(-1.2)).xyz.mul(2).sub(1);
+      const nB = waterNormals.sample(uvB).bias(float(-1.2)).xyz.mul(2).sub(1);
       return vec2(nA.x.add(nB.x), nA.y.add(nB.y)).mul(0.5);
     };
-    const s0 = cExt.mul(0.18).toVar();
-    const det = mix(detailAt(s0), detailAt(s0.mul(2)), morph).mul(float(0.16).add(max(uWind, 0).mul(0.08))).mul(smoothstep(0.0, 0.35, depth));
+    const s0 = min(cExt.mul(0.11), float(3.8)).toVar();
+    const fineDet = mix(detailAt(s0), detailAt(s0.mul(1.8)), morph);
+    // Broad 16 m lake-swell ripples stay crisp all the way to the far shore at grazing angles.
+    const swellSp = uTime.mul(0.025).mul(windMul);
+    const swA = waterNormals.sample(vec2(wx, wz).div(16.0).add(vec2(swellSp, swellSp.mul(0.6)))).xyz.mul(2).sub(1);
+    const swB = waterNormals.sample(vec2(wx, wz).div(27.0).sub(vec2(swellSp.mul(0.7), swellSp.mul(-0.5)))).xyz.mul(2).sub(1);
+    const broadDet = vec2(swA.x.add(swB.x), swA.y.add(swB.y)).mul(0.5);
+    const det = fineDet.mul(0.72).add(broadDet.mul(0.68)).mul(float(0.32).add(max(uWind, 0).mul(0.16))).mul(smoothstep(0.0, 0.28, depth));
     const toEye = cameraPosition.sub(positionWorld);
     const viewDist = length(toEye).toVar();
     const V = toEye.div(max(viewDist, 1e-4)).toVar();
     // Analytic rain-impact ripples on the lake surface (A4), faded cleanly with distance.
     const rainRip = rainRippleSlope(vec2(wx, wz), uTime, uRain, viewDist, 36.0).mul(smoothstep(0.0, 0.2, depth));
-    const Nn = normalize(vec3(waveN.x.add(det.x).add(rainRip.x), max(waveN.y, 0.25), waveN.z.add(det.y).add(rainRip.y))).toVar();
+    const Nn = normalize(vec3(waveN.x.mul(1.25).add(det.x).add(rainRip.x), max(waveN.y, 0.35), waveN.z.mul(1.25).add(det.y).add(rainRip.y))).toVar();
     const NdotV = max(dot(Nn, V), 0.001).toVar();
 
-    // ---- Refraction + Beer-Lambert absorption
-    const refrStrength = smoothstep(0.0, 0.7, depth).mul(clamp(float(8).div(viewDist.add(4)), 0.15, 1.0)).mul(0.04);
+    // ---- Refraction + Beer-Lambert absorption (clear golden shallows → rich deep navy-teal)
+    const refrStrength = smoothstep(0.0, 0.6, depth).mul(clamp(float(6).div(viewDist.add(3)), 0.12, 1.0)).mul(0.03);
     const refrUv = clamp(screenUV.add(Nn.xz.mul(refrStrength)), 0.002, 0.998);
     const sceneBehind = viewportSharedTexture(refrUv).rgb.toVar();
-    // Exponential wavelength absorption: red vanishes first, leaving turquoise shallows and deep indigo-teal.
-    const opticalDepth = depth.div(max(NdotV, 0.25)).toVar();
-    const absorb = exp(opticalDepth.negate().mul(vec3(0.48, 0.16, 0.075))).toVar();
-    const deepTint = mix(vec3(0.015, 0.065, 0.095), vec3(0.003, 0.01, 0.018), uNight).toVar();
-    const refrCol = mix(deepTint, sceneBehind, absorb).toVar();
+    const opticalDepth = depth.div(max(NdotV, 0.35)).toVar();
+    const absorb = exp(opticalDepth.negate().mul(vec3(0.95, 0.38, 0.20))).toVar();
+    const shallowTint = mix(vec3(0.022, 0.095, 0.11), vec3(0.004, 0.014, 0.022), uNight);
+    const deepTint = mix(vec3(0.005, 0.028, 0.055), vec3(0.002, 0.006, 0.014), uNight);
+    const waterBody = mix(deepTint, shallowTint, exp(opticalDepth.negate().mul(0.45)));
+    const refrCol = mix(waterBody, sceneBehind, absorb).toVar();
 
     // ---- Wavelength-normalised subsurface scatter glow on backlit wave crests (Crest 2019 / Sea of Thieves)
-    const backLit = pow(max(dot(V, uSunDir.negate().add(Nn.mul(0.35)).normalize()), 0), 4.0);
+    const backLit = pow(max(dot(V, uSunDir.negate().add(Nn.mul(0.35)).normalize()), 0), 3.5);
     const sunUp = smoothstep(-0.05, 0.25, uSunDir.y).mul(float(1).sub(uNight));
-    const scatterAmt = clamp(vScatter.add(max(vWaveY, 0).mul(2.5)), 0, 1).mul(backLit.mul(0.75).add(0.25)).mul(sunUp);
-    const scatterCol = vec3(0.04, 0.34, 0.30).mul(uSunCol).mul(scatterAmt).mul(1.2);
+    const scatterAmt = clamp(vScatter.add(max(vWaveY, 0).mul(2.8)), 0, 1).mul(backLit.mul(0.75).add(0.25)).mul(sunUp);
+    const scatterCol = vec3(0.03, 0.26, 0.25).mul(uSunCol).mul(scatterAmt).mul(1.0);
     const underWater = refrCol.add(scatterCol).toVar();
 
-    // ---- Planar mirror reflection (distorted by wave normal) + Schlick Fresnel + sun specular
-    const mirrorDistort = Nn.xz.mul(float(0.003).add(float(0.9).div(viewDist.add(2)))).mul(1.6);
+    // ---- Planar mirror reflection (shimmering across the whole lake) + Schlick Fresnel + crisp sun sparkle
+    const mirrorDistort = Nn.xz.mul(float(0.042).add(float(0.32).div(viewDist.add(3))));
     mirrorSampler.uvNode = clamp(screenUV.flipX().add(mirrorDistort), 0.002, 0.998);
     const mirrorCol = mirrorSampler.rgb.toVar();
 
-    // GGX-like tight sun glint off the wave normals.
+    // Dual-lobe GGX-like sun sparkle: tight dazzling wavelet glints + warm sunset shimmer.
     const H = normalize(uSunDir.add(V));
     const NdotH = max(dot(Nn, H), 0);
-    const sunSpec = uSunCol.mul(pow(NdotH, 240.0).mul(3.5).add(pow(NdotH, 36.0).mul(0.18))).mul(smoothstep(-0.03, 0.1, uSunDir.y));
+    const sunSpec = uSunCol.mul(pow(NdotH, 320.0).mul(6.0).add(pow(NdotH, 48.0).mul(0.32))).mul(smoothstep(-0.03, 0.08, uSunDir.y));
 
-    const fresnel = float(0.02).add(float(0.98).mul(pow(float(1).sub(NdotV), 5.0))).toVar();
-    // Blend shallow edge softly into refracted bed so the waterline has no hard polygon seam.
-    const waterRgb = mix(underWater, mirrorCol.add(sunSpec), clamp(fresnel.mul(shoreFade), 0, 1)).toVar();
+    const fresnel = clamp(float(0.04).add(float(0.96).mul(pow(float(1).sub(NdotV), 4.2))), 0, 1).toVar();
+    // Fade reflection & specular cleanly at the beach edge so terrain-water contact never catches a bright rim.
+    const reflFade = smoothstep(0.04, 0.35, depth);
+    const waterRgb = mix(underWater, mirrorCol, clamp(fresnel.mul(reflFade), 0, 1)).add(sunSpec.mul(reflFade)).toVar();
 
-    // ---- Foam: animated shore lapping bands + Jacobian crest pinching whitecaps
-    const foamTex = waterNormals.sample(vec2(wx, wz).mul(0.55).add(vec2(uTime.mul(0.03), uTime.mul(-0.02)))).r;
-    const shoreWave = sin(depth.mul(14.0).sub(uTime.mul(2.8)).add(foamTex.mul(3.0))).mul(0.5).add(0.5);
-    const shoreBand = smoothstep(0.55, 0.02, depth).mul(shoreFade).mul(smoothstep(0.32, 0.78, shoreWave.mul(0.7).add(foamTex.mul(0.55))));
-    const crestFoam = smoothstep(0.76, 0.32, J).mul(smoothstep(0.25, 0.75, foamTex)).mul(clamp(uWind, 0, 1.5));
-    const wakeFoam = wkCenter.y.mul(smoothstep(0.15, 0.72, foamTex.mul(0.7).add(wkCenter.y.mul(0.5))));
-    const foam = clamp(shoreBand.mul(0.85).add(crestFoam.mul(0.75)).add(wakeFoam.mul(0.95)), 0, 1).toVar();
-    const foamCol = mix(vec3(0.86, 0.91, 0.94).mul(uSunCol.mul(0.65).add(uSkyCol.mul(0.5))), vec3(0.10, 0.13, 0.18), uNight);
+    // ---- Organic lacy foam: noise-broken shoreline edge + Jacobian crest whitecaps + boat wake foam
+    const foamN1 = fxNoise(vec2(wx, wz).mul(1.8).add(vec2(uTime.mul(0.16), uTime.mul(-0.11))));
+    const foamN2 = fxNoise(vec2(wx, wz).mul(5.2).sub(vec2(uTime.mul(0.28), uTime.mul(0.19))));
+    const lacy = foamN1.mul(0.55).add(foamN2.mul(0.45)).toVar();
+    const foamTex = waterNormals.sample(vec2(wx, wz).mul(0.75).add(vec2(uTime.mul(0.03), uTime.mul(-0.02)))).r;
+    // Delicate lapping foam strictly at the breaking water's edge, faded with distance so far shores never alias into a dashed ring.
+    const shoreWave = sin(depth.mul(24.0).sub(uTime.mul(2.2)).add(lacy.mul(6.0))).mul(0.5).add(0.5);
+    const shoreDistFade = float(1).sub(smoothstep(24.0, 58.0, viewDist));
+    const shoreBand = smoothstep(0.24, 0.01, depth).mul(shoreFade).mul(shoreDistFade)
+      .mul(smoothstep(0.62, 0.92, lacy.mul(0.85).add(shoreWave.mul(0.35))))
+      .mul(0.55);
+    const crestFoam = smoothstep(0.70, 0.25, J).mul(smoothstep(0.42, 0.80, lacy.mul(0.65).add(foamTex.mul(0.45)))).mul(clamp(uWind, 0, 1.5));
+    const wakeFoam = wkCenter.y.mul(smoothstep(0.28, 0.78, lacy.mul(0.7).add(wkCenter.y.mul(0.45))));
+    const foam = clamp(shoreBand.add(crestFoam.mul(0.55)).add(wakeFoam.mul(0.80)), 0, 1).toVar();
+    const foamCol = mix(vec3(0.84, 0.89, 0.92).mul(uSunCol.mul(0.52).add(uSkyCol.mul(0.55))), vec3(0.08, 0.11, 0.16), uNight);
     const finalCol = mix(waterRgb, foamCol, foam).toVar();
 
     // ---- Show → water cascades debug overlay (Crest-style colour bands + morph seam + grid lines)
@@ -633,7 +654,7 @@ export function buildCrestWater(
 
   material.opacityNode = Fn(() => {
     const depth = sampleLakeDepth(vWorldXZ.x, vWorldXZ.y);
-    return smoothstep(0.0, 0.04, depth);
+    return smoothstep(0.0, 0.14, depth);
   })();
 
   const mesh = new THREE.Mesh(clipGeo, material);
@@ -643,7 +664,9 @@ export function buildCrestWater(
   mesh.frustumCulled = false;
   mesh.name = 'crest water';
   // ReflectorNode uses target's local +Z as the mirror plane normal; clipGeo lies in XZ, so rotate target to face +Y.
+  // Offset +0.18 m so the oblique clip plane never lets the mirror camera see underneath front-face-only shore terrain.
   mirrorSampler.target.rotation.x = -Math.PI / 2;
+  mirrorSampler.target.position.y = 0.18;
   mesh.add(mirrorSampler.target);
 
   // Hold live shadows and hide non-mirror objects (grass, transmissive meshes, sprites, flare) during mirror draw.
@@ -692,8 +715,12 @@ export function buildCrestWater(
                 const inBox = cuv.x.greaterThanEqual(0).and(cuv.y.greaterThanEqual(0)).and(cuv.x.lessThanEqual(1)).and(cuv.y.lessThanEqual(1));
                 If(inBox, () => {
                   const caust = causticsTexNode.sample(clamp(cuv, 0, 1)).level(float(0)).rgb;
-                  const fade = smoothstep(0.01, 0.25, subDepth).mul(smoothstep(4.6, 1.5, subDepth));
-                  out.addAssign(caust.mul(fade).mul(uCausticsIntensity).mul(0.85));
+                  // Combine geometric refracted caustics with subtle animated caustic web on sunlit shallows only.
+                  const w1 = fxNoise(positionWorld.xz.mul(1.7).add(vec2(uTime.mul(0.32), uTime.mul(-0.20))));
+                  const w2 = fxNoise(positionWorld.xz.mul(2.5).sub(vec2(uTime.mul(0.24), uTime.mul(0.29))));
+                  const web = pow(float(1).sub(clamp(abs(w1.sub(w2)).mul(2.2), 0, 1)), 5.0);
+                  const fade = smoothstep(0.06, 0.35, subDepth).mul(smoothstep(2.1, 0.45, subDepth));
+                  out.addAssign(caust.mul(0.35).add(uSunCol.mul(web).mul(0.11)).mul(fade).mul(uCausticsIntensity));
                 });
               });
             });
@@ -741,8 +768,8 @@ export function buildCrestWater(
           Math.round(focus.y / texel) * texel,
         );
       }
-      // Centre caustics on cascade 2's snapped centre (covers 96×96 m of near shore & shallows).
-      uCausticsCenter.value.copy(uCenters[2].value);
+      // Centre caustics on cascade 1's snapped centre (covers 48×48 m of near shore & shallows).
+      uCausticsCenter.value.copy(uCenters[1].value);
 
       // Render cascades coarse (3) → fine (0) into their RGBA16F targets (4 tiny 256² fullscreen draws).
       const prevTarget = renderer.getRenderTarget();

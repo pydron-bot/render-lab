@@ -4,6 +4,12 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.9.1 — 2026-12-11
+Water, boat, and stream visual polish (verified in headless Chromium):
+- **Lake water & caustics (`src/water.ts`):** tuned Gerstner wave amplitudes for realistic sheltered-lake wind chop (`0.22–0.32 m`), extended cascade 3 to `192 m` so waves cover the full lake, added broad `16 / 27 m` swell normals + mip-biased detail normals so grazing distant water shimmers all the way to the far shore, offset the planar mirror clip plane (`+0.18 m`) to stop horizon sky leaking under coarse shore terrain, replaced the uniform shore stripe with distance-faded lacy `fxNoise` shore foam, and focused geometric caustics on cascade 1 (`48 m`, `128×128`, bounded refraction shift) blended with a subtle shallow-sand caustic web so coarse folded ribbons never appear at dusk.
+- **Mountain stream (`src/stream.ts`, `src/world.ts`):** reshaped into an organic S-curve matched to the eastern hillside's `heightAt` elevations, carved a wider valley gully, added a sculpted pebbled creek bed & mossy bank mesh ending cleanly at the beach, switched the stream water ribbon to `depthWrite: false` with isotropic UVs and lake-matched emerald-teal Beer-Lambert shading + boulder-focused whitewater foam, and fixed `toNonIndexed()` warnings on `IcosahedronGeometry`.
+- **Boat & wake (`src/boat.ts`):** raised hull draft and flush gunwale depth mask so waves never clip into the bow, and toned the ping-pong wake wave-equation stamp into a natural Kelvin wake & foam trail.
+
 ## 0.9.0 — 2026-12-11
 Nature plan Batch A complete (A3 rowing boat + wake, A4 wet material layer + ripples + droplet caustics, A5 mountain stream + rapids).
 - **A3 — Rowing boat, 4-point buoyancy, hull masking & wake (`src/boat.ts`):**

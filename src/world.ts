@@ -59,13 +59,15 @@ export const PLAZA_TOP = 0.25;
 export const WATER_Y = -0.8;
 /** The deformable mud patch (see mud.ts): centre, half-size, surface height. */
 export const MUD = { x: -20, z: 2, half: 6, y: 0.08 };
-/** Stream centreline control points [x, z, waterY, halfWidth] from eastern hillside spring into the lake (A5). */
+/** Stream centreline control points [x, z, waterY, halfWidth] winding from eastern hillside down into the lake (A5). */
 export const STREAM_PTS: readonly [number, number, number, number][] = [
-  [56, 8, 2.40, 1.55],
-  [45, 16, 1.45, 1.80],
-  [35, 24, 0.55, 2.10],
-  [26, 32, -0.22, 2.45],
-  [19, 40, -0.82, 2.95],
+  [58, 7, 3.35, 1.05],
+  [51, 13, 2.25, 1.25],
+  [45, 13, 1.48, 1.40],
+  [39, 18, 0.78, 1.55],
+  [33, 23, 0.05, 1.75],
+  [29.5, 27.5, -0.45, 1.95],
+  [26.5, 31.5, -0.82, 2.35],
 ];
 const HIGHWAY_R = 205;
 
@@ -117,14 +119,14 @@ export function heightAt(x: number, z: number): number {
   const dl = Math.hypot(x - LAKE.x, (z - LAKE.z) * 0.8);
   const basin = 1 - smooth(LAKE.r - 14, LAKE.r + 6, dl);
   h = h * (1 - basin) + -4.4 * basin * smooth(0, LAKE.r - 6, LAKE.r + 2 - dl + 6);
-  // Carve the A5 mountain stream channel feeding the lake from the eastern hillside.
-  if (x > 10 && x < 66 && z > -2 && z < 50) {
+  // Carve a hillside gully for the A5 mountain stream (deep & wide enough that the 5 m terrain grid never pokes through).
+  if (x > 14 && x < 70 && z > -4 && z < 44) {
     const st = streamInfoAt(x, z);
-    const bankOuter = st.halfW + 3.4;
+    const bankOuter = st.halfW + 7.5;
     if (st.dist < bankOuter) {
-      const bed = st.waterY - 0.44;
-      const channel = 1 - smooth(st.halfW * 0.65, bankOuter, st.dist);
-      const endFade = smooth(0, 0.06, st.t) * (1 - smooth(0.92, 1.0, st.t));
+      const bed = st.waterY - 0.95;
+      const channel = 1 - smooth(st.halfW * 1.1, bankOuter, st.dist);
+      const endFade = smooth(0, 0.04, st.t) * (1 - smooth(0.92, 1.0, st.t));
       const w = channel * endFade;
       h = h * (1 - w) + Math.min(h, bed) * w;
     }
