@@ -32,7 +32,7 @@ import { VolShadow, VolumetricLightNode, volumetricFull, type VolUniforms } from
 import { CLOUD_BASE, VolumetricCloudsNode, type CloudSystem } from './clouds';
 import { campfireSmokeMarch, FroxelFogNode, type FroxelUniforms, type TerrainShadowMap } from './froxels';
 import { TERRAIN_HALF, TERRAIN_SIZE } from './terrain-lod';
-import type { ExtraLights } from './lights-e';
+import { RestirDiNode, type ExtraLights } from './lights-e';
 import { evalInteriorVolumeTsl, ScreenSpaceGiNode, type GiSystem } from './gi';
 import { buildBatchHDebugNode, SoftwareVrsNode, type BatchHSystem } from './perf-h';
 import {
@@ -494,6 +494,7 @@ export function buildPost(
   const cloudCostView = view === 'cloud cost';
   const froxelSliceView = view === 'froxel slices';
   const lightCellView = view === 'lights per cell';
+  const restirDebugView = view === 'ReSTIR reservoirs';
   const sssSamplesView = view === 'SSS samples';
   const giSourceView = view === 'GI source';
   const giVolumesView = view === 'GI volumes';
@@ -518,11 +519,12 @@ export function buildPost(
   const taaOn = s.aa === 'TAA' && !taauOn;
   const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
   const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
-  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView && !cocTilesView && !baseDetailView && !upscaleAnalysisView && !taaRejectionView && !albedoView && !roughView && !velView) || view === 'AO only';
+  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !restirDebugView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView && !cocTilesView && !baseDetailView && !upscaleAnalysisView && !taaRejectionView && !albedoView && !roughView && !velView) || view === 'AO only';
   const giOn = !!batchE?.gi && ((s.giMode !== 'off' && final) || giSourceView || giVolumesView);
   const vrsOn = !!batchE?.batchH && ((!!s.softwareVrs && final) || vrsRateView);
   const motionOn = !!s.motionBlur && final;
-  const extraLightsOn = !!batchE && ((s.festoonLights !== 'off' || !!s.areaLights) && final || lightCellView);
+  const restirOn = !!batchE && ((s.festoonLights === 'ReSTIR DI' && final) || restirDebugView);
+  const extraLightsOn = !!batchE && ((s.festoonLights !== 'off' || !!s.areaLights) && final || lightCellView || restirDebugView);
   const needNormal = aoOn || ssrOn || giOn || view === 'normals' || roughView || extraLightsOn;
   const needVelocity = taaOn || taauOn || motionOn || taaRejectionView || velView;
   const volOn = !!s.volumetric && final;
@@ -627,8 +629,9 @@ export function buildPost(
   if (view === 'wireframe') scenePass.overrideMaterial = own(new THREE.MeshBasicNodeMaterial({ color: 0x9fe8ff, wireframe: true }));
 
   const depthOf = (): N => (prePass ?? scenePass).getTextureNode('depth');
-  // Raw prePass depth texture (no PassNode.updateBefore hook) so depth-0 passes run completely flat before RenderPipeline!
+  // Raw prePass depth & normal textures (no PassNode.updateBefore hook) so depth-0 passes run completely flat before RenderPipeline!
   const flatPreDepth: N = prePass ? texture(prePass.renderTarget.depthTexture!) : null;
+  const flatPreNormal: N = prePass && needNormal ? texture(prePass.renderTarget.texture) : null;
   const normal = needNormal ? prePass!.getTextureNode('output') as N : null;
   const vel = needVelocity ? scenePass.getTextureNode('velocity') as N : null;
   const sceneColor: N = scenePass.getTextureNode('output');
@@ -804,10 +807,22 @@ export function buildPost(
     })();
   }
 
-  // ---- E6 (Pavilion & Neon Area Lights) + E7 (Clustered / Stochastic Festoon String Lights)
+  // ---- E6 (Pavilion & Neon Area Lights) + E7 (Clustered / Stochastic / ReSTIR DI Festoon String Lights)
+  let restirNode: RestirDiNode | null = null;
+  if (restirOn && batchE) {
+    restirNode = own(new RestirDiNode(
+      batchE.extraLights,
+      flatPreDepth ?? depthOf(),
+      flatPreNormal ?? normal!,
+      uProjInv, uCamWorld, uCamPos, uUnderWater,
+      restirDebugView,
+      !!(flatPreDepth && flatPreNormal),
+    ));
+  }
   if (extraLightsOn && batchE) {
     const c = color;
-    color = Fn(() => {
+    const rNode = restirNode as N;
+    color = restirDebugView && rNode ? vec4(rNode.rgb, 1.0) : Fn(() => {
       const d0 = depthOf().r.toVar();
       const isSky = d0.greaterThanEqual(0.9995);
       const vp0 = getViewPosition(screenUV, select(isSky, float(0.9999), d0), uProjInv).toVar();
@@ -817,9 +832,10 @@ export function buildPost(
       const viewDir = normalize(uCamPos.sub(wp0));
       // Approximate diffuse reflectance from lit frame so extra lights tint stonework & cobbles naturally
       const approxAlb = clamp(c.rgb.mul(0.85).add(vec3(0.22)), 0.18, 0.92);
-      const extra = batchE.extraLights.evalLights({
+      const extraBase = batchE.extraLights.evalLights({
         wp: wp0, worldN, viewDir, albedo: approxAlb, screenUv: screenUV, time: uTime, cellDebug: lightCellView,
       });
+      const extra: N = rNode ? extraBase.add(rNode.rgb.mul(approxAlb)) : extraBase;
       if (lightCellView) return vec4(mix(c.rgb.mul(0.35), extra as N, 0.72) as N, 1.0);
       return select(isSky, c, vec4(c.rgb.add(extra.mul(float(1.0).sub(uUnderWater))), c.a));
     })();
@@ -1479,6 +1495,7 @@ export function buildPost(
       if (volNode) volNode.history.prevViewProj.value.copy(first ? viewProj : lastViewProj);
       if (ssrRefinedNode?.history) ssrRefinedNode.history.prevViewProj.value.copy(first ? viewProj : lastViewProj);
       if (cloudsNode) cloudsNode.prevViewProj.value.copy(first ? viewProj : lastViewProj);
+      if (restirNode) restirNode.prevViewProj.value.copy(first ? viewProj : lastViewProj);
       lastViewProj.copy(viewProj);
       first = false;
       const uw = f.underwater ?? 0;
@@ -1527,6 +1544,7 @@ export function buildPost(
           contactNode?.render(renderer);
           cloudsNode?.render(renderer);
           godRaysNode?.render(renderer);
+          restirNode?.render(renderer);
         }
         pipeline.render();
       } finally {

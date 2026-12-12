@@ -10,15 +10,15 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  clamp, dot, float, floor, Fn, fract, If, length, max, min, mix, normalize, pow, reflect, select, sin, smoothstep,
-  sqrt, texture, uniform, vec2, vec3, vec4,
+  abs, clamp, context, cos, dot, float, floor, Fn, fract, getViewPosition, If, length, Loop, max, min, mix, normalize,
+  pow, reflect, screenUV, select, sin, smoothstep, sqrt, texture, uniform, vec2, vec3, vec4,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { PLAZA_HALF, PLAZA_TOP } from './world';
 
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-export type FestoonMode = 'clustered' | 'stochastic' | 'off';
+export type FestoonMode = 'ReSTIR DI' | 'clustered' | 'stochastic' | 'off';
 
 const TILE_X = 16;
 const TILE_Y = 9;
@@ -287,15 +287,16 @@ export function buildExtraLights(scene: THREE.Scene): ExtraLights {
       const festoonActive = opts.festoon !== 'off';
       group.visible = festoonActive;
       bulbMat.emissiveIntensity = (2.5 + 22.0 * lit);
-      uFestoonMode.value = opts.festoon === 'clustered' ? 1 : opts.festoon === 'stochastic' ? 2 : 0;
+      uFestoonMode.value = opts.festoon === 'ReSTIR DI' ? 3 : opts.festoon === 'clustered' ? 1 : opts.festoon === 'stochastic' ? 2 : 0;
       uFestoonOn.value = festoonActive ? (0.18 + 0.82 * lit) : 0;
       uAreaOn.value = opts.areaLights ? 1 : 0;
       uSphereNewton.value = opts.sphereNewton ? 1 : 0;
-      if (festoonActive && lit > 0.01) updateClusters(camera);
+      if (festoonActive && opts.festoon !== 'ReSTIR DI' && lit > 0.01) updateClusters(camera);
     },
     evalLights({ wp, worldN, viewDir, albedo, screenUv, time, cellDebug }) {
       return Fn(() => {
         const addLight = vec3(0.0).toVar();
+        addLight.assign(vec3(0.0));
         const Nn = normalize(worldN).toVar();
         const V = normalize(viewDir).toVar();
         const R = reflect(V.negate(), Nn).toVar();
@@ -317,8 +318,8 @@ export function buildExtraLights(scene: THREE.Scene): ExtraLights {
           return mix(heat, vec3(1.0), grid.mul(0.35));
         }
 
-        // ---- E7: Clustered (4 bulbs/tile) or Stochastic (weighted reservoir 1 bulb) Festoon Illumination
-        If(uFestoonMode.greaterThan(0.5).and(uFestoonOn.greaterThan(0.01)), () => {
+        // ---- E7: Clustered (4 bulbs/tile) or Stochastic (1 bulb) Festoon Illumination (ReSTIR DI is evaluated in RestirDiNode)
+        If(uFestoonMode.greaterThan(0.5).and(uFestoonMode.lessThan(2.5)).and(uFestoonOn.greaterThan(0.01)), () => {
           const idxUv = vec2(screenUv.x, screenUv.y.mul(0.5));
           const rawIdx = texture(tileTex, idxUv).level(float(0)).mul(255.0).toVar();
 
@@ -416,4 +417,328 @@ export function buildExtraLights(scene: THREE.Scene): ExtraLights {
       tileTex.dispose();
     },
   };
+}
+
+// =========================================================================
+// v1.2.0: ReSTIR DI (Bitterli et al. SIGGRAPH 2020) — Spatiotemporal Reservoir Resampling
+// Half-res depth-0 pass: Pass 1 = 8-candidate RIS + temporal reuse; Pass 2 = 4-neighbor bilateral spatial reuse + 1-light shade.
+// =========================================================================
+
+let restirState: N;
+const restirQuad = new THREE.QuadMesh(new THREE.NodeMaterial());
+
+export class RestirDiNode extends THREE.TempNode {
+  static get type(): string { return 'RestirDiNode'; }
+  public readonly prevViewProj = uniform(new THREE.Matrix4());
+  private readonly rtResA: THREE.RenderTarget;
+  private readonly rtResB: THREE.RenderTarget;
+  private readonly rtOut: THREE.RenderTarget;
+  private readonly matTempA = new THREE.NodeMaterial();
+  private readonly matTempB = new THREE.NodeMaterial();
+  private readonly matSpatA = new THREE.NodeMaterial();
+  private readonly matSpatB = new THREE.NodeMaterial();
+  private readonly uTexel = uniform(new THREE.Vector2(1 / 640, 1 / 360));
+  private readonly uFrame = uniform(0);
+  private readonly uHasHistory = uniform(0);
+  private readonly size = new THREE.Vector2();
+  private lastW = 0;
+  private lastH = 0;
+  private ping = 0;
+  private frameIdx = 0;
+  private built = false;
+
+  constructor(
+    private readonly lights: ExtraLights,
+    private readonly depthTex: N,
+    private readonly normalTex: N,
+    private readonly uProjInv: N,
+    private readonly uCamWorld: N,
+    private readonly uCamPos: N,
+    private readonly uUnderWater: N,
+    private readonly debugView = false,
+    private readonly depthZero = false,
+  ) {
+    super('vec4');
+    const makeResRt = (name: string) => {
+      const r = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+      r.texture.minFilter = r.texture.magFilter = THREE.NearestFilter;
+      r.texture.generateMipmaps = false;
+      r.texture.name = name;
+      return r;
+    };
+    this.rtResA = makeResRt('ReSTIR DI reservoir A');
+    this.rtResB = makeResRt('ReSTIR DI reservoir B');
+    this.rtOut = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+    this.rtOut.texture.minFilter = this.rtOut.texture.magFilter = THREE.LinearFilter;
+    this.rtOut.texture.generateMipmaps = false;
+    this.rtOut.texture.name = 'ReSTIR DI shaded';
+    this.updateBeforeType = depthZero ? THREE.NodeUpdateType.NONE : THREE.NodeUpdateType.FRAME;
+    if (depthZero) this.buildMaterials();
+  }
+
+  reset(): void {
+    this.uHasHistory.value = 0;
+  }
+
+  render(renderer: THREE.Renderer): void {
+    if (!this.built) this.buildMaterials();
+    restirState = THREE.RendererUtils.resetRendererState(renderer, restirState);
+    renderer.getDrawingBufferSize(this.size);
+    const w = Math.max(1, Math.round(this.size.x * 0.5));
+    const h = Math.max(1, Math.round(this.size.y * 0.5));
+    if (w !== this.lastW || h !== this.lastH) {
+      this.lastW = w;
+      this.lastH = h;
+      this.rtResA.setSize(w, h);
+      this.rtResB.setSize(w, h);
+      this.rtOut.setSize(w, h);
+      this.uHasHistory.value = 0;
+    }
+    this.uTexel.value.set(1 / w, 1 / h);
+    this.frameIdx = (this.frameIdx + 1) & 1023;
+    this.uFrame.value = this.frameIdx;
+
+    renderer.autoClear = false;
+    if (this.ping === 0) {
+      restirQuad.material = this.matTempA;
+      renderer.setRenderTarget(this.rtResA);
+      restirQuad.render(renderer);
+      restirQuad.material = this.matSpatA;
+      renderer.setRenderTarget(this.rtOut);
+      restirQuad.render(renderer);
+    } else {
+      restirQuad.material = this.matTempB;
+      renderer.setRenderTarget(this.rtResB);
+      restirQuad.render(renderer);
+      restirQuad.material = this.matSpatB;
+      renderer.setRenderTarget(this.rtOut);
+      restirQuad.render(renderer);
+    }
+    this.ping = 1 - this.ping;
+    this.uHasHistory.value = 1;
+    THREE.RendererUtils.restoreRendererState(renderer, restirState);
+  }
+
+  updateBefore(frame: THREE.NodeFrame): undefined {
+    if (!this.depthZero) this.render(frame.renderer as THREE.Renderer);
+    return undefined;
+  }
+
+  private buildMaterials(shared?: N): void {
+    this.built = true;
+    const bulbTex = this.lights.bulbTex;
+    const nLights = Math.max(1, this.lights.bulbCount);
+    const uFestoonOn = this.lights.uFestoonOn;
+    const uSphereNewton = this.lights.uSphereNewton;
+
+    /** Fast deterministic float hash in [0, 1) (WGSL + GLSL safe). */
+    const rng = (seed: N) => fract(sin(seed).mul(43758.5453));
+
+    /** Evaluate ReSTIR target PDF p_hat(y) = luminance(col * ndl * att) for bulb index `idxF`. */
+    const evalPhat = (wp: N, Nn: N, idxF: N): N => {
+      const pHat = float(0.0).toVar();
+      pHat.assign(float(0.0));
+      If(idxF.greaterThanEqual(0.0).and(idxF.lessThan(nLights - 0.5)), () => {
+        const bu = idxF.add(0.5).div(MAX_BULBS);
+        const bPosR = texture(bulbTex, vec2(bu, float(0.25))).level(float(0));
+        const bCol = texture(bulbTex, vec2(bu, float(0.75))).level(float(0)).rgb;
+        const toL = bPosR.xyz.sub(wp).toVar();
+        const d = length(toL).toVar();
+        const rad = bPosR.w;
+        If(d.lessThan(rad), () => {
+          const L = toL.div(max(d, 1e-4));
+          const ndl = max(dot(Nn, L), 0.0);
+          const att = pow(clamp(float(1.0).sub(d.div(rad)), 0.0, 1.0), 2.0).div(d.mul(d).mul(0.25).add(0.65));
+          const lum = dot(bCol, vec3(0.2126, 0.7152, 0.0722));
+          pHat.assign(lum.mul(ndl.add(0.08)).mul(att));
+        });
+      });
+      return pHat;
+    };
+
+    const makeTempPass = (prevRt: THREE.RenderTarget) => Fn(() => {
+      const p0 = screenUV.toVar();
+      const d0 = this.depthTex.sample(p0).r.toVar();
+      const nView: N = this.normalTex.sample(p0).level(float(0)).rgb.toVar();
+      const isSky = d0.greaterThanEqual(0.9995);
+      const vp0 = getViewPosition(p0, select(isSky, float(0.9999), d0), this.uProjInv).toVar();
+      const z0 = vp0.z.negate().toVar();
+      const wp0 = this.uCamWorld.mul(vec4(vp0, 1.0)).xyz.toVar();
+      const nViewNorm: N = normalize(nView.add(vec3(0, 0, 1e-4)));
+      const worldN = normalize(this.uCamWorld.mul(vec4(nViewNorm, 0.0)).xyz).toVar();
+
+      const ySel = float(-1.0).toVar();
+      const wSum = float(0.0).toVar();
+      const mCnt = float(0.0).toVar();
+      const yPhat = float(0.0).toVar();
+      const outW = float(0.0).toVar();
+
+      const inPlaza = length(wp0.sub(vec3(0.0, 1.5, 0.0))).lessThan(36.0);
+      If(isSky.not().and(inPlaza).and(uFestoonOn.greaterThan(0.01)).and(this.uUnderWater.lessThan(0.5)), () => {
+        const baseSeed = dot(floor(p0.div(this.uTexel)), vec2(12.9898, 78.233)).add(this.uFrame.mul(1.6180339)).toVar();
+
+        // 1. Initial RIS: stream M = 8 uniform candidates from all 96 festoon bulbs
+        Loop(8, ({ i }) => {
+          const s = baseSeed.add(float(i).mul(19.31));
+          const cand = floor(rng(s).mul(nLights)).toVar();
+          const ph = evalPhat(wp0, worldN, cand).toVar();
+          const w = ph.mul(nLights).toVar();
+          wSum.addAssign(w);
+          mCnt.addAssign(1.0);
+          const u = rng(s.add(7.13));
+          If(w.greaterThan(0.0).and(u.mul(wSum).lessThan(w)), () => {
+            ySel.assign(cand);
+            yPhat.assign(ph);
+          });
+        });
+
+        // 2. Temporal Reuse: reproject into previous frame's reservoir buffer (clamped M <= 20)
+        If(this.uHasHistory.greaterThan(0.5), () => {
+          const prevClip = this.prevViewProj.mul(vec4(wp0, 1.0));
+          const invW = float(1.0).div(max(abs(prevClip.w), 1e-3));
+          const prevUv = vec2(prevClip.x.mul(invW).mul(0.5).add(0.5), float(0.5).sub(prevClip.y.mul(invW).mul(0.5))).toVar();
+          const inSc = prevClip.w.greaterThan(0.05)
+            .and(prevUv.x.greaterThan(0.004)).and(prevUv.x.lessThan(0.996))
+            .and(prevUv.y.greaterThan(0.004)).and(prevUv.y.lessThan(0.996));
+          If(inSc, () => {
+            const pRes = texture(prevRt.texture, prevUv).level(float(0)).toVar();
+            const zDiff = abs(pRes.a.sub(z0)).div(max(z0, 0.25));
+            If(zDiff.lessThan(0.08).and(pRes.r.greaterThanEqual(0.0)).and(pRes.b.greaterThan(0.5)), () => {
+              const mPrev = min(pRes.b, float(20.0));
+              const phPrev = evalPhat(wp0, worldN, pRes.r).toVar();
+              const wPrev = phPrev.mul(pRes.g).mul(mPrev).toVar();
+              wSum.addAssign(wPrev);
+              mCnt.addAssign(mPrev);
+              const uT = rng(baseSeed.add(173.7));
+              If(wPrev.greaterThan(0.0).and(uT.mul(wSum).lessThan(wPrev)), () => {
+                ySel.assign(pRes.r);
+                yPhat.assign(phPrev);
+              });
+            });
+          });
+        });
+
+        outW.assign(select(yPhat.greaterThan(1e-5), clamp(wSum.div(max(mCnt.mul(yPhat), 1e-4)), 0.0, 14.0), float(0.0)));
+      });
+
+      return vec4(ySel, outW, min(mCnt, float(24.0)), z0);
+    })();
+
+    const makeSpatialPass = (curRt: THREE.RenderTarget) => Fn(() => {
+      const p0 = screenUV.toVar();
+      const d0 = this.depthTex.sample(p0).r.toVar();
+      const nView: N = normalize(this.normalTex.sample(p0).level(float(0)).rgb.add(vec3(0, 0, 1e-4))).toVar();
+      const isSky = d0.greaterThanEqual(0.9995);
+      const vp0 = getViewPosition(p0, select(isSky, float(0.9999), d0), this.uProjInv).toVar();
+      const z0 = vp0.z.negate().toVar();
+      const wp0 = this.uCamWorld.mul(vec4(vp0, 1.0)).xyz.toVar();
+      const worldN = normalize(this.uCamWorld.mul(vec4(nView, 0.0)).xyz).toVar();
+      const V = normalize(this.uCamPos.sub(wp0)).toVar();
+      const R = reflect(V.negate(), worldN).toVar();
+
+      const outCol = vec3(0.0).toVar();
+      const cur = texture(curRt.texture, p0).level(float(0)).toVar();
+      const yBest = cur.r.toVar();
+      const ph0 = evalPhat(wp0, worldN, yBest).toVar();
+      const wSum = ph0.mul(cur.g).mul(cur.b).toVar();
+      const mTot = cur.b.toVar();
+      const yBestPh = ph0.toVar();
+
+      const inPlaza = length(wp0.sub(vec3(0.0, 1.5, 0.0))).lessThan(36.0);
+      If(isSky.not().and(inPlaza).and(uFestoonOn.greaterThan(0.01)).and(this.uUnderWater.lessThan(0.5)), () => {
+        const baseSeed = dot(floor(p0.div(this.uTexel)), vec2(37.719, 91.137)).add(this.uFrame.mul(2.71828)).toVar();
+        const rotAng = rng(baseSeed).mul(6.2831853).toVar();
+        const ca = cos(rotAng).toVar(), sa = sin(rotAng).toVar();
+
+        // 4 bilateral spatial neighbors in a rotating 12 px disk (depth + normal similarity rejects silhouette bleed)
+        const offsets: [number, number][] = [[1.0, 0.0], [-0.5, 0.866], [-0.5, -0.866], [0.35, 0.45]];
+        for (let k = 0; k < offsets.length; k++) {
+          const [ox, oy] = offsets[k];
+          const radPx = k === 3 ? 5.5 : 11.5;
+          const rx = float(ox).mul(ca).sub(float(oy).mul(sa)).mul(radPx);
+          const ry = float(ox).mul(sa).add(float(oy).mul(ca)).mul(radPx);
+          const nUv = clamp(p0.add(vec2(rx.mul(this.uTexel.x), ry.mul(this.uTexel.y))), vec2(0.002), vec2(0.998)).toVar();
+          const nRes = texture(curRt.texture, nUv).level(float(0)).toVar();
+          const nNrm = normalize(this.normalTex.sample(nUv).level(float(0)).rgb.add(vec3(0, 0, 1e-4)));
+          const zDiff = abs(nRes.a.sub(z0)).div(max(z0, 0.25));
+          const nSim = dot(nView, nNrm);
+          If(zDiff.lessThan(0.08).and(nSim.greaterThan(0.78)).and(nRes.r.greaterThanEqual(0.0)).and(nRes.b.greaterThan(0.5)), () => {
+            const nM = min(nRes.b, float(12.0));
+            const phN = evalPhat(wp0, worldN, nRes.r).toVar();
+            const wN = phN.mul(nRes.g).mul(nM).toVar();
+            wSum.addAssign(wN);
+            mTot.addAssign(nM);
+            const uS = rng(baseSeed.add(float(k + 1).mul(29.7)));
+            If(wN.greaterThan(0.0).and(uS.mul(wSum).lessThan(wN)), () => {
+              yBest.assign(nRes.r);
+              yBestPh.assign(phN);
+            });
+          });
+        }
+
+        const Wfinal = select(yBestPh.greaterThan(1e-5), clamp(wSum.div(max(mTot.mul(yBestPh), 1e-4)), 0.0, 14.0), float(0.0)).toVar();
+        If(yBest.greaterThanEqual(0.0).and(Wfinal.greaterThan(0.0)), () => {
+          const bu = yBest.add(0.5).div(MAX_BULBS);
+          const bPosR = texture(bulbTex, vec2(bu, float(0.25))).level(float(0));
+          const bCol = texture(bulbTex, vec2(bu, float(0.75))).level(float(0)).rgb;
+          const toL = bPosR.xyz.sub(wp0).toVar();
+          const d = length(toL).toVar();
+          const rad = bPosR.w;
+          If(d.lessThan(rad), () => {
+            const L = toL.div(max(d, 1e-4));
+            const ndl = max(dot(worldN, L), 0.0);
+            const att = pow(clamp(float(1.0).sub(d.div(rad)), 0.0, 1.0), 2.0).div(d.mul(d).mul(0.25).add(0.65));
+            const closest = toL.sub(R.mul(dot(toL, R)));
+            const repL = normalize(toL.sub(closest.mul(min(float(1.0), float(0.14).div(max(length(closest), 1e-4))))));
+            const H = normalize(select(uSphereNewton.greaterThan(0.5), repL, L).add(V));
+            const spec = min(pow(max(dot(worldN, H), 0.0), 36.0).mul(0.24), float(0.35));
+            // Unbiased ReSTIR sums all 96 bulbs (vs 4-bulb tile cap in clustered); 0.62 matches warm physical string-light exposure.
+            outCol.assign(bCol.mul(ndl.add(spec)).mul(att).mul(Wfinal).mul(uFestoonOn).mul(0.62));
+          });
+        });
+      });
+
+      if (this.debugView) {
+        // Show → ReSTIR reservoirs: hue encodes chosen bulb ID (0..95), brightness encodes effective spatiotemporal M!
+        const hue = fract(yBest.mul(0.61803399));
+        const rgbId = clamp(vec3(
+          abs(hue.mul(6.0).sub(3.0)).sub(1.0),
+          float(2.0).sub(abs(hue.mul(6.0).sub(2.0))),
+          float(2.0).sub(abs(hue.mul(6.0).sub(4.0))),
+        ), 0.0, 1.0);
+        const conv = clamp(mTot.div(24.0), 0.15, 1.0);
+        const active = isSky.not().and(yBest.greaterThanEqual(0.0));
+        return vec4(select(active, rgbId.mul(conv), vec3(0.04, 0.06, 0.10)), 1.0);
+      }
+
+      return vec4(clamp(outCol, vec3(0.0), vec3(12.0)), clamp(mTot.div(24.0), 0.0, 1.0));
+    })();
+
+    for (const [m, node] of [
+      [this.matTempA, makeTempPass(this.rtResB)],
+      [this.matTempB, makeTempPass(this.rtResA)],
+      [this.matSpatA, makeSpatialPass(this.rtResA)],
+      [this.matSpatB, makeSpatialPass(this.rtResB)],
+    ] as const) {
+      if (shared) m.contextNode = shared;
+      m.fragmentNode = node;
+      m.needsUpdate = true;
+    }
+  }
+
+  setup(builder: THREE.NodeBuilder): N {
+    if (!this.built) this.buildMaterials(context((builder as N).getSharedContext()));
+    return texture(this.rtOut.texture, screenUV);
+  }
+
+  dispose(): void {
+    this.rtResA.dispose();
+    this.rtResB.dispose();
+    this.rtOut.dispose();
+    this.matTempA.dispose();
+    this.matTempB.dispose();
+    this.matSpatA.dispose();
+    this.matSpatB.dispose();
+    super.dispose();
+  }
 }

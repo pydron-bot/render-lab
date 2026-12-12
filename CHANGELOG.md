@@ -4,6 +4,14 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.2.0 — 2026-12-11
+ReSTIR DI Spatiotemporal Reservoir Resampling (`src/lights-e.ts`, `src/post.ts`, `src/features.ts`):
+- **`RestirDiNode` (`src/lights-e.ts`, `src/post.ts`):** implemented Bitterli et al. (SIGGRAPH 2020) **ReSTIR DI** for the 96-bulb plaza festoon array (`Festoon lights → ReSTIR DI`, default on `Ultra`):
+  - **Pass 1 (Initial RIS + Temporal Reuse):** streams 8 uniform random light candidates per half-res pixel via weighted reservoir sampling against target PDF $\hat{p}(y)$, then reprojects into the previous frame's reservoir buffer (`RGBA16F`, `NearestFilter`, depth-similarity validated, `M ≤ 20`).
+  - **Pass 2 (Bilateral Spatial Reuse + 1-Sample Final Shading):** combines 4 jittered neighbors in a rotating 12 px disk guarded by depth & normal similarity (`dot(N, N_n) > 0.78`), then evaluates a single winning light per pixel with Decima `N·H Newton` specular polish.
+  - Runs sequentially at nesting depth `0` in `post.render()` right after `prePass` (iPadOS WebGPU safe + full WebGL 2 fallback parity).
+- **`Show → ReSTIR reservoirs` debug view (`src/lights-e.ts`, `src/post.ts`, `src/features.ts`):** color-codes each pixel's chosen reservoir bulb ID (`0..95`) modulated by spatiotemporal convergence `M / 24`.
+
 ## 1.1.8 — 2026-12-11
 Seamless 3-Tier Terrain Virtual Texture Clipmap & Non-TAA Foliage Polish (`src/terrain-vt.ts`, `src/surface.ts`, `src/trees.ts`, `src/main.ts`):
 - **3-Tier `2048×1024` VT Clipmap Atlas (`src/terrain-vt.ts`):** upgraded Terrain Virtual Texturing from 48 isotropic pages + `256×256` fallback (`5.47 m/texel`, 41× cliff) to **96 forward-biased `16 m` Near pages** (`0.13 m/texel`, deprioritizing deep submerged lakebed so visible land ahead gets ~2× reach), a **`512×512` rolling `320 m` Mid-Range clipmap** (`0.625 m/texel` — 9× sharper, rebaked lazily only when the camera moves `>= 32 m`), and a **`512×512` whole-valley Far fallback** (`2.73 m/texel`, 2× sharper) all inside one 8 MB atlas.
