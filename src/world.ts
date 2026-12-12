@@ -439,7 +439,7 @@ export function buildWorld(): World {
   attachRockSurface(stream.rocks.material as THREE.MeshStandardNodeMaterial, pbr, surface);
   // Legacy flat planar water (kept selectable as Water → flat planar).
   const water = new WaterMesh(new THREE.PlaneGeometry(420, 360), {
-    waterNormals: wn, sunDirection: new THREE.Vector3(), sunColor: 0xffffff, waterColor: 0x0c2b33, distortionScale: 2.2,
+    waterNormals: wn, sunDirection: new THREE.Vector3(), sunColor: 0xffffff, waterColor: 0x0c2b33, distortionScale: 2.2, resolutionScale: 0.35,
   });
   water.material.fog = false;
   water.rotation.x = -Math.PI / 2;

@@ -170,6 +170,8 @@ scene.add(grass.group);
 world.notInMirror.push(grass.group);
 world.textures.push(...forest.textures);
 const mud = buildMud(renderer, scene, camera, controls);
+world.notInMirror.push(mud.mesh, mud.wheel);
+world.crestWater.setMirrorLowLod(() => forest.enterMirrorLowLod());
 // ---- Click-to-orbit around the exact 3D surface point under the cursor (zero snap on click, silky damped inertia).
 // Registered after buildMud so mud's capture-phase pointerdown disables controls first when painting mud tracks.
 const pickRay = new THREE.Raycaster();

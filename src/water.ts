@@ -327,6 +327,8 @@ export interface CrestWater {
   addCausticsTo(material: THREE.NodeMaterial): void;
   /** Step the 4 wave cascades and optional geometric caustics (call once per frame in `pre`). */
   update(renderer: THREE.WebGPURenderer, camera: THREE.Camera, time: number, wind: number, rain: number, sunDir: THREE.Vector3, sunColor: THREE.Color, night: number): void;
+  /** Register an optional low-LOD swap callback run strictly during the planar mirror draw. */
+  setMirrorLowLod(fn: (() => () => void) | null): void;
   /** Free unused reflector mirror targets. */
   pruneMirrors(): void;
   dispose(): void;
@@ -553,19 +555,59 @@ export function buildCrestWater(
   material.blendDstAlpha = THREE.OneMinusSrcAlphaFactor;
 
   const waterNormals = texture(waterNormalsTex);
-  const mirrorSampler = reflector({ resolutionScale: 0.5 });
+  // Lower 0.35× mirror resolution (2× fewer shaded pixels — indistinguishable through rippling Gerstner waves)
+  // + adaptive half-rate cadence (skips alternating mirror renders when camera/sun motion is gentle).
+  const mirrorSampler = reflector({ resolutionScale: 0.35 });
   const mirrorBase = mirrorSampler.reflector as unknown as {
     renderTargets: Map<unknown, THREE.RenderTarget>;
+    getVirtualCamera(cam: THREE.Camera): THREE.Camera;
     getRenderTarget(cam: unknown): THREE.RenderTarget;
+    updateBefore(frame: THREE.NodeFrame): unknown;
+    textureNode: { value: THREE.Texture };
     __rlUse?: Map<unknown, number>;
     __rlFrame?: number;
   };
+  let mirrorForceNext = true;
+  let mirrorTick = 0;
+  const lastMirrorCamPos = new THREE.Vector3(1e9, 1e9, 1e9);
+  const lastMirrorCamQuat = new THREE.Quaternion();
+  const lastMirrorSun = new THREE.Vector3(1e9, 1e9, 1e9);
+  const mirrorBufSize = new THREE.Vector2();
+  let lastMirrorW = 0, lastMirrorH = 0;
   if (!mirrorBase.__rlUse) {
     mirrorBase.__rlUse = new Map();
     const origGet = mirrorBase.getRenderTarget.bind(mirrorBase);
     mirrorBase.getRenderTarget = (cam: unknown) => {
       mirrorBase.__rlUse!.set(cam, mirrorBase.__rlFrame ?? 0);
       return origGet(cam);
+    };
+    const origUpdateBefore = mirrorBase.updateBefore.bind(mirrorBase);
+    mirrorBase.updateBefore = (frame: THREE.NodeFrame) => {
+      const cam = frame.camera;
+      const r = frame.renderer as THREE.WebGPURenderer | null;
+      if (cam && r) {
+        r.getDrawingBufferSize(mirrorBufSize);
+        const resized = mirrorBufSize.x !== lastMirrorW || mirrorBufSize.y !== lastMirrorH;
+        const posMovedSq = cam.position.distanceToSquared(lastMirrorCamPos);
+        const rotDot = Math.abs(cam.quaternion.dot(lastMirrorCamQuat));
+        const fastMove = posMovedSq > 0.04 || rotDot < 0.99985;
+        mirrorTick++;
+        const vCam = mirrorBase.getVirtualCamera(cam);
+        const existingRt = mirrorBase.renderTargets.get(vCam);
+        const canSkip = !mirrorForceNext && !resized && !fastMove && (mirrorTick & 1) === 1
+          && existingRt && existingRt.width > 1 && existingRt.height > 1;
+        if (canSkip) {
+          mirrorBase.__rlUse!.set(vCam, mirrorBase.__rlFrame ?? 0);
+          mirrorBase.textureNode.value = existingRt.texture;
+          return undefined;
+        }
+        lastMirrorW = mirrorBufSize.x;
+        lastMirrorH = mirrorBufSize.y;
+        lastMirrorCamPos.copy(cam.position);
+        lastMirrorCamQuat.copy(cam.quaternion);
+        mirrorForceNext = false;
+      }
+      return origUpdateBefore(frame);
     };
   }
 
@@ -879,14 +921,19 @@ export function buildCrestWater(
   const shown: boolean[] = [];
   const mirrorPrev: boolean[] = [];
   let restoreMirrorShadows: (() => void) | null = null;
+  let mirrorLowLodFn: (() => () => void) | null = null;
+  let restoreMirrorLowLod: (() => void) | null = null;
   mesh.onBeforeRender = () => {
     notInMirror.forEach((m, i) => { shown[i] = m.visible; m.visible = false; });
     inMirrorOnly.forEach((m, i) => { mirrorPrev[i] = m.visible; m.visible = true; });
+    restoreMirrorLowLod = mirrorLowLodFn ? mirrorLowLodFn() : null;
     restoreMirrorShadows = holdShadows(scene);
   };
   mesh.onAfterRender = () => {
     restoreMirrorShadows?.();
     restoreMirrorShadows = null;
+    restoreMirrorLowLod?.();
+    restoreMirrorLowLod = null;
     inMirrorOnly.forEach((m, i) => { m.visible = mirrorPrev[i]; });
     notInMirror.forEach((m, i) => { m.visible = shown[i]; });
   };
@@ -900,6 +947,9 @@ export function buildCrestWater(
     material,
     depthTexture: depthTex,
     causticsTexture: causticsRT.texture,
+    setMirrorLowLod(fn) {
+      mirrorLowLodFn = fn;
+    },
     setCaustics(on) {
       causticsEnabled = on;
       uCausticsOn.value = on ? 1 : 0;
@@ -960,6 +1010,10 @@ export function buildCrestWater(
       uWind.value = wind;
       uRain.value = rain;
       uSunDir.value.copy(sunDir);
+      if (sunDir.distanceToSquared(lastMirrorSun) > 1e-5) {
+        lastMirrorSun.copy(sunDir);
+        mirrorForceNext = true;
+      }
       uSunCol.value.copy(sunColor);
       uNight.value = night;
       uSkyCol.value.setRGB(0.45, 0.62, 0.85).multiplyScalar(1 - 0.85 * night);

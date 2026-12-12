@@ -329,6 +329,8 @@ export interface Forest {
   /** Impostor + leaf textures so mipmap/aniso settings apply to them. */
   textures: THREE.Texture[];
   update(camera: THREE.Camera, opts: ForestOptions): void;
+  /** Swap forest to 2 low-poly solid LOD1 draws during planar water mirror rendering; returns restore callback. */
+  enterMirrorLowLod(): () => void;
   dispose(): void;
 }
 
@@ -638,8 +640,40 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
   let needRebake = false;
   pbr.ready.then(() => { needRebake = true; });
 
+  const savedTreeVis = [false, false, false, false, false, false, false];
+  const restoreMirrorTrees = () => {
+    lod0Meshes[0].mesh.visible = savedTreeVis[0];
+    lod0Meshes[1].mesh.visible = savedTreeVis[1];
+    lod1Meshes[0].mesh.visible = savedTreeVis[2];
+    lod1Meshes[1].mesh.visible = savedTreeVis[3];
+    impMeshes[0].visible = savedTreeVis[4];
+    impMeshes[1].visible = savedTreeVis[5];
+    poolGroup.visible = savedTreeVis[6];
+    occMeshes[0].layers.set(TOPDOWN);
+    occMeshes[1].layers.set(TOPDOWN);
+  };
+
   return {
     group,
+    enterMirrorLowLod() {
+      savedTreeVis[0] = lod0Meshes[0].mesh.visible;
+      savedTreeVis[1] = lod0Meshes[1].mesh.visible;
+      savedTreeVis[2] = lod1Meshes[0].mesh.visible;
+      savedTreeVis[3] = lod1Meshes[1].mesh.visible;
+      savedTreeVis[4] = impMeshes[0].visible;
+      savedTreeVis[5] = impMeshes[1].visible;
+      savedTreeVis[6] = poolGroup.visible;
+      lod0Meshes[0].mesh.visible = false;
+      lod0Meshes[1].mesh.visible = false;
+      lod1Meshes[0].mesh.visible = false;
+      lod1Meshes[1].mesh.visible = false;
+      impMeshes[0].visible = false;
+      impMeshes[1].visible = false;
+      poolGroup.visible = false;
+      occMeshes[0].layers.set(0);
+      occMeshes[1].layers.set(0);
+      return restoreMirrorTrees;
+    },
     materials: [
       lod0Meshes[0].mat, lod0Meshes[1].mat,
       lod1Meshes[0].mat, lod1Meshes[1].mat,
