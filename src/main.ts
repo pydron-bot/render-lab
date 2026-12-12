@@ -12,6 +12,7 @@ import { buildForest, type Season } from './trees';
 import { buildGrass } from './grass';
 import { buildProbe } from './probe';
 import { buildPost, CHAIN_KEYS, type Post } from './post';
+import { CLOUD_PRESETS } from './clouds';
 import type { AtmosphereMode, RayleighSpace, WeatherMode } from './atmosphere';
 import type { FestoonMode } from './lights-e';
 import type { ClothBrdfMode, MultiScatterMode, SpecAaMode, SssMode } from './materials-g';
@@ -442,11 +443,26 @@ function apply(key: string): void {
       world.sky.cloudCoverage.value = s.clouds === 'flat' ? Number(s.cloudCoverage ?? 0.48) * 0.8 : 0;
       lastEnvSun.set(9, 9, 9);
       break;
+    case 'cloudPreset': {
+      const preset = CLOUD_PRESETS[String(v)];
+      if (preset) {
+        Object.assign(s, preset);
+        if (s.clouds === 'flat') world.sky.cloudCoverage.value = preset.cloudCoverage * 0.8;
+        if (typeof ui !== 'undefined') ui.refresh();
+        lastEnvSun.set(9, 9, 9);
+      }
+      (post?.nodes.clouds as { reset?: () => void } | null)?.reset?.();
+      break;
+    }
     case 'cloudCoverage':
       if (s.clouds === 'flat') world.sky.cloudCoverage.value = Number(v) * 0.8;
       (post?.nodes.clouds as { reset?: () => void } | null)?.reset?.();
       break;
     case 'cloudType':
+    case 'cloudDensity':
+    case 'cloudSilver':
+    case 'cloudCirrus':
+    case 'cloudAltitude':
     case 'cloudPhase':
     case 'cloudNoise':
       (post?.nodes.clouds as { reset?: () => void } | null)?.reset?.();
@@ -459,8 +475,9 @@ function apply(key: string): void {
           world.sky.cloudCoverage.value = 0;
           if (post) rebuildPost();
         }
-        camera.position.set(0, 1980, -320);
-        controls.target.set(220, 1940, 480);
+        const flyY = Number(s.cloudAltitude ?? 1350) + 620;
+        camera.position.set(0, flyY, -320);
+        controls.target.set(220, flyY - 40, 480);
         controls.update();
         (post?.nodes.clouds as { reset?: () => void } | null)?.reset?.();
       } else if (!v && wasCloudFly) {
@@ -793,10 +810,11 @@ function frame(): void {
     bench.tick(now);
   } else {
     if (s.cloudFly && moveKeys.size === 0 && !touchPad.active) {
-      // C6: gentle scenic cruise through the sunlit volumetric cloud deck (~1.9–2.1 km altitude).
+      // C6: gentle scenic cruise through the sunlit volumetric cloud deck (tracks active cloud altitude).
       const ang = time * 0.045;
-      camera.position.set(Math.cos(ang) * 420, 1980 + Math.sin(time * 0.12) * 85, Math.sin(ang) * 420);
-      controls.target.set(Math.cos(ang + 0.55) * 640, 1960 + Math.cos(time * 0.09) * 70, Math.sin(ang + 0.55) * 640);
+      const flyBase = Number(s.cloudAltitude ?? 1350) + 620;
+      camera.position.set(Math.cos(ang) * 420, flyBase + Math.sin(time * 0.12) * 85, Math.sin(ang) * 420);
+      controls.target.set(Math.cos(ang + 0.55) * 640, flyBase - 20 + Math.cos(time * 0.09) * 70, Math.sin(ang + 0.55) * 640);
     }
     const useKeyFly = moveKeys.size > 0 && s.boat !== 'WASD steer';
     if (useKeyFly || touchPad.active) {
@@ -1011,6 +1029,10 @@ function frame(): void {
     volumetric: s.clouds === 'volumetric' || s.view === 'cloud cost',
     coverage: world.atmosphere.weather.cloudCoverage,
     type: world.atmosphere.weather.cloudType,
+    density: Number(s.cloudDensity ?? 1.25),
+    silver: Number(s.cloudSilver ?? 1.25),
+    cirrus: Number(s.cloudCirrus ?? 0.45),
+    altitude: Number(s.cloudAltitude ?? 1350),
     phase: String(s.cloudPhase ?? 'Horizon (Nubis)'),
     noise: String(s.cloudNoise ?? 'Alligator (Nubis³)'),
     shadows: !!s.cloudShadows,

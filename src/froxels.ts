@@ -247,8 +247,8 @@ export class FroxelFogNode extends THREE.TempNode {
         const densGlow = float(1.0).sub(res.a);
         return vec4(mix(sliceCol.mul(mix(0.35, 0.85, band)), vec3(1.0), line.mul(0.55)).add(vec3(0.05, 0.65, 0.55).mul(densGlow)), 1.0);
       }
-      // Keep sky pixels clear of excess froxel fog so volumetric clouds & physical sky stay vivid
-      return select(isSky, vec4(res.rgb.mul(0.35), mix(float(1.0), res.a, 0.35)), res);
+      // Keep sky pixels crisp and vivid so deep alpine blue sky & sunlit clouds never get veiled in pale fog
+      return select(isSky, vec4(res.rgb.mul(0.14), mix(float(1.0), res.a, 0.14)), res);
     })();
   }
 

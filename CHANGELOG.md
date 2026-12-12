@@ -4,6 +4,13 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.16.0 — 2026-12-11
+Photorealistic volumetric clouds overhaul, 3-octave multi-scattering, high-altitude cirrus & cloudscape presets (`src/clouds.ts`, `src/features.ts`, `src/main.ts`, `src/post.ts`):
+- **True 3-octave energy-conserving multi-scattering (`src/clouds.ts`):** upgraded from 2-octave `max()` to Hillaire/Nubis³ 3-octave multi-scattering (`Σ aⁿ · e^(−bⁿ τ) · P(cos θ, cⁿ g)`) with properly calibrated physical sun irradiance (×4π HG normalization), a 6-tap sun light cone (including a `1.5 km` cloud-to-cloud macro shadow tap), Nubis Beer-Powder crease sculpting, and sky-matched cool cerulean/slate-blue (midday) & twilight violet-indigo (sunset) shadowed undersides contrasting blazing warm-white / amber-gold sunlit tops.
+- **2-stage cauliflower detail erosion & flat condensation bases (`src/clouds.ts`):** added crisp LCL flat condensation bases, taller anvil-topped cumulus profiles, ~2× optical density solidity, and dual-scale 3D Worley/Alligator erosion (`760 m` medium billows + `280 m` micro-cauliflower edge tufts).
+- **High-altitude `7.5 km` ice-crystal cirrus layer (`src/clouds.ts`):** baked a domain-warped anisotropic `256²` mare's-tail cirrus texture composited behind the 3D cumulus deck (and mirrored in lake/probe reflections), catching crisp white daylight and vibrant rose-gold sunset alpenglow.
+- **New Cloud sky presets & sliders (`src/features.ts`, `src/main.ts`):** added **Cloud sky preset** (`Fair-weather cumulus`, `Dramatic sunset`, `Towering thunderheads`, `Layered stratus`, `Wispy cirrus`, `Custom`) plus real-time **Cloud density / puffiness**, **Silver lining & glow**, **High cirrus wisps**, and **Cloud altitude (m)** sliders.
+
 ## 0.15.3 — 2026-12-11
 Comprehensive feature audit, zero-error preset switching, visual polish & retrospective (`src/main.ts`, `src/materials-g.ts`, `src/features.ts`, `src/ui.ts`, `docs/RETROSPECTIVE.md`, `docs/PLAN.md`):
 - **Zero-error WebGPU preset switching (`src/main.ts`):** added `flushAllRenderObjects()` when `renderer.shadowMap.type` changes or CSM toggles so secondary passes (`water mirror`, `probe`) rebuild fresh WebGPU `BindGroup`s instead of retaining destroyed `ShadowDepthTexture`s (`0` console/GPU validation errors across all 5 presets, all 22 `Show` debug views, all 5 AA modes, DoF, Motion Blur, and WebGL 2).

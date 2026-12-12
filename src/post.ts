@@ -750,7 +750,7 @@ export function buildPost(
       const d = depthOf().r;
       const dScene = sceneDepthTex ? sceneDepthTex.r : d;
       const isSkyAll = d.greaterThanEqual(0.9995).and(dScene.greaterThanEqual(0.9995));
-      const showCloud = isSkyAll.or(uCamPos.y.greaterThan(CLOUD_BASE - 120.0));
+      const showCloud = isSkyAll.or(uCamPos.y.greaterThan(clouds!.uniforms.baseAlt.sub(120.0)));
       const cv = cl.toVar();
       // When underwater, volumetric clouds are ONLY visible inside Snell's refraction window (dir.y > 0.60),
       // never drawn over the Total Internal Reflection liquid ceiling!
