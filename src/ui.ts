@@ -10,6 +10,7 @@ export interface Ui {
   setStats(html: string): void;
   /** Which renderer backend is running (WebGPU, or WebGL 2 as WebGPURenderer's fallback). */
   setBackend(name: string, why: string): void;
+  setActivePreset(name: string): void;
   refresh(): void;
 }
 
@@ -81,6 +82,13 @@ export function buildUi(
       #td-stats:not(.full) .td-more { display: none; }
       #td-stats.full { white-space: normal; }
       #td-toggle .td-label, #td-touch-toggle .td-label { display: none; }
+    }
+    /* Narrow portrait phones (360–440 px): keep all 5 presets + move-pad + settings cleanly on row 1. */
+    @media (max-width: 440px) {
+      #td-bar { gap: 4px; font-size: 11px; }
+      #td-presets { gap: 2px; }
+      #td-presets .td-btn { padding: 4px 5px; }
+      #td-touch-toggle, #td-toggle { padding: 4px 6px; }
     }
     /* Portrait phones: the panel is a sheet over the bottom half. */
     @media (max-width: 760px) {
@@ -234,6 +242,9 @@ export function buildUi(
       backend.textContent = name;
       backend.title = why;
       backend.classList.toggle('gl', name !== 'WebGPU');
+    },
+    setActivePreset(name) {
+      presetBtns.forEach((x) => x.classList.toggle('on', x.textContent === name));
     },
     refresh() { for (const f of refreshers) f(); },
   };

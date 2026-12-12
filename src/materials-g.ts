@@ -303,10 +303,11 @@ export function buildBatchG(
   group.add(swatchMesh);
   csmMaterials.push(swatchMat);
 
-  // White furnace backdrop dome (only visible when White furnace test is ON)
-  const furnaceMat = new THREE.MeshBasicNodeMaterial({ color: 0xffffff, side: THREE.BackSide, depthWrite: false, fog: false });
+  // White furnace studio cyclorama dome centered around the PBR & furnace chart (only visible when White furnace test is ON)
+  const furnaceMat = new THREE.MeshBasicNodeMaterial({ color: 0xf6f6f6, side: THREE.BackSide, fog: false });
   furnaceMat.lights = false;
-  const furnaceDome = new THREE.Mesh(new THREE.SphereGeometry(220, 20, 12), furnaceMat);
+  const furnaceDome = new THREE.Mesh(new THREE.SphereGeometry(14, 28, 16), furnaceMat);
+  furnaceDome.position.set(-7.0, PLAZA_TOP + 1.4, -2.5);
   furnaceDome.visible = false;
   furnaceDome.name = 'G1 white furnace dome';
   group.add(furnaceDome);
@@ -487,20 +488,21 @@ export function buildBatchG(
         const isPupil = inFront.and(r.lessThan(0.22));
         const ang = p.y.atan(p.x);
         const fibers = sin(ang.mul(28.0)).mul(0.5).add(0.5).mul(0.35).add(sin(ang.mul(62.0)).mul(0.15));
-        // Dark limbus ring around outer iris edge + warm hazel-blue iris ring
-        const limbus = smoothstep(0.42, 0.53, r);
-        const irisCol = mix(vec3(0.12, 0.42, 0.48), vec3(0.45, 0.62, 0.36), fibers).mul(float(1.0).sub(limbus.mul(0.75)));
-        const sclera = vec3(0.92, 0.89, 0.86);
-        return vec4(select(isPupil, vec3(0.02), select(isIris, irisCol, sclera)), 1.0);
+        // Dark limbus ring around outer iris edge + vivid emerald-teal iris + sharp dark pupil
+        const limbus = smoothstep(0.42, 0.54, r);
+        const irisCol = mix(vec3(0.06, 0.34, 0.42), vec3(0.22, 0.54, 0.38), fibers).mul(float(1.0).sub(limbus.mul(0.82)));
+        const sclera = vec3(0.94, 0.91, 0.88);
+        return vec4(select(isPupil, vec3(0.01), select(isIris, irisCol, sclera)), 1.0);
       })(),
       emissive: (prev) => Fn(() => {
-        // Iris caustic crescent on opposite side of iris from incoming sun direction
+        // Iris caustic crescent on opposite side of iris from incoming sun direction + crisp corneal catchlight
         const p = normalize(positionGeometry);
         const r = length(p.xy);
-        const inIris = p.z.lessThan(0.0).and(r.greaterThan(0.19)).and(r.lessThan(0.44));
+        const inIris = p.z.lessThan(0.0).and(r.greaterThan(0.20)).and(r.lessThan(0.46));
         const causticAlign = max(dot(normalize(vec2(p.x, p.y)), normalize(vec2(uSunDir.x.negate(), uSunDir.y.negate()))), 0.0);
         const caustic = pow(causticAlign, 3.0).mul(select(inIris, float(1.0), float(0.0)));
-        return prev.add(uSunCol.mul(vec3(0.35, 0.72, 0.68)).mul(caustic).mul(0.75).mul(float(1.0).sub(uNight)));
+        const glint = smoothstep(0.965, 0.995, dot(p, normalize(vec3(0.28, 0.32, -0.90)))).mul(1.8);
+        return prev.add(uSunCol.mul(vec3(0.32, 0.72, 0.68)).mul(caustic).mul(0.72).mul(float(1.0).sub(uNight))).add(vec3(glint));
       })(),
     },
   });
@@ -717,7 +719,7 @@ export function buildBatchG(
         const edgeFade = smoothstep(0.0, 0.18, u.x).mul(float(1.0).sub(smoothstep(0.82, 1.0, u.x)));
         const cov = strands.mul(0.65).add(0.35).mul(tipFade).mul(edgeFade);
         Discard(cov.lessThan(bayer4(screenCoordinate.xy)));
-        const col = prev.rgb.mul(mix(0.45, 1.15, u.y)).mul(mix(0.75, 1.2, strands));
+        const col = prev.rgb.mul(mix(0.70, 1.16, u.y)).mul(mix(0.78, 1.2, strands));
         return vec4(mix(col, vec3(0.22, 0.85, 0.72), uComplexity), 1.0);
       })(),
       emissive: (prev) => Fn(() => {
@@ -730,7 +732,7 @@ export function buildBatchG(
   });
   const cardCore = new THREE.Mesh(coreGeo, coreMat);
   cardCore.position.copy(cardCenter);
-  cardCore.scale.setScalar(0.85);
+  cardCore.scale.setScalar(0.76);
   group.add(cardCore);
   const cardMesh = new THREE.Mesh(cardGeo, cardMat);
   cardMesh.position.copy(cardCenter);

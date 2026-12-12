@@ -4,6 +4,13 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.15.3 — 2026-12-11
+Comprehensive feature audit, zero-error preset switching, visual polish & retrospective (`src/main.ts`, `src/materials-g.ts`, `src/features.ts`, `src/ui.ts`, `docs/RETROSPECTIVE.md`, `docs/PLAN.md`):
+- **Zero-error WebGPU preset switching (`src/main.ts`):** added `flushAllRenderObjects()` when `renderer.shadowMap.type` changes or CSM toggles so secondary passes (`water mirror`, `probe`) rebuild fresh WebGPU `BindGroup`s instead of retaining destroyed `ShadowDepthTexture`s (`0` console/GPU validation errors across all 5 presets, all 22 `Show` debug views, all 5 AA modes, DoF, Motion Blur, and WebGL 2).
+- **White furnace studio backdrop & Batch G polish (`src/materials-g.ts`):** centered a `14 m` white furnace studio cyclorama around the G1 PBR/furnace chart so toggling **White furnace test** wraps the chart cleanly in constant white; sharpened Character Corner eyes with richer irises and corneal catchlights under Burley SSS; smoothed hair-card root shading to eliminate mid-sphere core banding.
+- **Phone preset & narrow portrait HUD polish (`src/features.ts`, `src/ui.ts`, `src/main.ts`):** disabled chromatic aberration (`lens: false`) on `Phone` for crisper horizons and lower mobile GPU cost, tightened narrow portrait phone (`≤ 440 px`) top-bar button spacing so all 5 presets + `🕹` + `☰` + `WebGPU` fit cleanly on row 1, and highlighted URL `?preset=` buttons on initial load.
+- **Retrospective & best practices (`docs/RETROSPECTIVE.md`, `docs/PLAN.md`):** documented what went right, every major root cause & fix from `v0.5.0 → v0.15.3`, and updated WebGPU/TSL engineering guardrails.
+
 ## 0.15.2 — 2026-12-11
 Mobile & touch flight controls (`src/touch-controls.ts`, `src/main.ts`, `src/ui.ts`):
 - **On-screen virtual thumbstick & vertical pad (`src/touch-controls.ts`):** added a frosted-glass bottom-left analog joystick for smooth 360° forward / backward / strafe left / right movement and bottom-right `▲` (up), `▼` (down / dive underwater), and `↺` (reset to plaza) buttons. Multi-touch isolated (`pointerId` + `touch-action: none`) so you can fly with your left thumb while orbiting with your right thumb simultaneously.

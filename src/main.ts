@@ -325,8 +325,16 @@ function tuneShadow(sh: THREE.LightShadow, owner: ShadowOwner): void {
 let csm: CSMShadowNode | null = null;
 let csmSun: THREE.DirectionalLight | null = null;
 let csmTuned = false;
+/** Dispose all cached RenderObjects so WebGPU BindGroups never retain a destroyed ShadowDepthTexture after shadow-type or CSM changes. */
+function flushAllRenderObjects(): void {
+  const all = (renderer as unknown as { _objects?: { _renderObjects?: Set<{ dispose(): void }> } })._objects?._renderObjects;
+  if (!all) return;
+  for (const ro of [...all]) ro.dispose();
+}
+
 function setCsm(on: boolean): void {
   if (on && !csm) {
+    flushAllRenderObjects();
     csmSun = new THREE.DirectionalLight(0xffffff, 3);
     csmSun.castShadow = true;
     csmSun.shadow.mapSize.setScalar(phone ? 1024 : 2048);
@@ -339,6 +347,7 @@ function setCsm(on: boolean): void {
     csmTuned = false; // the cascades' own lights appear on the first frame drawn with it
     world.sun.visible = false;
   } else if (!on && csm) {
+    flushAllRenderObjects();
     for (const n of (csm as unknown as { _shadowNodes: { dispose(): void }[] })._shadowNodes) n.dispose();
     csm.dispose();
     scene.remove(csmSun!, csmSun!.target);
@@ -375,6 +384,7 @@ function apply(key: string): void {
       renderer.shadowMap.enabled = v !== 'off';
       const nextType = v === 'hard' ? THREE.BasicShadowMap : v === 'VSM' ? THREE.VSMShadowMap : THREE.PCFShadowMap;
       if (renderer.shadowMap.type !== nextType) {
+        flushAllRenderObjects();
         renderer.shadowMap.type = nextType;
         if (!suppressPostRebuild && post) rebuildPost();
       }
@@ -630,6 +640,8 @@ const ui = buildUi(s, (key) => {
   save();
 }, () => openDiagnostics(), () => runBenchmark(), () => touchPad.toggle(), touchPad.isVisible());
 ui.setBackend(backendName, backendWhy);
+if (urlPreset && PRESETS[urlPreset]) ui.setActivePreset(urlPreset);
+else if (phone && !localStorage.getItem(STORE)) ui.setActivePreset('Phone');
 
 /** Settings → Diagnostics, or ?diag in the URL: the per-pass timing card and the sweep (diagnostics.ts). */
 let diag: Diagnostics | null = null;

@@ -428,7 +428,7 @@ export const PRESETS: Record<string, Settings> = {
   Phone: { probe: 'sky only', volumetric: false, shadows: 'hard', csm: false, ao: false, lampShadows: 'off', godrays: false, pom: false, pomShadows: false, tilingMode: 'tile hiding', terrainVt: true, terrainLod: 'quadtree LOD', decals: false, detailNormals: false, transmission: false,
     atmosphere: 'physical (Hillaire)', froxelFog: false, campfireSmoke: false, terrainShadows: false, contactShadows: false, areaLights: false, festoonLights: 'off', autoExposure: true,
     sssMode: 'wrap', specAa: 'Kaplanyan curvature', thinFilm: false,
-    grass: 0.25, smoothLod: false, water: 'cheap', waterCaustics: false, boat: 'off', stream: false, wetCaustics: false, ssr: false, dof: false, motionBlur: false, bloom: 'energy-conserving', aa: 'FXAA', renderScale: 0.7, dynRes: true, clouds: 'flat', cloudShadows: false, fog: true },
+    grass: 0.25, smoothLod: false, water: 'cheap', waterCaustics: false, boat: 'off', stream: false, wetCaustics: false, ssr: false, dof: false, motionBlur: false, bloom: 'energy-conserving', lens: false, aa: 'FXAA', renderScale: 0.7, dynRes: true, clouds: 'flat', cloudShadows: false, fog: true },
   Low: { probe: 'sky only', volumetric: false, shadows: 'hard', csm: false, ao: false, lampShadows: 'off', godrays: false, pom: false, pomShadows: false, tilingMode: 'tile hiding', terrainVt: true, terrainLod: 'quadtree LOD', decals: false, detailNormals: false, transmission: false,
     atmosphere: 'Preetham', froxelFog: false, campfireSmoke: false, terrainShadows: false, contactShadows: false, areaLights: false, festoonLights: 'off', autoExposure: false,
     sssMode: 'wrap', specAa: 'off', thinFilm: false,
