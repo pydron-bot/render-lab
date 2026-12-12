@@ -129,8 +129,13 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
         : vec4(1);
     if (leafMap) Discard(isLeaf.and(fSmp.a.lessThan(0.42)));
     const texRgb = select(isLeaf, fSmp.rgb, bRgb);
-    const boost = select(isLeaf, float(1.18), float(1.12));
-    const linCol = clamp(vColBake.mul(texRgb).mul(boost), 0.0, 1.0);
+    // Bake realistic crown ambient occlusion (shaded interior / lower canopy, sunlit upper crown) so distant
+    // impostor trees match LOD0/LOD1 volume & depth instead of looking flat/pale across the lake!
+    const crownGrad = smoothstep(float(centerY - radius * 0.85), float(centerY + radius * 0.72), positionGeometry.y);
+    const skyAo = mix(float(0.76), float(1.04), clamp(normalLocal.y.mul(0.5).add(0.5), 0.0, 1.0));
+    const crownAo = mix(float(0.48), float(1.0), crownGrad).mul(skyAo);
+    const boost = select(isLeaf, float(1.04), float(1.02));
+    const linCol = clamp(vColBake.mul(texRgb).mul(boost).mul(crownAo), 0.0, 1.0);
     // Encode sRGB into the 8-bit atlas so dark spruce needles never lose shadow precision and match LOD0/LOD1 1:1.
     return vec4(linCol.pow(vec3(1.0 / 2.2)), 1);
   })();

@@ -111,6 +111,8 @@ controls.screenSpacePanning = true;
 controls.panSpeed = 1.25;
 controls.zoomToCursor = true;
 controls.autoRotateSpeed = 0.35;
+// Mouse left-drag uses our cursor-raycast pivot orbit below (keeping touch, right-drag pan & zoom-to-cursor on OrbitControls).
+controls.mouseButtons.LEFT = null as unknown as THREE.MOUSE;
 
 // ---- the world
 const world = buildWorld();
@@ -123,6 +125,126 @@ scene.add(grass.group);
 world.notInMirror.push(grass.group);
 world.textures.push(...forest.textures);
 const mud = buildMud(renderer, scene, camera, controls);
+// ---- Click-to-orbit around the exact 3D surface point under the cursor (zero snap on click, silky damped inertia).
+// Registered after buildMud so mud's capture-phase pointerdown disables controls first when painting mud tracks.
+const pickRay = new THREE.Raycaster();
+const pickNdc = new THREE.Vector2();
+const pickPos = new THREE.Vector3();
+const orbitPivot = new THREE.Vector3().copy(HOME_TARGET);
+const orbitOffCam = new THREE.Vector3();
+const orbitOffTgt = new THREE.Vector3();
+const orbitView = new THREE.Vector3();
+const orbitRight = new THREE.Vector3();
+const orbitQYaw = new THREE.Quaternion();
+const orbitQPitch = new THREE.Quaternion();
+const orbitUp = new THREE.Vector3(0, 1, 0);
+// Fast mesh raycast list (plaza, stonework, exhibits, pavilion, rocks, boat — excludes thousands of instanced trees/grass).
+const pickTargets: THREE.Object3D[] = [];
+scene.traverse((o) => {
+  if (!(o as THREE.Mesh).isMesh) return;
+  const n = o.name || '';
+  if (n.includes('tree') || n.includes('grass') || n.includes('impostor') || n.includes('terrain') || n.includes('water') || n.includes('sky') || n.includes('star') || n.includes('particle') || n.includes('flare') || n.includes('cloud') || n.includes('furnace')) return;
+  pickTargets.push(o);
+});
+function pickOrbitPivot(clientX: number, clientY: number, out: THREE.Vector3): THREE.Vector3 {
+  const r = renderer.domElement.getBoundingClientRect();
+  pickNdc.set(((clientX - r.left) / r.width) * 2 - 1, -((clientY - r.top) / r.height) * 2 + 1);
+  pickRay.setFromCamera(pickNdc, camera);
+  const ray = pickRay.ray;
+  let bestT = Infinity;
+  // 1. Check solid plaza, stonework, pavilion, exhibits, boat & rocks
+  const hits = pickRay.intersectObjects(pickTargets, false);
+  for (const h of hits) {
+    if (h.object.visible && h.distance > 0.35 && h.distance < bestT) { bestT = h.distance; break; }
+  }
+  // 2. Analytical raymarch against terrain height + lake water plane (hits any beach, hillside or water in <0.02 ms)
+  const camUnderwater = camera.position.y < WATER_Y;
+  const surfH = (x: number, z: number) => {
+    let h = heightAt(x, z);
+    if (Math.abs(x) < PLAZA_HALF && Math.abs(z) < PLAZA_HALF) h = Math.max(h, PLAZA_TOP);
+    if (!camUnderwater) h = Math.max(h, WATER_Y);
+    return h;
+  };
+  const maxT = Math.min(bestT, 320);
+  let prevT = 0.4;
+  pickPos.copy(ray.origin).addScaledVector(ray.direction, prevT);
+  let prevAbove = pickPos.y - surfH(pickPos.x, pickPos.z);
+  for (let i = 1; i <= 56; i++) {
+    const u = i / 56;
+    const t = 0.4 + u * u * (maxT - 0.4);
+    pickPos.copy(ray.origin).addScaledVector(ray.direction, t);
+    const above = pickPos.y - surfH(pickPos.x, pickPos.z);
+    if (prevAbove >= 0 && above <= 0) {
+      let lo = prevT, hi = t;
+      for (let b = 0; b < 6; b++) {
+        const mid = (lo + hi) * 0.5;
+        pickPos.copy(ray.origin).addScaledVector(ray.direction, mid);
+        if (pickPos.y - surfH(pickPos.x, pickPos.z) > 0) lo = mid;
+        else hi = mid;
+      }
+      bestT = (lo + hi) * 0.5;
+      break;
+    }
+    prevT = t;
+    prevAbove = above;
+  }
+  if (!Number.isFinite(bestT)) {
+    bestT = Math.min(45, Math.max(8, camera.position.distanceTo(controls.target)));
+  }
+  return out.copy(ray.origin).addScaledVector(ray.direction, bestT);
+}
+let orbitDragging = false;
+let orbitPointerId = -1;
+let orbitLastX = 0, orbitLastY = 0, orbitMoved = 0;
+let orbitVelYaw = 0, orbitVelPitch = 0;
+let focusGlideT = 0;
+const focusStartTgt = new THREE.Vector3();
+const focusEndTgt = new THREE.Vector3();
+
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (!controls.enabled || e.button !== 0 || e.pointerType === 'touch') return;
+  pickOrbitPivot(e.clientX, e.clientY, orbitPivot);
+  orbitDragging = true;
+  orbitPointerId = e.pointerId;
+  orbitLastX = e.clientX;
+  orbitLastY = e.clientY;
+  orbitMoved = 0;
+  orbitVelYaw = 0;
+  orbitVelPitch = 0;
+  focusGlideT = 0;
+  try { renderer.domElement.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+});
+renderer.domElement.addEventListener('pointermove', (e) => {
+  if (!orbitDragging || e.pointerId !== orbitPointerId) return;
+  const dx = e.clientX - orbitLastX;
+  const dy = e.clientY - orbitLastY;
+  orbitLastX = e.clientX;
+  orbitLastY = e.clientY;
+  orbitMoved += Math.abs(dx) + Math.abs(dy);
+  if (orbitMoved > 3 && s.autoRotate) {
+    s.autoRotate = false;
+    controls.autoRotate = false;
+    ui.refresh();
+    save();
+  }
+  const scaleAng = (2 * Math.PI) / Math.max(400, renderer.domElement.clientHeight);
+  orbitVelYaw += -dx * scaleAng * 0.72;
+  orbitVelPitch += -dy * scaleAng * 0.72;
+});
+const endOrbit = (e: PointerEvent) => {
+  if (!orbitDragging || e.pointerId !== orbitPointerId) return;
+  orbitDragging = false;
+  orbitPointerId = -1;
+  try { renderer.domElement.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+};
+renderer.domElement.addEventListener('pointerup', endOrbit);
+renderer.domElement.addEventListener('pointercancel', endOrbit);
+renderer.domElement.addEventListener('dblclick', (e) => {
+  if (!controls.enabled) return;
+  pickOrbitPivot(e.clientX, e.clientY, focusEndTgt);
+  focusStartTgt.copy(controls.target);
+  focusGlideT = 0.001;
+});
 // Top-down world occlusion: terrain (both static + quadtree + legacy), plaza and grass read the height map.
 const wao = buildWorldOcclusion();
 for (const [mesh, a, b] of world.dual) if (mesh.name === 'terrain') {
@@ -559,6 +681,9 @@ addEventListener('keydown', (e) => {
   if (k === 'g') { world.wind.triggerGust(controls.target.x, controls.target.z); return; }
   if (k === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     if (s.cloudFly) { s.cloudFly = false; wasCloudFly = false; ui.refresh(); save(); }
+    orbitVelYaw = 0;
+    orbitVelPitch = 0;
+    focusGlideT = 0;
     camera.position.copy(HOME_CAM);
     controls.target.copy(HOME_TARGET);
     controls.update();
@@ -583,7 +708,7 @@ const lampTier: number[] = [];
 const LAMP_TIERS = [1024, 512, 256];
 const csmKey = new THREE.Vector3();
 
-/** Per-frame shadow scheduling: lamp shadow resolution by distance, daytime skip, staggered far cascades. */
+/** Per-frame shadow scheduling: distance-based lamp shadow cadence (fixed 512² to avoid WebGPU texture churn), daytime skip, staggered far cascades. */
 function scheduleShadows(): void {
   frameNo++;
   const liveLampShadows = !String(s.lampShadows).endsWith('baked');
@@ -591,15 +716,20 @@ function scheduleShadows(): void {
     if (!l.castShadow) return;
     // Skip live 6-face point-light shadow cubemap updates while lamps are off during the day.
     const lit = l.visible && l.intensity > 0.01;
-    if (liveLampShadows) l.shadow.autoUpdate = lit;
-    if (!lit) return;
+    if (!liveLampShadows) {
+      l.shadow.autoUpdate = false;
+      return;
+    }
+    if (!lit) {
+      l.shadow.autoUpdate = false;
+      return;
+    }
+    // Never mutate shadow.mapSize dynamically at runtime (WebGPU r186 destroys the bound PointShadowDepthTexture
+    // out from under cached renderContexts); instead use shadowLod to stagger update cadence by distance!
     const d = camera.position.distanceTo(l.position);
-    const tier = s.shadowLod ? (d < 18 ? 0 : d < 40 ? 1 : 2) : 0;
-    if (lampTier[i] === tier) return;
-    lampTier[i] = tier;
-    // The node renderer resizes the map to mapSize whenever it draws it; a baked map is re-baked once at the new size.
-    l.shadow.mapSize.set(LAMP_TIERS[tier], LAMP_TIERS[tier]);
-    l.shadow.needsUpdate = true;
+    const stride = s.shadowLod ? (d < 18 ? 1 : d < 40 ? 4 : 12) : 1;
+    l.shadow.autoUpdate = stride === 1;
+    if (stride > 1 && (frameNo + i) % stride === 0) l.shadow.needsUpdate = true;
   });
   if (csm && csm.lights.length) {
     if (!csmTuned) {
@@ -682,6 +812,50 @@ function frame(): void {
           camera.position.y = Math.min(3600, camera.position.y);
         }
       }
+    }
+    // Apply cursor-pivot orbit rotation (rigidly orbits both camera & controls.target around orbitPivot with smooth inertia)
+    if (Math.abs(orbitVelYaw) > 1e-5 || Math.abs(orbitVelPitch) > 1e-5) {
+      const k = orbitDragging ? 0.55 : Math.min(1, dt * 12);
+      const stepYaw = orbitVelYaw * k;
+      const stepPitch = orbitVelPitch * k;
+      orbitVelYaw -= stepYaw;
+      orbitVelPitch -= stepPitch;
+      if (!orbitDragging) {
+        const decay = Math.exp(-9 * dt);
+        orbitVelYaw *= decay;
+        orbitVelPitch *= decay;
+      }
+      orbitOffCam.copy(camera.position).sub(orbitPivot);
+      orbitOffTgt.copy(controls.target).sub(orbitPivot);
+      if (Math.abs(stepYaw) > 1e-6) {
+        orbitQYaw.setFromAxisAngle(orbitUp, stepYaw);
+        orbitOffCam.applyQuaternion(orbitQYaw);
+        orbitOffTgt.applyQuaternion(orbitQYaw);
+      }
+      if (Math.abs(stepPitch) > 1e-6) {
+        orbitView.copy(orbitOffTgt).sub(orbitOffCam).normalize();
+        const curPitch = Math.asin(Math.max(-0.999, Math.min(0.999, orbitView.y)));
+        const maxP = 1.46; // ±83.6° so camera never flips over zenith/nadir
+        const clampedStep = Math.max(-maxP - curPitch, Math.min(maxP - curPitch, stepPitch));
+        if (Math.abs(clampedStep) > 1e-6) {
+          orbitRight.crossVectors(orbitView, orbitUp);
+          if (orbitRight.lengthSq() > 1e-6) {
+            orbitRight.normalize();
+            orbitQPitch.setFromAxisAngle(orbitRight, clampedStep);
+            orbitOffCam.applyQuaternion(orbitQPitch);
+            orbitOffTgt.applyQuaternion(orbitQPitch);
+          }
+        }
+      }
+      camera.position.copy(orbitPivot).add(orbitOffCam);
+      controls.target.copy(orbitPivot).add(orbitOffTgt);
+    }
+    // Smooth double-click focus glide
+    if (focusGlideT > 0) {
+      focusGlideT = Math.min(1, focusGlideT + dt * 3.0);
+      const ease = 1 - Math.pow(1 - focusGlideT, 3);
+      controls.target.lerpVectors(focusStartTgt, focusEndTgt, ease);
+      if (focusGlideT >= 1) focusGlideT = 0;
     }
     controls.update();
     // Stay gently above terrain/plaza surface without restricting exploration height or polar look angles.

@@ -798,36 +798,45 @@ export function buildCrestWater(
     // Water IOR ≈ 1.333 → critical angle θ_c ≈ 48.6° (cos θ_c ≈ 0.661). Steep wave facets organically fracture
     // Snell's window into blazing sky/sunlight pockets surrounded by glossy deep sapphire-teal TIR liquid mirrors.
     If(frontFacing.not(), () => {
-      const NnUnder = normalize(vec3(Nn.x.mul(-1.9), Nn.y.negate(), Nn.z.mul(-1.9))).toVar();
+      // Keep the underwater liquid ceiling continuous right to the shoreline so dry trees/sky never peek through.
+      const underShore = smoothstep(0.0, 0.12, depth).toVar();
+      const NnUnder = normalize(vec3(Nn.x.mul(-2.2), Nn.y.negate(), Nn.z.mul(-2.2))).toVar();
       const cosU = max(dot(NnUnder, V), 0.001).toVar();
       // Fixed WGSL smoothstep (edge0 < edge1): 0 inside Snell's window, 1 outside in Total Internal Reflection.
       const tir = float(1.0).sub(smoothstep(0.56, 0.72, cosU)).toVar();
       const sunUpU = smoothstep(-0.04, 0.16, uSunDir.y).mul(float(1).sub(uNight)).toVar();
+      // View elevation looking up from underwater (smoothly blends grazing ceiling into pelagic horizon fog).
+      const lookUpY = clamp(V.y.negate(), 0.0, 1.0).toVar();
+      const horizonFade = smoothstep(0.02, 0.24, lookUpY).toVar();
 
       // Inside Snell's window: bright refracted sky-blue dome + blazing sunburst + liquid-mercury critical rim.
-      const winDir = normalize(V.negate().add(Nn.mul(0.34))).toVar();
+      const winDir = normalize(V.negate().add(Nn.mul(0.38))).toVar();
       const winSunDot = max(dot(winDir, uSunDir), 0.0).toVar();
-      const winSun = pow(winSunDot, 48.0).mul(6.5)
-        .add(pow(winSunDot, 7.0).mul(0.95));
+      const winSun = pow(winSunDot, 42.0).mul(5.8)
+        .add(pow(winSunDot, 6.0).mul(0.88));
       // Razor-sharp bright silver-cyan caustic glint right along the 48.6° critical-angle wave boundary.
-      const critRim = exp(abs(cosU.sub(0.65)).mul(-18.0)).mul(0.65).mul(float(0.35).add(sunUpU.mul(0.65)));
+      const critRim = exp(abs(cosU.sub(0.64)).mul(-16.0)).mul(0.75).mul(float(0.35).add(sunUpU.mul(0.65)));
       const windowGlow = uSunCol.mul(winSun).mul(sunUpU)
-        .add(vec3(0.28, 0.74, 0.96).mul(float(0.22).add(sunUpU.mul(0.34))).mul(float(1).sub(uNight)))
-        .add(vec3(0.70, 0.95, 1.0).mul(critRim))
+        .add(vec3(0.18, 0.68, 0.94).mul(float(0.28).add(sunUpU.mul(0.42))).mul(float(1).sub(uNight)))
+        .add(vec3(0.65, 0.94, 1.0).mul(critRim))
         .add(foamCol.mul(foam.mul(0.35)));
 
-      // Total Internal Reflection: 100% opaque glossy deep sapphire/ocean-teal liquid ceiling reflecting underwater depths.
-      const rippleLift = pow(clamp(float(1).sub(cosU), 0, 1), 1.35).toVar();
-      const tirSpec = pow(max(dot(NnUnder, H), 0), 54.0).mul(1.8).mul(sunUpU);
-      const tirBase = mix(vec3(0.004, 0.048, 0.11), vec3(0.014, 0.22, 0.34), rippleLift)
-        .mul(float(0.26).add(sunUpU.mul(0.84)))
-        .add(vec3(0.48, 0.90, 1.0).mul(critRim.mul(0.95)))
+      // Total Internal Reflection: 100% opaque glossy liquid-mercury sapphire-teal ceiling reflecting underwater depths
+      // & wave troughs — smoothly transitions into pelagic blue near grazing angles (no harsh flat seam!).
+      const waveTrough = smoothstep(-0.04, 0.08, vWaveY).toVar();
+      const rippleLift = pow(clamp(float(1).sub(cosU), 0, 1), 1.2).toVar();
+      const tirSpec = pow(max(dot(NnUnder, H), 0), 44.0).mul(1.9).mul(sunUpU);
+      const pelagicHoriz = vec3(0.012, 0.20, 0.32).mul(float(0.26).add(sunUpU.mul(0.84)));
+      const tirMirror = mix(vec3(0.005, 0.065, 0.145), vec3(0.022, 0.28, 0.42), clamp(rippleLift.mul(0.65).add(waveTrough.mul(0.55)), 0, 1))
+        .mul(float(0.28).add(sunUpU.mul(0.82)))
+        .add(vec3(0.45, 0.88, 0.98).mul(critRim.mul(0.95)))
         .add(uSunCol.mul(tirSpec));
+      const tirBase = mix(pelagicHoriz, tirMirror, horizonFade);
 
-      const underCol = mix(windowGlow, tirBase, tir).mul(shoreFade);
-      // Outside Snell's window (tir → 1), Total Internal Reflection is physically 100% opaque so dry land/trees
-      // above water never ghost through the shimmering liquid ceiling.
-      const underAlpha = mix(float(0.16).add(foam.mul(0.35)), float(1.0), tir).mul(shoreFade);
+      const underCol = mix(windowGlow, tirBase, tir).mul(underShore);
+      // Higher opacity even inside Snell's window (0.58) so bright aqua sky refracts cleanly without sharp unrefracted
+      // dry trees poking through, and 1.0 opaque across the entire Total Internal Reflection ceiling.
+      const underAlpha = mix(float(0.58).add(foam.mul(0.32)), float(1.0), tir).mul(underShore);
       finalAdd.assign(underCol);
       outAlpha.assign(underAlpha);
     });

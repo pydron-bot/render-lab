@@ -140,6 +140,8 @@ class BilateralAoNode extends THREE.TempNode {
     private readonly depthTex: N,
     private readonly normalTex: N,
     private readonly uProjInv: N,
+    private readonly uCamWorld: N,
+    private readonly uUnderWater: N,
   ) {
     super('vec4');
     const makeRt = (name: string) => {
@@ -183,15 +185,19 @@ class BilateralAoNode extends THREE.TempNode {
     const makePass = (srcTex: N, dx: number, dy: number) => Fn(() => {
       const p0 = screenUV.toVar();
       const d0 = this.depthTex.sample(p0).r.toVar();
-      const c0 = srcTex.sample(p0).level(float(0)).r.toVar();
+      const rawC0 = srcTex.sample(p0).level(float(0)).r;
+      // Guard against NaN from Three's GTAONode unclamped acos(cosHorizons) at grazing/distant depths!
+      const c0 = select(rawC0.equal(rawC0), clamp(rawC0, 0.0, 1.0), float(1.0)).toVar();
       const n0 = this.normalTex.sample(p0).level(float(0)).rgb.toVar();
-      const z0 = getViewPosition(p0, select(d0.greaterThanEqual(1), float(0.9999), d0), this.uProjInv).z.toVar();
+      const vp0 = getViewPosition(p0, select(d0.greaterThanEqual(1), float(0.9999), d0), this.uProjInv).toVar();
+      const z0 = vp0.z.toVar();
       const sum = c0.mul(0.28).toVar();
       const wSum = float(0.28).toVar();
       const stepUv = vec2(this.texel.x.mul(dx), this.texel.y.mul(dy)).toVar();
       for (const [k, gw] of [[-2, 0.12], [-1, 0.24], [1, 0.24], [2, 0.12]] as const) {
         const p = clamp(p0.add(stepUv.mul(k)), 0.001, 0.999);
-        const s = srcTex.sample(p).level(float(0)).r;
+        const rawS = srcTex.sample(p).level(float(0)).r;
+        const s = select(rawS.equal(rawS), clamp(rawS, 0.0, 1.0), float(1.0));
         const d = this.depthTex.sample(p).r;
         const n = this.normalTex.sample(p).level(float(0)).rgb;
         const z = getViewPosition(p, select(d.greaterThanEqual(1), float(0.9999), d), this.uProjInv).z;
@@ -202,7 +208,16 @@ class BilateralAoNode extends THREE.TempNode {
         sum.addAssign(s.mul(w));
         wSum.addAssign(w);
       }
-      const aoOut = select(d0.greaterThanEqual(1).or(dot(n0, n0).lessThan(0.01)), float(1), sum.div(max(wSum, 1e-4)));
+      const rawOut = clamp(sum.div(max(wSum, 1e-4)), 0.18, 1.0);
+      // Fade screen-space GTAO smoothly out over 30–60 m (worldAo covers macro terrain occlusion beyond 30 m;
+      // at >60 m a 0.6 m GTAO radius is sub-pixel and 24-bit depth quantization causes dark distance bands!).
+      const distFade = smoothstep(30.0, 60.0, z0.negate());
+      // When camera is above water, don't apply lakebed GTAO on top of NO_DEPTH water surface reflections!
+      const wp0 = this.uCamWorld.mul(vec4(vp0, 1.0)).xyz;
+      const underLakeMask = float(1.0).sub(smoothstep(float(WATER_Y).sub(0.08), float(WATER_Y).add(0.10), wp0.y))
+        .mul(float(1.0).sub(this.uUnderWater));
+      const fadedOut = mix(rawOut, float(1.0), max(distFade, underLakeMask));
+      const aoOut = select(d0.greaterThanEqual(0.9995).or(dot(n0, n0).lessThan(0.01)), float(1), fadedOut);
       return vec4(aoOut, aoOut, aoOut, 1);
     });
     this.matH.contextNode = shared;
@@ -585,7 +600,7 @@ export function buildPost(
     aoNode.distanceExponent.value = 1;
     aoNode.thickness.value = 1;
     aoNode.scale.value = 1.2;
-    const aoValue = (own(new BilateralAoNode(aoNode.getTextureNode(), depthOf(), normal!, uProjInv)) as N).r;
+    const aoValue = (own(new BilateralAoNode(aoNode.getTextureNode(), depthOf(), normal!, uProjInv, uCamWorld, uUnderWater)) as N).r;
     color = view === 'AO only' ? vec4(vec3(aoValue), 1) : vec4(color.rgb.mul(aoValue), color.a);
   }
   if (view === 'normals') color = vec4(normal!.rgb.mul(0.5).add(0.5), 1);
@@ -724,16 +739,26 @@ export function buildPost(
   }
 
   // ---- volumetric clouds (Batch C): quarter-res checkerboard march + half-res temporal reprojection,
-  // composited cleanly onto sky pixels (or in front of scenery when flying inside the cloud deck) before fog & god rays.
+  // composited cleanly onto sky pixels (respecting scenePass depth so NO_DEPTH horizon impostors never get
+  // overdrawn by clouds, and masked strictly to Snell's window when submerged underwater!).
   let cloudsNode: VolumetricCloudsNode | null = null;
   if (cloudsOn) {
     cloudsNode = own(new VolumetricCloudsNode(clouds!, depthOf(), { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos }, cloudCostView));
+    const sceneDepthTex = s.aa !== 'MSAA 4×' ? scenePass.getTextureNode('depth') as N : null;
     const c = color, cl = cloudsNode as N;
     color = cloudCostView ? vec4(cl.rgb, 1) : Fn(() => {
       const d = depthOf().r;
-      const showCloud = d.greaterThanEqual(0.9995).or(uCamPos.y.greaterThan(CLOUD_BASE - 120.0));
+      const dScene = sceneDepthTex ? sceneDepthTex.r : d;
+      const isSkyAll = d.greaterThanEqual(0.9995).and(dScene.greaterThanEqual(0.9995));
+      const showCloud = isSkyAll.or(uCamPos.y.greaterThan(CLOUD_BASE - 120.0));
       const cv = cl.toVar();
-      const comp = c.rgb.mul(cv.a).add(cv.rgb);
+      // When underwater, volumetric clouds are ONLY visible inside Snell's refraction window (dir.y > 0.60),
+      // never drawn over the Total Internal Reflection liquid ceiling!
+      const vpSky = getViewPosition(screenUV, float(0.9999), uProjInv);
+      const dirSky = normalize(uCamWorld.mul(vec4(vpSky, 1.0)).xyz.sub(uCamPos));
+      const snellMask = smoothstep(0.60, 0.80, dirSky.y);
+      const uwCloudW = mix(float(1.0), snellMask.mul(0.55), uUnderWater);
+      const comp = mix(c.rgb, c.rgb.mul(cv.a).add(cv.rgb), uwCloudW);
       return select(showCloud, vec4(comp, c.a), c);
     })();
   }
