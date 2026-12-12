@@ -592,9 +592,10 @@ export function buildPost(
   let ssrRefinedNode: RefinedSSRNode | null = null;
   if (ssrOn && ssrRefined) {
     const surf = prePass!.getTextureNode('reflectivity') as N;
-    const ssrInput = own(convertToTexture(finite(color, 3)));
+    // Sample sceneColor directly inside half-res RefinedSSRNode (which already applies NaN guard + firefly clamp),
+    // eliminating a full-resolution RTTNode copy every frame.
     ssrRefinedNode = own(new RefinedSSRNode({
-      color: ssrInput, depth: depthOf(), normal: normal!, surface: surf, fallback: topFallback,
+      color: sceneColor, depth: depthOf(), normal: normal!, surface: surf, fallback: topFallback,
       camera, projInv: uProjInv, camWorld: uCamWorld, debug: ssrDebug,
     }));
     const sr = ssrRefinedNode as N, c = color;
@@ -1106,6 +1107,7 @@ export function buildPost(
 
   // ---- bloom
   let thresholdBloom: ReturnType<typeof bloom> | null = null;
+  let energyBloomNode: EnergyBloomNode | null = null;
   if (s.bloom === 'threshold' && final) {
     // Bake upstream shader work (fog, 40-tap god rays, SSR blend) once so BloomNode's high-pass and the final
     // composite don't evaluate the whole graph twice.
@@ -1115,7 +1117,8 @@ export function buildPost(
     thresholdBloom = own(bloom(color, 0.45, 0.35, 1.8).setResolutionScale(0.25));
     color = color.add(thresholdBloom as N);
   } else if (s.bloom === 'energy-conserving' && final) {
-    color = own(new EnergyBloomNode(color)) as unknown as N;
+    energyBloomNode = own(new EnergyBloomNode(color));
+    color = energyBloomNode as unknown as N;
   }
 
   // ---- H3: Software VRS (Drobot Weber-Fechner contrast & depth-edge rate classifier + edge-aware reconstruction)
@@ -1140,10 +1143,24 @@ export function buildPost(
   }
 
   // ---- I2: Local Tonemapping (Ghost of Tsushima bilateral grid / log-bilateral / GI-based + Show → base / detail layers)
+  // Reuses EnergyBloomNode's existing pre-bloom texture (or any upstream TextureNode) for the 1/8-res bilateral base grid
+  // so Ultra & High avoid an extra full-resolution RTTNode copy every frame.
   let localToneNode: LocalTonemapNode | null = null;
   if ((localToneMode !== 'off' && final) || baseDetailView) {
-    const ltSrc = own(convertToTexture(color));
-    localToneNode = own(new LocalTonemapNode(ltSrc, uLocalToneMode, uLocalContrast, baseDetailView));
+    let blurTex: N = null;
+    let ensureBlurReady: ((frame: THREE.NodeFrame) => void) | undefined;
+    if (energyBloomNode && !vrsNode && !tileShaderView && !hwSwRasterView && !particleAtlasView) {
+      blurTex = energyBloomNode.getSourceTextureNode();
+      const eb = energyBloomNode;
+      ensureBlurReady = (frame) => { eb.updateBefore(frame); };
+    } else if (color?.isTextureNode) {
+      blurTex = color;
+    } else if (typeof color?.getTextureNode === 'function') {
+      blurTex = color.getTextureNode();
+    } else {
+      blurTex = own(convertToTexture(color));
+    }
+    localToneNode = own(new LocalTonemapNode(color, blurTex, uLocalToneMode, uLocalContrast, baseDetailView, ensureBlurReady));
     color = localToneNode as N;
   }
 

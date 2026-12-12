@@ -11,7 +11,7 @@ import type { Diagnostics, PassRow } from './diagnostics';
 
 const BASELINE_KEY = 'renderlab.bench.baseline.v1';
 
-export const BENCH_TARGETS = ['Current', 'Phone', 'Low', 'Medium', 'High', 'Ultra', 'All'] as const;
+export const BENCH_TARGETS = ['Current', 'Phone', 'Low', 'Medium', 'High', 'Ultra', 'Features', 'All'] as const;
 export type BenchTarget = (typeof BENCH_TARGETS)[number];
 
 export interface BenchScenario {
@@ -86,16 +86,26 @@ const orbitPose = (u: number, pos: THREE.Vector3, target: THREE.Vector3) => {
   target.set(0, 1.8, 4);
 };
 
-/** Scripted benchmark suite covering presets, orbit motion, wet POM+SSR close-up, and night lighting. */
+/** Core preset & camera-path scenarios (Phone → Ultra). */
 export const BENCH_SCENARIOS: BenchScenario[] = [
   {
     id: 'phone-dusk',
     label: 'Phone · dusk',
     preset: 'Phone',
     overrides: { hour: 17.6, rain: 0.35 },
-    warmFrames: 30,
-    warmMs: 800,
-    measureMs: 2800,
+    warmFrames: 26,
+    warmMs: 700,
+    measureMs: 2500,
+    pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
+  },
+  {
+    id: 'low-dusk',
+    label: 'Low · dusk',
+    preset: 'Low',
+    overrides: { hour: 17.6, rain: 0.35 },
+    warmFrames: 26,
+    warmMs: 700,
+    measureMs: 2500,
     pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
   },
   {
@@ -103,9 +113,9 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'Medium · dusk',
     preset: 'Medium',
     overrides: { hour: 17.6, rain: 0.35 },
-    warmFrames: 30,
+    warmFrames: 28,
     warmMs: 800,
-    measureMs: 2800,
+    measureMs: 2600,
     pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
   },
   {
@@ -113,9 +123,9 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'High · dusk',
     preset: 'High',
     overrides: { hour: 17.6, rain: 0.35 },
-    warmFrames: 30,
-    warmMs: 1000,
-    measureMs: 2800,
+    warmFrames: 28,
+    warmMs: 900,
+    measureMs: 2600,
     pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
   },
   {
@@ -123,9 +133,9 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'Ultra · dusk (static)',
     preset: 'Ultra',
     overrides: { hour: 17.6, rain: 0.35 },
-    warmFrames: 36,
-    warmMs: 1200,
-    measureMs: 3000,
+    warmFrames: 34,
+    warmMs: 1100,
+    measureMs: 2800,
     pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
   },
   {
@@ -133,9 +143,9 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'Ultra · dusk (orbit)',
     preset: 'Ultra',
     overrides: { hour: 17.6, rain: 0.35 },
-    warmFrames: 20,
+    warmFrames: 18,
     warmMs: 600,
-    measureMs: 3200,
+    measureMs: 3000,
     pose: orbitPose,
   },
   {
@@ -143,9 +153,9 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'Ultra · rain POM+SSR',
     preset: 'Ultra',
     overrides: { hour: 17.6, rain: 0.85 },
-    warmFrames: 24,
-    warmMs: 800,
-    measureMs: 3000,
+    warmFrames: 22,
+    warmMs: 750,
+    measureMs: 2600,
     pose: fixedPose(8.5, 1.6, -9.5, -1.5, 1.8, 9.5),
   },
   {
@@ -153,16 +163,81 @@ export const BENCH_SCENARIOS: BenchScenario[] = [
     label: 'Ultra · night lamps',
     preset: 'Ultra',
     overrides: { hour: 23.0, rain: 0.35 },
-    warmFrames: 24,
-    warmMs: 900,
-    measureMs: 3000,
+    warmFrames: 22,
+    warmMs: 800,
+    measureMs: 2600,
     pose: fixedPose(START_POS.x, START_POS.y, START_POS.z, START_TGT.x, START_TGT.y, START_TGT.z),
+  },
+];
+
+/** Dedicated feature-stress scenarios covering volumetric clouds, underwater, GI/SSS, Cinematic DoF, Compute PathTrace & VRS/Instancing. */
+export const FEATURE_SCENARIOS: BenchScenario[] = [
+  {
+    id: 'feat-clouds-sky',
+    label: 'Feat · clouds & sky',
+    preset: 'Ultra',
+    overrides: { hour: 15.2, rain: 0.1, cloudPreset: 'Dramatic cumulus', cloudCoverage: 0.62, cloudCirrus: 0.65 },
+    warmFrames: 24,
+    warmMs: 800,
+    measureMs: 2600,
+    pose: fixedPose(4.0, 3.8, -14.0, 18.0, 26.0, 48.0),
+  },
+  {
+    id: 'feat-underwater',
+    label: 'Feat · underwater',
+    preset: 'Ultra',
+    overrides: { hour: 13.8, rain: 0.25 },
+    warmFrames: 22,
+    warmMs: 700,
+    measureMs: 2600,
+    pose: fixedPose(2.0, -2.1, 31.5, 12.0, -0.4, 52.0),
+  },
+  {
+    id: 'feat-gi-character',
+    label: 'Feat · GI + Burley SSS',
+    preset: 'Ultra',
+    overrides: { hour: 16.0, rain: 0.35, giMode: 'SSGI + probes', sssMode: 'screen-space (Burley)' },
+    warmFrames: 22,
+    warmMs: 700,
+    measureMs: 2600,
+    pose: fixedPose(2.2, 2.0, -10.5, 0.0, 1.5, -5.8),
+  },
+  {
+    id: 'feat-dof-motion',
+    label: 'Feat · DoF + motion',
+    preset: 'Ultra',
+    overrides: { hour: 16.5, rain: 0.2, dof: 'cinematic bokeh', dofFstop: 1.8, motionBlur: true },
+    warmFrames: 24,
+    warmMs: 750,
+    measureMs: 2600,
+    pose: fixedPose(7.0, 2.3, -10.8, 9.4, 1.85, -7.8),
+  },
+  {
+    id: 'feat-compute-pt',
+    label: 'Feat · Compute PathTr',
+    preset: 'Ultra',
+    overrides: { hour: 15.0, rain: 0.0, pathTraceRef: 'split screen' },
+    warmFrames: 24,
+    warmMs: 800,
+    measureMs: 2600,
+    pose: fixedPose(-7.0, 2.3, -5.2, -7.0, 1.4, -1.5),
+  },
+  {
+    id: 'feat-vrs-instancing',
+    label: 'Feat · VRS + 1k inst',
+    preset: 'Ultra',
+    overrides: { hour: 16.8, rain: 0.25, softwareVrs: true, drawStress: '1000 InstancedMesh' },
+    warmFrames: 24,
+    warmMs: 750,
+    measureMs: 2600,
+    pose: fixedPose(-18.0, 8.5, -24.0, -28.0, 1.8, -11.0),
   },
 ];
 
 /** Build the scenario list for a given benchmark target (safe on phones without touching Ultra). */
 export function scenariosForTarget(target: BenchTarget): BenchScenario[] {
-  if (target === 'All') return BENCH_SCENARIOS;
+  if (target === 'All') return [...BENCH_SCENARIOS, ...FEATURE_SCENARIOS];
+  if (target === 'Features') return FEATURE_SCENARIOS;
   if (target === 'Ultra') return BENCH_SCENARIOS.filter((s) => s.preset === 'Ultra');
   if (target === 'Current') {
     return [
@@ -286,12 +361,16 @@ export function formatBenchReport(report: BenchReport, baseline: BenchReport | n
     L.push(line);
   }
   const focus = report.rows.find((r) => r.id === 'ultra-dusk-static') ?? report.rows[0];
-  if (focus && (focus.topCpu.length || focus.topGpu.length)) {
+  const slowest = [...report.rows].sort((a, b) => b.avgMs - a.avgMs)[0];
+  const showPassDetails = (row: BenchRow) => {
+    if (!row.topCpu.length && !row.topGpu.length) return;
     L.push('');
-    L.push(`${focus.label} top passes:`);
-    if (focus.topCpu.length) L.push('  CPU: ' + focus.topCpu.map((p) => `${p.label} ${p.cpu.toFixed(1)}ms (${p.draws.toFixed(0)}d)`).join(' · '));
-    if (focus.topGpu.length) L.push('  GPU: ' + focus.topGpu.map((p) => `${p.label} ${p.gpu.toFixed(1)}ms`).join(' · '));
-  }
+    L.push(`${row.label} top passes (cpu logic ${f1(row.cpuLogicMs)}ms, render ${f1(row.cpuRenderMs)}ms):`);
+    if (row.topCpu.length) L.push('  CPU: ' + row.topCpu.map((p) => `${p.label} ${p.cpu.toFixed(1)}ms (${p.draws.toFixed(0)}d)`).join(' · '));
+    if (row.topGpu.length) L.push('  GPU: ' + row.topGpu.map((p) => `${p.label} ${p.gpu.toFixed(1)}ms`).join(' · '));
+  };
+  if (focus) showPassDetails(focus);
+  if (slowest && slowest !== focus) showPassDetails(slowest);
   if (baseline && baseline !== report) {
     L.push('');
     L.push(`baseline: v${baseline.version} (${baseline.timestamp}, ${baseline.env.backend})`);

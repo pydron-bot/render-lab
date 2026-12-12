@@ -55,7 +55,10 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
   for (const c of cube.children as THREE.Camera[]) c.layers.enable(1);
   let pmrem: THREE.PMREMGenerator | null = null;
   let envRT: THREE.RenderTarget | null = null;
-  let face = 0;
+  let stage = 0; // 0..5 = draw face, 6 = run PMREM prefilter on its own frame (never stacked with a cube draw)
+  let stepTick = 0;
+  let lastCaptureTime = 0;
+  const lastCapturePos = new THREE.Vector3(1e9, 1e9, 1e9);
   const su = world.sky;
 
   /** Render faces [from, to) with the probe's simplifications, then restore the scene. */
@@ -124,12 +127,30 @@ export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
     bake(renderer, at) {
       draw(renderer, at, 0, 6);
       filter(renderer);
-      face = 0;
+      stage = 0;
+      stepTick = 0;
+      lastCapturePos.copy(at);
+      lastCaptureTime = performance.now();
     },
     step(renderer, at) {
-      draw(renderer, at, face, face + 1);
-      face = (face + 1) % 6;
-      if (face === 0) filter(renderer);
+      const now = performance.now();
+      // When stationary, hold the freshly baked probe for 550 ms before starting the next rolling refresh
+      // (eliminates constant 7 ms PMREM stalls every 6 frames on static cameras while still catching drifting clouds/boat).
+      if (stage === 0 && at.distanceToSquared(lastCapturePos) < 0.12 && now - lastCaptureTime < 550) {
+        return;
+      }
+      // Pace rolling live updates to 1 stage every 2 frames (~4.3 Hz full cube refresh) and run PMREM on stage 6 alone.
+      stepTick++;
+      if ((stepTick & 1) === 1) return;
+      if (stage < 6) {
+        draw(renderer, at, stage, stage + 1);
+        stage++;
+      } else {
+        filter(renderer);
+        stage = 0;
+        lastCapturePos.copy(at);
+        lastCaptureTime = now;
+      }
     },
     dispose() {
       rawRT.dispose();

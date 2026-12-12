@@ -27,6 +27,8 @@ export interface WorldPolish {
   floraGroup: THREE.Group;
   /** Sailboat mast/rigging + billowing canvas sails attached directly to `boat.group`. */
   sailRig: THREE.Group;
+  /** Kinetic Brass Orrery on the east plaza corner (hidden from mirror/probe/volShadow). */
+  orrery: THREE.Mesh;
   update(opts: {
     time: number;
     wind: number;
@@ -451,6 +453,7 @@ export function buildWorldPolish(scene: THREE.Scene, boatGroup: THREE.Group, csm
     group,
     floraGroup,
     sailRig,
+    orrery,
     update(opts) {
       uTime.value = opts.time;
       uWind.value = opts.wind;

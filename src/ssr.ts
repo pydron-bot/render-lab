@@ -344,10 +344,13 @@ export class RefinedSSRNode extends THREE.TempNode {
               const fall = clamp(float(1).sub(dot(hp.sub(vp), n).div(effMaxDist)), 0, 1);
               const conf = clamp(fEdge.mul(fBack).mul(fall.mul(fall)), 0, 1).toVar();
 
-              // Sample incoming HDR radiance and apply hue-preserving per-sample firefly clamp.
+              // Sample incoming HDR radiance directly from sceneColor with NaN/Inf guard + hue-preserving firefly clamp.
               const rawHit = color.sample(huv).level(float(0)).rgb.toVar();
-              const hl = luma(rawHit).toVar();
-              const clamped = select(hl.greaterThan(this.maxLuminance), rawHit.mul(this.maxLuminance.div(hl)), rawHit);
+              const hitSum = rawHit.r.add(rawHit.g).add(rawHit.b);
+              const hitOk = hitSum.greaterThanEqual(0).and(hitSum.lessThan(1.0e30));
+              const safeHit = select(hitOk, clamp(rawHit, 0, 6.0e4), vec3(0)).toVar();
+              const hl = luma(safeHit).toVar();
+              const clamped = select(hl.greaterThan(this.maxLuminance), safeHit.mul(this.maxLuminance.div(hl)), safeHit);
               accRgb.addAssign(clamped.mul(conf));
               accConf.addAssign(conf);
               if (debug === 'hits') dbgOut.assign(vec4(huv.mul(conf), conf.mul(0.25), 1));

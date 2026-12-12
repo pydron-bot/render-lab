@@ -203,10 +203,12 @@ export class LocalTonemapNode extends THREE.TempNode {
   private lastH = 0;
 
   constructor(
-    private readonly srcColor: N,
+    private readonly liveColor: N,
+    private readonly blurTex: N,
     private readonly uMode: N,     // 1=bilateral grid, 2=post (log-bilateral), 3=GI-based
     private readonly uContrast: N, // 0..1 local contrast compression strength
     private readonly debugSplit: boolean,
+    private readonly ensureBlurReady?: (frame: THREE.NodeFrame) => void,
   ) {
     super('vec4');
     const makeRt = (name: string) => {
@@ -222,6 +224,7 @@ export class LocalTonemapNode extends THREE.TempNode {
   }
 
   updateBefore(frame: THREE.NodeFrame): undefined {
+    this.ensureBlurReady?.(frame);
     const renderer = frame.renderer as THREE.Renderer;
     camState = THREE.RendererUtils.resetRendererState(renderer, camState);
     renderer.getDrawingBufferSize(this.size);
@@ -253,13 +256,13 @@ export class LocalTonemapNode extends THREE.TempNode {
     this.matH.fragmentNode = Fn(() => {
       const p0 = screenUV.toVar();
       const logL = (c: N) => log2(max(dot(c, vec3(0.2126, 0.7152, 0.0722)), float(1e-4)));
-      const c0 = this.srcColor.sample(p0).level(float(0)).rgb;
+      const c0 = this.blurTex.sample(p0).rgb;
       const l0 = logL(c0).toVar();
       const bSum = l0.mul(0.24).toVar(), bW = float(0.24).toVar();
       const gSum = l0.mul(0.24).toVar();
       for (const [k, gw] of [[-3, 0.06], [-2, 0.12], [-1, 0.20], [1, 0.20], [2, 0.12], [3, 0.06]] as const) {
         const p = clamp(p0.add(vec2(this.texel.x.mul(k), 0.0)), vec2(0.002), vec2(0.998));
-        const ls = logL(this.srcColor.sample(p).level(float(0)).rgb);
+        const ls = logL(this.blurTex.sample(p).rgb);
         const dl = abs(ls.sub(l0));
         const wr = exp(dl.mul(dl).negate().mul(0.42));
         const wb = float(gw).mul(wr);
@@ -296,7 +299,7 @@ export class LocalTonemapNode extends THREE.TempNode {
 
     const baseTex = texture(this.rtV.texture, screenUV);
     return Fn(() => {
-      const c0 = this.srcColor.sample(screenUV).level(float(0)).rgb.toVar();
+      const c0 = this.liveColor.rgb.toVar();
       const luma = max(dot(c0, vec3(0.2126, 0.7152, 0.0722)), float(1e-4)).toVar();
       const logI = log2(luma).toVar();
       const bg = baseTex.toVar();

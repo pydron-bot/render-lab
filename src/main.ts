@@ -303,8 +303,8 @@ wao.addTo(grass.material);
 world.clouds.addShadowsTo(grass.material);
 let waoBaked = false;
 const fxPanel = buildFxPanel(renderer, scene, camera);
-// The reflection probe leaves out the small and see-through things (as RDR2's does).
-const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask, world.gi.probeVis, world.batchH.stressGroup, world.polish.floraGroup, computeGpu.swarmMesh]);
+// The reflection probe leaves out the small gallery exhibits, cables, and see-through things (as RDR2's does).
+const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask, world.gi.probeVis, world.batchG.group, world.batchH.group, world.extraLights.group, world.polish.floraGroup, world.polish.orrery, computeGpu.swarmMesh]);
 const soundscape = buildSoundscape();
 const tour = buildTour(
   camera,
@@ -357,7 +357,7 @@ function resize(fromWindow = false): void {
 
 function rebuildPost(): void {
   post?.dispose();
-  post = buildPost(renderer, scene, camera, s, [grass.group, world.gi.probeVis, world.batchH.stressGroup, world.polish.floraGroup, computeGpu.swarmMesh], wao.fallback, world.clouds, {
+  post = buildPost(renderer, scene, camera, s, [grass.group, world.gi.probeVis, world.batchG.group, world.batchH.group, world.extraLights.group, world.polish.floraGroup, world.polish.orrery, computeGpu.swarmMesh], wao.fallback, world.clouds, {
     terrainShadow: world.terrainShadow,
     extraLights: world.extraLights,
     gi: world.gi,

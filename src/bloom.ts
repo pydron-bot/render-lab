@@ -44,6 +44,7 @@ export class EnergyBloomNode extends THREE.TempNode {
   private readonly size = new THREE.Vector2();
   private lastW = 0;
   private lastH = 0;
+  private lastFrameId = -1;
 
   /** RDR2 and CoD:AW use 6–7 levels: 6 levels reach W/64 (soft wide glow across the frame) with lower iGPU bandwidth. */
   constructor(private readonly input: N, readonly count = 6) {
@@ -79,7 +80,14 @@ export class EnergyBloomNode extends THREE.TempNode {
     }
   }
 
+  /** Expose the existing full-res pre-bloom texture node so downstream passes (e.g. LocalTonemapNode) avoid a duplicate RTT copy. */
+  getSourceTextureNode(): N {
+    return this.srcTex;
+  }
+
   updateBefore(frame: THREE.NodeFrame): undefined {
+    if (frame.frameId === this.lastFrameId) return undefined;
+    this.lastFrameId = frame.frameId;
     const renderer = frame.renderer as THREE.Renderer;
     state = THREE.RendererUtils.resetRendererState(renderer, state);
     renderer.getDrawingBufferSize(this.size);

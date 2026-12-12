@@ -506,12 +506,15 @@ export function buildBatchG(
       })(),
     },
   });
-  for (const sx of [-0.068, 0.068]) {
-    const eye = new THREE.Mesh(eyeGeo, eyeMat);
-    eye.position.set(bustOrigin.x + sx, bustOrigin.y + 0.582, bustOrigin.z - 0.192);
-    eye.name = 'G3 eye';
-    group.add(eye);
-  }
+  const eyesMesh = new THREE.InstancedMesh(eyeGeo, eyeMat, 2);
+  const eyeMtx = new THREE.Matrix4();
+  [-0.068, 0.068].forEach((sx, idx) => {
+    eyeMtx.makeTranslation(bustOrigin.x + sx, bustOrigin.y + 0.582, bustOrigin.z - 0.192);
+    eyesMesh.setMatrixAt(idx, eyeMtx);
+  });
+  eyesMesh.instanceMatrix.needsUpdate = true;
+  eyesMesh.name = 'G3 eyes';
+  group.add(eyesMesh);
 
   // Draped Cloth Swatch right beside the bust (Uncharted 4 micro-weave + Cloth BRDF selector: Charlie / Kajiya-Kay / Ready at Dawn / GGX)
   const clothGeo = buildClothGeometry();
@@ -587,12 +590,16 @@ export function buildBatchG(
     return vec3(0.85, 1.0, 0.42).mul(glint).mul(uNight).mul(10.0);
   })();
   const deerY = heightAt(-24, 42) + 1.35;
-  const eyeShineGroup = new THREE.Group();
+  const eyeShineParts: THREE.BufferGeometry[] = [];
   for (const dx of [-0.085, 0.085]) {
-    const m = new THREE.Mesh(eyeShineGeo, eyeShineMat);
-    m.position.set(-24 + dx, deerY, 42);
-    eyeShineGroup.add(m);
+    const eg = eyeShineGeo.clone();
+    eg.translate(-24 + dx, deerY, 42);
+    eyeShineParts.push(eg);
   }
+  eyeShineGeo.dispose();
+  const eyeShineMergedGeo = mergeGeometries(eyeShineParts)!;
+  for (const g of eyeShineParts) g.dispose();
+  const eyeShineGroup = new THREE.Mesh(eyeShineMergedGeo, eyeShineMat);
   eyeShineGroup.name = 'G3 night eye-shine';
   group.add(eyeShineGroup);
 
@@ -773,7 +780,7 @@ export function buildBatchG(
       bustGeo.dispose(); bustMat.dispose();
       eyeGeo.dispose(); eyeMat.dispose();
       clothGeo.dispose(); clothMat.dispose();
-      eyeShineGeo.dispose(); eyeShineMat.dispose();
+      eyeShineMergedGeo.dispose(); eyeShineMat.dispose();
       coreGeo.dispose(); coreMat.dispose();
       strandGeo.dispose(); furMat.dispose();
       cardGeo.dispose(); cardMat.dispose();

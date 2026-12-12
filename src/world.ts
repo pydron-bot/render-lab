@@ -634,24 +634,36 @@ export function buildWorld(): World {
     addStone(new THREE.BoxGeometry(0.3, 0.42, 0.5), x + 0.85, PLAZA_TOP + 0.21, z);
   }
 
-  // ---- material samples: a PBR chart, car paint, glass, velvet, a bubble, neon
+  // ---- material samples: a PBR chart (2 InstancedMeshes = 2 draws instead of 12), car paint, glass, velvet, a bubble, neon
   addStone(new THREE.BoxGeometry(5.4, 0.5, 1.8), -7, PLAZA_TOP + 0.25, -1);
-  const sphere = new THREE.SphereGeometry(0.34, 40, 24);
-  for (let i = 0; i < 6; i++) {
-    for (let row = 0; row < 2; row++) {
-      const rough = 0.05 + i * 0.18;
-      const m = row === 0
-        ? new THREE.MeshStandardNodeMaterial({ color: 0xffc46b, metalness: 1, roughness: rough })
-        : new THREE.MeshStandardNodeMaterial({ color: 0xb02a22, metalness: 0, roughness: rough });
-      const legacy = skyLit(new THREE.MeshPhongNodeMaterial({ color: m.color, shininess: Math.max(2, 120 * (1 - rough) ** 2), specular: row === 0 ? 0xffc46b : 0x333333 }));
-      if (row === 0) m.userData.reflectivity = legacy.userData.reflectivity = float(0.85);
-      const s = new THREE.Mesh(sphere, m);
-      s.position.set(-9.2 + i * 0.88, PLAZA_TOP + 0.84, -1.45 + row * 0.9);
-      s.castShadow = s.receiveShadow = true;
-      scene.add(s);
-      csmMaterials.push(m);
-      dual.push([s, m, legacy]);
+  const pbrChartGroup = new THREE.Group();
+  pbrChartGroup.name = 'PBR material chart';
+  scene.add(pbrChartGroup);
+  const chartRoughArr = new Float32Array(6);
+  for (let i = 0; i < 6; i++) chartRoughArr[i] = 0.05 + i * 0.18;
+  const chartMtx = new THREE.Matrix4();
+  for (let row = 0; row < 2; row++) {
+    const sphereGeo = new THREE.SphereGeometry(0.34, 40, 24);
+    const roughAttr = new THREE.InstancedBufferAttribute(chartRoughArr, 1);
+    sphereGeo.setAttribute('aChartRough', roughAttr);
+    const aChartRough = instancedBufferAttribute<'float'>(roughAttr, 'float');
+    const m = row === 0
+      ? new THREE.MeshStandardNodeMaterial({ color: 0xffc46b, metalness: 1, roughness: 0.5 })
+      : new THREE.MeshStandardNodeMaterial({ color: 0xb02a22, metalness: 0, roughness: 0.5 });
+    m.roughnessNode = aChartRough;
+    const legacy = skyLit(new THREE.MeshPhongNodeMaterial({ color: m.color, shininess: row === 0 ? 55 : 24, specular: row === 0 ? 0xffc46b : 0x333333 }));
+    if (row === 0) m.userData.reflectivity = legacy.userData.reflectivity = float(0.85);
+    const im = new THREE.InstancedMesh(sphereGeo, m, 6);
+    for (let i = 0; i < 6; i++) {
+      chartMtx.makeTranslation(-9.2 + i * 0.88, PLAZA_TOP + 0.84, -1.45 + row * 0.9);
+      im.setMatrixAt(i, chartMtx);
     }
+    im.instanceMatrix.needsUpdate = true;
+    im.castShadow = im.receiveShadow = true;
+    im.name = row === 0 ? 'PBR chart (metal)' : 'PBR chart (dielectric)';
+    pbrChartGroup.add(im);
+    csmMaterials.push(m);
+    dual.push([im, m, legacy]);
   }
   const pedestal = (x: number, z: number, h: number) => addStone(new THREE.CylinderGeometry(0.7, 0.8, h, 24), x, PLAZA_TOP + h / 2, z);
   pedestal(0, 2, 0.8);
@@ -683,13 +695,13 @@ export function buildWorld(): World {
   const batchG = buildBatchG(scene, csmMaterials, wind, knotMat);
   // Batch F: Spatially varying 8×3×8 SH probe grid + analytic Global SDF (F1–F8).
   const gi = buildGiSystem(scene);
-  notInMirror.push(gi.probeVis);
+  notInMirror.push(gi.probeVis, batchG.group, pbrChartGroup);
   // Batch H: Draw-call stress demo, OIT stained-glass gallery & decoupled particle light atlas (H1–H6).
   const batchH = buildBatchH(scene);
-  notInMirror.push(batchH.stressGroup);
+  notInMirror.push(batchH.group);
   // v0.21.0 World Polish: snow-capped alpine peaks, lakeside reeds/wildflowers & billowing sailboat rig.
   const polish = buildWorldPolish(scene, boat.group, csmMaterials);
-  notInMirror.push(polish.floraGroup);
+  notInMirror.push(polish.floraGroup, polish.orrery);
   const glass = new THREE.MeshPhysicalNodeMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transmission: 1, thickness: 1.2, ior: 1.5, attenuationColor: new THREE.Color(0xbfe8ff), attenuationDistance: 3 });
   const glassMesh = new THREE.Mesh(new THREE.SphereGeometry(0.85, 64, 32), glass);
   glassMesh.position.set(4, PLAZA_TOP + 0.6 + 0.85, -1.5);

@@ -94,6 +94,9 @@ interface ProbeState {
   distVar: number;
   skyVis: number;
   insideSolid: boolean;
+  // Cached static-SDF sun visibility per surfel for the current sun direction hash
+  sunShadowCache: Float32Array;
+  sunShadowHash: number;
   // Current SH L0/L1 (RGB × 4)
   sh0: [number, number, number];
   shx: [number, number, number];
@@ -342,6 +345,8 @@ export function buildGiSystem(scene: THREE.Scene): GiSystem {
           x, y, z, surfels, meanDist, distVar,
           skyVis: skyHits / CAPTURE_DIRS.length,
           insideSolid,
+          sunShadowCache: new Float32Array(CAPTURE_DIRS.length),
+          sunShadowHash: -999999,
           sh0: [0.15, 0.16, 0.18],
           shx: [0, 0, 0],
           shy: [0, 0, 0],
@@ -412,6 +417,7 @@ export function buildGiSystem(scene: THREE.Scene): GiSystem {
 
   let cursor = 0;
   let lastSunHash = -999;
+  let settleRemaining = 0;
   let initialized = false;
 
   function relightProbe(
@@ -422,6 +428,7 @@ export function buildGiSystem(scene: THREE.Scene): GiSystem {
     horR: number, horG: number, horB: number,
     night: number, lampsOn: boolean, fireI: number,
     skyVisOnly: boolean,
+    sunDirHash: number,
   ): void {
     const p = probes[idx];
     let c0r = 0, c0g = 0, c0b = 0;
@@ -436,6 +443,8 @@ export function buildGiSystem(scene: THREE.Scene): GiSystem {
 
     const lampGain = lampsOn ? (0.18 + 0.82 * night) * 3.2 : 0;
     const dayVis = Math.max(0, 1 - night) * Math.max(0, Math.min(1, (sy + 0.04) / 0.20));
+    const needSunTrace = !skyVisOnly && dayVis > 0.01 && p.sunShadowHash !== sunDirHash;
+    if (needSunTrace) p.sunShadowHash = sunDirHash;
 
     for (let k = 0; k < CAPTURE_DIRS.length; k++) {
       const [dx, dy, dz] = CAPTURE_DIRS[k];
@@ -455,11 +464,12 @@ export function buildGiSystem(scene: THREE.Scene): GiSystem {
         lg = sf.ag * (sunG * ndl * 0.65 + horG * 0.35);
         lb = sf.ab * (sunB * ndl * 0.65 + horB * 0.35);
       } else {
-        // Full relit surfel capture: SDF-shadowed sun bounce + sky ambient + 2nd bounce + lamps/neon/campfire
+        // Full relit surfel capture: cached static-SDF sun visibility + sky ambient + 2nd bounce + lamps/neon/campfire
         const ndl = Math.max(0, sf.nx * sx + sf.ny * sy + sf.nz * sz);
         let direct = 0;
         if (ndl > 0.01 && dayVis > 0.01) {
-          direct = ndl * dayVis * sdfSunShadowCpu(sf.px, sf.py, sf.pz, sx, sy, sz);
+          if (needSunTrace) p.sunShadowCache[k] = sdfSunShadowCpu(sf.px, sf.py, sf.pz, sx, sy, sz);
+          direct = ndl * dayVis * p.sunShadowCache[k];
         }
         const skyAmb = 0.28 + 0.35 * Math.max(0, sf.ny);
         let ir = sunR * direct + horR * skyAmb + b2r;
@@ -658,19 +668,26 @@ export function buildGiSystem(scene: THREE.Scene): GiSystem {
       const horR = opts.skyHorizon.r * (0.22 + 0.45 * day), horG = opts.skyHorizon.g * (0.22 + 0.45 * day), horB = opts.skyHorizon.b * (0.22 + 0.45 * day);
       const skyVisOnly = opts.mode === 'sky visibility';
 
-      const sunHash = Math.round((sx * 100 + sy * 1000 + sz * 10 + opts.night * 50 + (skyVisOnly ? 77 : 0)) * 10);
+      const sunDirHash = Math.round(sx * 200) * 10007 + Math.round(sy * 200) * 97 + Math.round(sz * 200);
+      const sunHash = Math.round((sx * 100 + sy * 1000 + sz * 10 + opts.night * 50 + (opts.lampsOn ? 13 : 0) + (skyVisOnly ? 77 : 0)) * 10);
       const lightingMoved = Math.abs(sunHash - lastSunHash) > 1;
       lastSunHash = sunHash;
+      if (lightingMoved) settleRemaining = PROBE_COUNT * 2;
 
       if (!opts.frozen || !initialized) {
-        // First call relights all 192 probes; subsequent frames priority-budget 32 probes/frame (or 64 when sun/time moves)
-        const budget = !initialized ? PROBE_COUNT : (lightingMoved ? 64 : 24);
+        // First call relights all 192 probes; moving sun/lights uses 48/frame until settled, then 2/frame steady-state (<0.05 ms).
+        const budget = !initialized ? PROBE_COUNT : lightingMoved ? 48 : settleRemaining > 0 ? 24 : 2;
         for (let b = 0; b < budget; b++) {
           const idx = (cursor + b) % PROBE_COUNT;
-          relightProbe(idx, sx, sy, sz, sunR, sunG, sunB, skyR, skyG, skyB, horR, horG, horB, opts.night, opts.lampsOn, opts.fireIntensity, skyVisOnly);
+          relightProbe(idx, sx, sy, sz, sunR, sunG, sunB, skyR, skyG, skyB, horR, horG, horB, opts.night, opts.lampsOn, opts.fireIntensity, skyVisOnly, sunDirHash);
         }
         cursor = (cursor + budget) % PROBE_COUNT;
-        initialized = true;
+        if (!initialized) {
+          initialized = true;
+          settleRemaining = PROBE_COUNT;
+        } else if (settleRemaining > 0) {
+          settleRemaining = Math.max(0, settleRemaining - budget);
+        }
         gridTex.needsUpdate = true;
 
         // F6 reference plaza probe luminance (near plaza centre [4, 0, 3]) for reflection probe irradiance re-fit

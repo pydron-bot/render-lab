@@ -39,8 +39,8 @@ function nameOf(node: THREE.Node): string {
 
 /** The settings the sweep tries switching off, and the value that counts as off. */
 function sweepTargets(s: Settings): { key: string; off: unknown }[] {
-  const keys = ['ssr', 'ao', 'volumetric', 'godrays', 'fog', 'dof', 'motionBlur', 'bloom', 'aa', 'lens', 'grade', 'shadows', 'csm',
-    'lampShadows', 'lamps', 'probe', 'worldAo', 'water', 'transmission', 'pom', 'normalMaps', 'clearcoat', 'sheen', 'particles', 'mud',
+  const keys = ['ssr', 'ao', 'giMode', 'volumetric', 'froxelFog', 'contactShadows', 'localTonemap', 'godrays', 'fog', 'dof', 'motionBlur', 'bloom', 'aa', 'lens', 'grade', 'shadows', 'csm',
+    'lampShadows', 'lamps', 'festoonLights', 'areaLights', 'campfireSmoke', 'probe', 'worldAo', 'water', 'waterCaustics', 'stream', 'transmission', 'pom', 'normalMaps', 'clearcoat', 'sheen', 'sssMode', 'particles', 'computeSwarm', 'mud',
     'clouds', 'flare', 'grass', 'windAnim', 'impostors', 'lodLights', 'aniso', 'sky'];
   const out: { key: string; off: unknown }[] = [];
   for (const key of keys) {
