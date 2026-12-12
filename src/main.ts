@@ -1165,6 +1165,7 @@ function frame(): void {
     instancing: !!s.instancing, lod: !!s.lod, smoothLod: !!s.smoothLod, impostors: !!s.impostors,
     lodColours: !!s.lodColours, culling: !!s.culling, windAnim: !!s.windAnim, season,
     sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, deviceFactor: phone ? 0.65 : 1.0,
+    taaActive: s.aa === 'TAA' || s.upscaler === 'TAAU (temporal)',
   });
   grass.update(camera, {
     density: Number(s.grass), distanceLod: !!s.grassLod, culling: !!s.culling,

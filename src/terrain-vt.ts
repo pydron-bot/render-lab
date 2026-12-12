@@ -1,11 +1,14 @@
 /**
- * D6: Terrain Virtual Texture (CoD Large-Scale Terrain adapted for WebGPU + WebGL 2).
+ * D6: 3-Tier Terrain Virtual Texture Clipmap (CoD Large-Scale Terrain adapted for WebGPU + WebGL 2).
  *
- * Streams blended multi-layer PBR terrain albedo + decals + roughness into a `1024×1024` RGBA8 page atlas
- * (`48` dynamic `128×128` pages with 4 px borders covering `16 m × 16 m` each around the camera, plus a `256×256`
- * whole-valley fallback tile in the bottom row). A `32×32` nearest-filtered indirection texture maps any world
- * coordinate in `[-256, +256]²` to its resident atlas page slot so the terrain shader drops from 4-layer hex-tiling
- * to **2 texture lookups per pixel**.
+ * Packs three seamless terrain detail tiers into a single `2048×1024` RGBA8 page atlas (8 MB, zero extra bindings):
+ *  - **Tier 0 (Near)**: `96` dynamic `128×128` pages (4 px border gutter, `16 m × 16 m` = `0.13 m/texel`), prioritized
+ *    forward along the camera's look direction and skipping deep submerged lakebed pages.
+ *  - **Tier 1 (Mid)**: `512×512` rolling clipmap (`320 m × 320 m` = `0.625 m/texel`) shifted ahead of the camera and
+ *    re-baked lazily only when the camera moves `>= 32 m` (0 ms steady state).
+ *  - **Tier 2 (Far)**: `512×512` whole-valley fallback (`1400 m` = `2.73 m/texel`, baked once).
+ * A `32×32` nearest-filtered indirection table maps `[-256, +256]²` to resident Tier 0 slots while 4-tap bilinear
+ * residency checks smoothly feather Tier 0 → Tier 1 → Tier 2 with zero rectangular page seams.
  */
 import * as THREE from 'three/webgpu';
 import {
@@ -14,26 +17,45 @@ import {
 import { fxNoise } from './shaderfx';
 import type { PbrLibrary } from './pbr-textures';
 import { TERRAIN_HALF, TERRAIN_SIZE, type TerrainMaps } from './terrain-lod';
+import { LAKE } from './world';
 
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
-const ATLAS = 1024;
+export const VT_ATLAS_W = 2048;
+export const VT_ATLAS_H = 1024;
 const PAGE_PX = 128;
 const BORDER_PX = 4;
 const USABLE_PX = PAGE_PX - BORDER_PX * 2; // 120 px inner usable area (4 px gutter on all sides)
-const COLS = ATLAS / PAGE_PX;              // 8 columns
-const CACHE_ROWS = 6;                      // rows 0..5 = 48 dynamic high-res pages
-const MAX_SLOTS = COLS * CACHE_ROWS;       // 48 slots
-const GRID = 32;                           // 32×32 virtual page grid covering 512 m × 512 m around origin
+const COLS_W = VT_ATLAS_W / PAGE_PX;       // 16 columns across 2048 px
+const ROWS_H = VT_ATLAS_H / PAGE_PX;       // 8 rows across 1024 px
+const MAX_SLOTS = 96;                      // 64 slots in left 1024×1024 + 32 slots in bottom-right 1024×512
+export const VT_GRID = 32;                 // 32×32 virtual page grid covering 512 m × 512 m around origin
 export const VT_PAGE_WORLD = 16;           // 16 m × 16 m per virtual page (13.3 cm/texel)
-export const VT_WORLD_SPAN = GRID * VT_PAGE_WORLD; // 512 m
-export const VT_WORLD_HALF = VT_WORLD_SPAN * 0.5;  // 256 m
-// Whole-valley fallback occupies bottom-left 256×256 of the same 1024×1024 atlas (zero extra samplers!)
-const FALLBACK_X = 0;
-const FALLBACK_Y = CACHE_ROWS * PAGE_PX;   // 768
-const FALLBACK_SZ = 256;
+export const VT_WORLD_SPAN = VT_GRID * VT_PAGE_WORLD; // 512 m
+export const VT_WORLD_HALF = VT_WORLD_SPAN * 0.5;     // 256 m
 
-const MAX_PAGES_PER_FRAME = 6;
+// Tier 1 (Mid rolling clipmap) & Tier 2 (Far whole-valley fallback) occupy the top-right 1024×512 of the same atlas.
+const MID_X = 1024;
+const MID_Y = 0;
+const MID_SZ = 512;
+const MID_BORDER_PX = 2;
+const MID_USABLE_PX = MID_SZ - MID_BORDER_PX * 2; // 508 px usable inner window
+export const VT_MID_SPAN = 320;                   // 320 m × 320 m rolling window (0.625 m/texel)
+const MID_SNAP = 16;
+const MID_REBAKE_DIST = 32;
+
+const FALLBACK_X = 1536;
+const FALLBACK_Y = 0;
+const FALLBACK_SZ = 512;
+
+const MAX_PAGES_PER_FRAME = 8;
+
+/** Map slot index `0..95` to `(sx, sy)` tile coordinates on the `16×8` grid without overlapping Mid/Far (`sx>=8, sy<4`). */
+function slotCoords(slotIdx: number): [number, number] {
+  if (slotIdx < 64) return [slotIdx % 8, Math.floor(slotIdx / 8)];
+  const k = slotIdx - 64;
+  return [8 + (k % 8), 4 + Math.floor(k / 8)];
+}
 
 const TERRAIN_DECALS: readonly [number, number, number, number, number][] = [
   [14.2, 19.6, 2.8, 0.7, 0.85],
@@ -46,42 +68,44 @@ const heightReveal = (weight: N, detailH: N, sharpness: number) =>
   clamp(detailH.mul(sharpness).add(weight.mul(1 + sharpness)).sub(sharpness), 0.0, 1.0);
 
 export interface TerrainVT {
-  /** 1024×1024 RGBA8 atlas: RGB = linear blended terrain albedo, A = roughness. */
+  /** 2048×1024 RGBA8 atlas: RGB = linear blended terrain albedo, A = roughness. */
   atlasTex: THREE.Texture;
-  /** 32×32 RGBA8 nearest indirection table: R = slotX/8, G = slotY/8, B = recency, A = resident (0 or 1). */
+  /** 32×32 RGBA8 nearest indirection table: R = (sx+0.5)/16, G = (sy+0.5)/8, B = recency, A = resident (0 or 1). */
   indirTex: THREE.DataTexture;
-  /** 1 = terrain fragment shader reads virtual texture (2 lookups); 0 = direct multi-layer evaluation. */
+  /** World-space rectangle `(minX, minZ, span, span)` of the active `512×512` Mid-Range rolling clipmap. */
+  uMidRect: N & { value: THREE.Vector4 };
+  /** 1 = terrain fragment shader reads virtual texture; 0 = direct multi-layer evaluation. */
   uEnabled: N & { value: number };
   /** 1 = `Show → terrain VT pages` debug overlay (cached page grid, borders, residency heat). */
   uDebug: N & { value: number };
-  /** Number of resident pages currently cached in the 48-slot atlas. */
+  /** Number of resident pages currently cached in the 96-slot atlas. */
   residentCount: number;
   /** Pages baked on the most recent frame (0 once converged). */
   bakedThisFrame: number;
-  /** Stream up to 6 dirty pages per frame around the camera; bakes fallback once. */
+  /** Stream up to 8 dirty pages per frame ahead of the camera; updates Mid clipmap lazily & bakes Far once. */
   update(renderer: THREE.WebGPURenderer, camera: THREE.Camera, enabled: boolean, debug: boolean): void;
   /** Invalidate all pages overlapping a world rectangle (e.g. when mud/decals change). */
   invalidateWorldRect(minX: number, minZ: number, maxX: number, maxZ: number): void;
-  /** Force all cached pages & fallback to re-bake (called automatically when PBR WebPs finish loading). */
+  /** Force all cached pages, Mid clipmap & Far fallback to re-bake (called when PBR textures finish loading). */
   invalidateAll(): void;
   dispose(): void;
 }
 
 export function buildTerrainVT(pbr: PbrLibrary, maps: TerrainMaps): TerrainVT {
-  const rt = new THREE.RenderTarget(ATLAS, ATLAS, {
+  const rt = new THREE.RenderTarget(VT_ATLAS_W, VT_ATLAS_H, {
     type: THREE.UnsignedByteType,
     depthBuffer: false,
     stencilBuffer: false,
   });
-  // Disable mipmaps on the tiled page atlas so bilinear filtering never bleeds across 128×128 page gutters.
+  // Disable mipmaps on the tiled page atlas so bilinear filtering never bleeds across page gutters.
   rt.texture.minFilter = THREE.LinearFilter;
   rt.texture.magFilter = THREE.LinearFilter;
   rt.texture.generateMipmaps = false;
   rt.texture.colorSpace = THREE.LinearSRGBColorSpace;
   rt.texture.name = 'terrain VT atlas';
 
-  const indirData = new Uint8Array(GRID * GRID * 4);
-  const indirTex = new THREE.DataTexture(indirData, GRID, GRID, THREE.RGBAFormat, THREE.UnsignedByteType);
+  const indirData = new Uint8Array(VT_GRID * VT_GRID * 4);
+  const indirTex = new THREE.DataTexture(indirData, VT_GRID, VT_GRID, THREE.RGBAFormat, THREE.UnsignedByteType);
   indirTex.wrapS = indirTex.wrapT = THREE.ClampToEdgeWrapping;
   indirTex.minFilter = indirTex.magFilter = THREE.NearestFilter;
   indirTex.generateMipmaps = false;
@@ -90,6 +114,7 @@ export function buildTerrainVT(pbr: PbrLibrary, maps: TerrainMaps): TerrainVT {
 
   const uEnabled = uniform(0);
   const uDebug = uniform(0);
+  const uMidRect = uniform(new THREE.Vector4(-VT_MID_SPAN * 0.5, -VT_MID_SPAN * 0.5, VT_MID_SPAN, VT_MID_SPAN));
 
   // ---- Unlit GPU page baker (renders a single 128×128 page or the 256×256 whole-valley fallback per call)
   const uPageRect = uniform(new THREE.Vector4(-TERRAIN_HALF, -TERRAIN_HALF, TERRAIN_SIZE, TERRAIN_SIZE));
@@ -198,25 +223,28 @@ export function buildTerrainVT(pbr: PbrLibrary, maps: TerrainMaps): TerrainVT {
     lastUsed: number;
   }
   const slots: SlotState[] = Array.from({ length: MAX_SLOTS }, () => ({ gx: -1, gz: -1, dirty: true, lastUsed: 0 }));
-  // Map virtual page index (gz * GRID + gx) → slot index (-1 if uncached)
-  const pageToSlot = new Int16Array(GRID * GRID).fill(-1);
+  // Map virtual page index (gz * VT_GRID + gx) → slot index (-1 if uncached)
+  const pageToSlot = new Int16Array(VT_GRID * VT_GRID).fill(-1);
   let frameTick = 1;
   let fallbackDirty = true;
+  let midDirty = true;
+  let midCenterX = 1e9;
+  let midCenterZ = 1e9;
   let indirDirty = true;
+  const tmpDir = new THREE.Vector3();
 
   pbr.ready.then(() => {
     vt.invalidateAll();
   });
 
   function writeIndir(gx: number, gz: number, slotIdx: number, age: number): void {
-    const o = (gz * GRID + gx) * 4;
+    const o = (gz * VT_GRID + gx) * 4;
     if (slotIdx < 0) {
       indirData[o] = 0; indirData[o + 1] = 0; indirData[o + 2] = 0; indirData[o + 3] = 0;
     } else {
-      const sx = slotIdx % COLS;
-      const sy = Math.floor(slotIdx / COLS);
-      indirData[o] = Math.round(((sx + 0.5) / COLS) * 255);
-      indirData[o + 1] = Math.round(((sy + 0.5) / COLS) * 255);
+      const [sx, sy] = slotCoords(slotIdx);
+      indirData[o] = Math.round(((sx + 0.5) / COLS_W) * 255);
+      indirData[o + 1] = Math.round(((sy + 0.5) / ROWS_H) * 255);
       indirData[o + 2] = Math.min(255, Math.max(20, age));
       indirData[o + 3] = 255;
     }
@@ -231,33 +259,38 @@ export function buildTerrainVT(pbr: PbrLibrary, maps: TerrainMaps): TerrainVT {
     renderer.render(bakeScene, bakeCam);
   }
 
-  // Reusable list of desired virtual pages around camera sorted by distance
-  const desired: { gx: number; gz: number; d2: number }[] = [];
+  // Reusable list of desired virtual pages around camera sorted by forward-biased visibility score
+  const desired: { gx: number; gz: number; score: number }[] = [];
 
   const vt: TerrainVT = {
     atlasTex: rt.texture,
     indirTex,
+    uMidRect,
     uEnabled,
     uDebug,
     residentCount: 0,
     bakedThisFrame: 0,
     invalidateAll() {
       fallbackDirty = true;
+      midDirty = true;
       for (let i = 0; i < MAX_SLOTS; i++) {
         if (slots[i].gx >= 0) slots[i].dirty = true;
       }
     },
     invalidateWorldRect(minX, minZ, maxX, maxZ) {
       const gx0 = Math.max(0, Math.floor((minX + VT_WORLD_HALF) / VT_PAGE_WORLD));
-      const gx1 = Math.min(GRID - 1, Math.floor((maxX + VT_WORLD_HALF) / VT_PAGE_WORLD));
+      const gx1 = Math.min(VT_GRID - 1, Math.floor((maxX + VT_WORLD_HALF) / VT_PAGE_WORLD));
       const gz0 = Math.max(0, Math.floor((minZ + VT_WORLD_HALF) / VT_PAGE_WORLD));
-      const gz1 = Math.min(GRID - 1, Math.floor((maxZ + VT_WORLD_HALF) / VT_PAGE_WORLD));
+      const gz1 = Math.min(VT_GRID - 1, Math.floor((maxZ + VT_WORLD_HALF) / VT_PAGE_WORLD));
       for (let gz = gz0; gz <= gz1; gz++) {
         for (let gx = gx0; gx <= gx1; gx++) {
-          const slotIdx = pageToSlot[gz * GRID + gx];
+          const slotIdx = pageToSlot[gz * VT_GRID + gx];
           if (slotIdx >= 0) slots[slotIdx].dirty = true;
         }
       }
+      // Mark Mid clipmap dirty if the invalidated rect overlaps it
+      const r = uMidRect.value;
+      if (maxX >= r.x && minX <= r.x + r.z && maxZ >= r.y && minZ <= r.y + r.w) midDirty = true;
     },
     update(renderer, camera, enabled, debug) {
       uEnabled.value = enabled ? 1 : 0;
@@ -268,32 +301,57 @@ export function buildTerrainVT(pbr: PbrLibrary, maps: TerrainMaps): TerrainVT {
       frameTick++;
       const cx = camera.position.x;
       const cz = camera.position.z;
+      camera.getWorldDirection(tmpDir);
+      const hLen = Math.hypot(tmpDir.x, tmpDir.z);
+      const fx = hLen > 1e-4 ? tmpDir.x / hLen : 0;
+      const fz = hLen > 1e-4 ? tmpDir.z / hLen : 1;
 
-      // Score nearby pages inside a 110 m radius around the camera (nearest 48 stay cached).
+      // Lazy Tier 1 (Mid 512×512 rolling clipmap): snap 40 m ahead of camera to 16 m multiples, rebake only on >= 32 m move.
+      const targetMidX = Math.round((cx + fx * 40) / MID_SNAP) * MID_SNAP;
+      const targetMidZ = Math.round((cz + fz * 40) / MID_SNAP) * MID_SNAP;
+      if (Math.hypot(targetMidX - midCenterX, targetMidZ - midCenterZ) >= MID_REBAKE_DIST) {
+        midCenterX = targetMidX;
+        midCenterZ = targetMidZ;
+        midDirty = true;
+      }
+
+      // Score candidate Tier 0 pages biased forward along view direction & deprioritizing deep lakebed!
       desired.length = 0;
-      const cgx = Math.floor((cx + VT_WORLD_HALF) / VT_PAGE_WORLD);
-      const cgz = Math.floor((cz + VT_WORLD_HALF) / VT_PAGE_WORLD);
-      const rad = 5;
+      const focusX = cx + fx * 44;
+      const focusZ = cz + fz * 44;
+      const fgx = Math.floor((focusX + VT_WORLD_HALF) / VT_PAGE_WORLD);
+      const fgz = Math.floor((focusZ + VT_WORLD_HALF) / VT_PAGE_WORLD);
+      const rad = 9;
       for (let dz = -rad; dz <= rad; dz++) {
-        const gz = cgz + dz;
-        if (gz < 0 || gz >= GRID) continue;
+        const gz = fgz + dz;
+        if (gz < 0 || gz >= VT_GRID) continue;
         for (let dx = -rad; dx <= rad; dx++) {
-          const gx = cgx + dx;
-          if (gx < 0 || gx >= GRID) continue;
+          const gx = fgx + dx;
+          if (gx < 0 || gx >= VT_GRID) continue;
           const px = -VT_WORLD_HALF + (gx + 0.5) * VT_PAGE_WORLD;
           const pz = -VT_WORLD_HALF + (gz + 0.5) * VT_PAGE_WORLD;
-          const d2 = (px - cx) * (px - cx) + (pz - cz) * (pz - cz);
-          desired.push({ gx, gz, d2 });
+          const vx = px - cx;
+          const vz = pz - cz;
+          const dCam = Math.hypot(vx, vz);
+          let score = dCam;
+          if (dCam >= 26) {
+            const dotFwd = (vx * fx + vz * fz) / dCam;
+            const dirMul = 1.0 - 0.52 * dotFwd; // 0.48× ahead, 1.52× behind camera
+            const lakeD = Math.hypot(px - LAKE.x, (pz - LAKE.z) * 0.8);
+            const lakePen = lakeD < LAKE.r - 12 ? 44 : 0; // dry shore & hillsides beat deep submerged bed
+            score = dCam * dirMul + lakePen;
+          }
+          desired.push({ gx, gz, score });
         }
       }
-      desired.sort((a, b) => a.d2 - b.d2);
+      desired.sort((a, b) => a.score - b.score);
       const topN = Math.min(MAX_SLOTS, desired.length);
 
       // Touch already-resident pages so LRU only evicts far pages outside the active working set.
       const toBake: { slotIdx: number; gx: number; gz: number }[] = [];
       for (let i = 0; i < topN; i++) {
         const { gx, gz } = desired[i];
-        const key = gz * GRID + gx;
+        const key = gz * VT_GRID + gx;
         const existing = pageToSlot[key];
         if (existing >= 0) {
           slots[existing].lastUsed = frameTick;
@@ -306,7 +364,7 @@ export function buildTerrainVT(pbr: PbrLibrary, maps: TerrainMaps): TerrainVT {
       // Allocate LRU slots for missing high-priority pages (up to budget per frame).
       for (let i = 0; i < topN && toBake.length < MAX_PAGES_PER_FRAME; i++) {
         const { gx, gz } = desired[i];
-        const key = gz * GRID + gx;
+        const key = gz * VT_GRID + gx;
         if (pageToSlot[key] >= 0) continue;
 
         let bestSlot = -1;
@@ -320,7 +378,7 @@ export function buildTerrainVT(pbr: PbrLibrary, maps: TerrainMaps): TerrainVT {
         // Evict old owner if present
         const old = slots[bestSlot];
         if (old.gx >= 0) {
-          pageToSlot[old.gz * GRID + old.gx] = -1;
+          pageToSlot[old.gz * VT_GRID + old.gx] = -1;
           writeIndir(old.gx, old.gz, -1, 0);
         }
         old.gx = gx;
@@ -331,7 +389,7 @@ export function buildTerrainVT(pbr: PbrLibrary, maps: TerrainMaps): TerrainVT {
         toBake.push({ slotIdx: bestSlot, gx, gz });
       }
 
-      if (!fallbackDirty && toBake.length === 0) {
+      if (!fallbackDirty && !midDirty && toBake.length === 0) {
         if (indirDirty) {
           indirTex.needsUpdate = true;
           indirDirty = false;
@@ -339,7 +397,7 @@ export function buildTerrainVT(pbr: PbrLibrary, maps: TerrainMaps): TerrainVT {
         return;
       }
 
-      // Render fallback + dirty pages directly into their sub-tiles in `rt`!
+      // Render Far fallback, Mid rolling clipmap, and dirty Near pages directly into their sub-tiles in `rt`!
       const prevTarget = renderer.getRenderTarget();
       const prevAuto = renderer.autoClear;
       const prevScissor = renderer.getScissorTest();
@@ -355,14 +413,26 @@ export function buildTerrainVT(pbr: PbrLibrary, maps: TerrainMaps): TerrainVT {
           vt.bakedThisFrame++;
         }
 
-        // Expand each page's world rect by the 4 px border gutter so bilinear taps at page edges are seamless!
+        if (midDirty) {
+          midDirty = false;
+          const midMinX = midCenterX - VT_MID_SPAN * 0.5;
+          const midMinZ = midCenterZ - VT_MID_SPAN * 0.5;
+          uMidRect.value.set(midMinX, midMinZ, VT_MID_SPAN, VT_MID_SPAN);
+          const midBorder = (MID_BORDER_PX / MID_USABLE_PX) * VT_MID_SPAN;
+          const midFull = VT_MID_SPAN + midBorder * 2;
+          uPageMip.value = 1.5;
+          uPageRect.value.set(midMinX - midBorder, midMinZ - midBorder, midFull, midFull);
+          renderSubTile(renderer, MID_X, MID_Y, MID_SZ, MID_SZ);
+          vt.bakedThisFrame++;
+        }
+
+        // Expand each Near page's world rect by the 4 px border gutter so bilinear taps at page edges are seamless!
         const borderWorld = (BORDER_PX / USABLE_PX) * VT_PAGE_WORLD;
         const fullWorld = VT_PAGE_WORLD + borderWorld * 2;
         uPageMip.value = 0.0;
 
         for (const item of toBake) {
-          const sx = item.slotIdx % COLS;
-          const sy = Math.floor(item.slotIdx / COLS);
+          const [sx, sy] = slotCoords(item.slotIdx);
           const wx0 = -VT_WORLD_HALF + item.gx * VT_PAGE_WORLD - borderWorld;
           const wz0 = -VT_WORLD_HALF + item.gz * VT_PAGE_WORLD - borderWorld;
           uPageRect.value.set(wx0, wz0, fullWorld, fullWorld);
@@ -373,8 +443,8 @@ export function buildTerrainVT(pbr: PbrLibrary, maps: TerrainMaps): TerrainVT {
         }
       } finally {
         rt.scissorTest = false;
-        rt.viewport.set(0, 0, ATLAS, ATLAS);
-        rt.scissor.set(0, 0, ATLAS, ATLAS);
+        rt.viewport.set(0, 0, VT_ATLAS_W, VT_ATLAS_H);
+        rt.scissor.set(0, 0, VT_ATLAS_W, VT_ATLAS_H);
         renderer.setScissorTest(prevScissor);
         renderer.setRenderTarget(prevTarget);
         renderer.autoClear = prevAuto;

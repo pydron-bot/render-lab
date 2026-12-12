@@ -321,6 +321,8 @@ export interface ForestOptions {
   sunColor: THREE.Color;
   night: number;
   deviceFactor: number;
+  /** True when TAA / TAAU is active so wider Bayer dither LOD cross-fade resolves cleanly. */
+  taaActive?: boolean;
 }
 
 export interface Forest {
@@ -822,9 +824,10 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
 
       const t01 = o.lod ? 0.0085 / Math.max(0.35, o.deviceFactor) : 0;     // ~68 m for a 5 m radius tree at desktop
       const t12 = o.impostors ? 0.0030 / Math.max(0.35, o.deviceFactor) : 0; // ~118 m
-      const band = o.smoothLod ? 0.09 : 0;
+      // Narrow the Bayer dither transition when TAA/TAAU is off so midground trees don't park in a visible checkerboard.
+      const band = o.smoothLod ? (o.taaActive ? 0.09 : 0.03) : 0;
 
-      const optHash = `${o.culling ? 1 : 0}|${o.lod ? 1 : 0}|${o.smoothLod ? 1 : 0}|${o.impostors ? 1 : 0}|${o.deviceFactor.toFixed(2)}|${(persp.fov || 55).toFixed(1)}`;
+      const optHash = `${o.culling ? 1 : 0}|${o.lod ? 1 : 0}|${o.smoothLod ? 1 : 0}|${o.taaActive ? 1 : 0}|${o.impostors ? 1 : 0}|${o.deviceFactor.toFixed(2)}|${(persp.fov || 55).toFixed(1)}`;
       const camMoved = cp.distanceToSquared(lastCamPos) > 4e-4 || Math.abs(camera.quaternion.dot(lastCamQuat)) < 0.999999;
       if (!camMoved && optHash === lastOptHash) return;
       lastCamPos.copy(cp);

@@ -15,7 +15,7 @@ import {
 import { fx, fxNoise } from './shaderfx';
 import type { PbrArrayMaps, PbrLibrary, PbrMaterialMaps } from './pbr-textures';
 import { TERRAIN_HALF, TERRAIN_SIZE } from './terrain-lod';
-import { VT_PAGE_WORLD, VT_WORLD_HALF, VT_WORLD_SPAN, type TerrainVT } from './terrain-vt';
+import { VT_GRID, VT_PAGE_WORLD, VT_WORLD_HALF, VT_WORLD_SPAN, type TerrainVT } from './terrain-vt';
 
 /** Loose TSL node alias (validated by building shaders on both WebGPU & WebGL 2). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -543,7 +543,7 @@ export function attachTerrainSurface(
 
     if (vt) {
       If(vt.uEnabled.greaterThan(0.5), () => {
-        // D6: Virtual Texture fast path — 2 texture reads total (32×32 indirection + 1024² page atlas).
+        // D6: 3-Tier Virtual Texture fast path (2048×1024 atlas: 96 Near 16 m pages → Mid 320 m clipmap → Far 1400 m).
         const vtUv = wp.xz.add(VT_WORLD_HALF).div(VT_WORLD_SPAN).toVar();
         const inGrid = vtUv.x.greaterThanEqual(0.0).and(vtUv.x.lessThan(1.0))
           .and(vtUv.y.greaterThanEqual(0.0)).and(vtUv.y.lessThan(1.0));
@@ -551,30 +551,76 @@ export function attachTerrainSurface(
         const resident = inGrid.and(indir.a.greaterThan(0.5));
         const loc = fract(wp.xz.add(VT_WORLD_HALF).div(VT_PAGE_WORLD)).toVar();
 
-        const atlasUv = vec2(0.0).toVar();
+        // Guaranteed C0-continuous smooth feather along every boundary (edges + convex/concave corners) of resident pages.
+        const nearW = float(0.0).toVar();
+        nearW.assign(float(0.0));
         If(resident, () => {
-          const slotOrigin = floor(indir.xy.mul(8.0)).div(8.0);
-          // Map [0..1] into inner [4..124]/1024 of the 128×128 page slot (4 px border prevents edge bleed)
-          atlasUv.assign(slotOrigin.add(vec2(4.0 / 1024.0).add(loc.mul(120.0 / 1024.0))));
-        }).Else(() => {
-          // Whole-valley fallback occupies bottom-left 256×256 quadrant (x ∈ [0, 0.25], y ∈ [0.75, 1.0])
-          const fbUv = clamp(wp.xz.add(TERRAIN_HALF).div(TERRAIN_SIZE), 0.002, 0.998);
-          atlasUv.assign(vec2(fbUv.x.mul(0.25), float(0.75).add(fbUv.y.mul(0.25))));
+          const gp = vtUv.mul(VT_GRID).sub(0.5).toVar();
+          const g0 = floor(gp).toVar();
+          const gf = fract(gp).toVar();
+          const invG = 1.0 / VT_GRID;
+          const loC = 0.5 * invG;
+          const hiC = 1.0 - 0.5 * invG;
+          const a00 = texture(vt.indirTex, clamp(g0.add(0.5).mul(invG), loC, hiC)).level(float(0)).a;
+          const a10 = texture(vt.indirTex, clamp(g0.add(vec2(1.5, 0.5)).mul(invG), loC, hiC)).level(float(0)).a;
+          const a01 = texture(vt.indirTex, clamp(g0.add(vec2(0.5, 1.5)).mul(invG), loC, hiC)).level(float(0)).a;
+          const a11 = texture(vt.indirTex, clamp(g0.add(vec2(1.5, 1.5)).mul(invG), loC, hiC)).level(float(0)).a;
+          const bilerpA = mix(mix(a00, a10, gf.x), mix(a01, a11, gf.x), gf.y);
+          nearW.assign(smoothstep(0.76, 0.99, bilerpA));
         });
 
-        const smp = texture(vt.atlasTex, atlasUv).level(float(0));
-        finAlb.assign(smp.rgb);
-        finRough.assign(smp.a);
+        // Tier 1 (Mid 512×512 rolling 320 m window) & Tier 2 (Far 512×512 whole-valley fallback), feathered over ~29 m.
+        const midLoc = wp.xz.sub(vt.uMidRect.xy).div(vt.uMidRect.zw).toVar();
+        const midEdge = min(min(midLoc.x, float(1.0).sub(midLoc.x)), min(midLoc.y, float(1.0).sub(midLoc.y))).toVar();
+        const midW = smoothstep(0.0, 0.09, midEdge).toVar();
 
-        // `Show → terrain VT pages` overlay: green = resident high-res 16 m page, amber = whole-valley fallback, white = page grid.
+        const baseSmp = vec4(0.25, 0.35, 0.16, 0.88).toVar();
+        baseSmp.assign(vec4(0.25, 0.35, 0.16, 0.88));
+        If(nearW.lessThan(0.995), () => {
+          const farSmp = vec4(0.25, 0.35, 0.16, 0.88).toVar();
+          If(midW.lessThan(0.995), () => {
+            const fbUv = clamp(wp.xz.add(TERRAIN_HALF).div(TERRAIN_SIZE), 0.002, 0.998);
+            const farUv = vec2(float(0.75).add(fbUv.x.mul(0.25)), fbUv.y.mul(0.5));
+            farSmp.assign(texture(vt.atlasTex, farUv).level(float(0)));
+          });
+          If(midW.greaterThan(0.005), () => {
+            const cMid = clamp(midLoc, 0.0, 1.0);
+            const midUv = vec2(
+              float(0.5 + 2.0 / 2048.0).add(cMid.x.mul(508.0 / 2048.0)),
+              float(2.0 / 1024.0).add(cMid.y.mul(508.0 / 1024.0)),
+            );
+            const midSmp = texture(vt.atlasTex, midUv).level(float(0));
+            baseSmp.assign(mix(farSmp, midSmp, midW));
+          }).Else(() => {
+            baseSmp.assign(farSmp);
+          });
+          // Zero-mean procedural grain preserves natural grass/earth texture across Mid & Far tiers with zero tone shift!
+          const gNoise = fxNoise(wp.xz.mul(0.28)).mul(0.55).add(fxNoise(wp.xz.mul(0.85).add(11.7)).mul(0.45));
+          baseSmp.rgb.mulAssign(mix(0.87, 1.13, gNoise));
+        });
+
+        If(nearW.greaterThan(0.005), () => {
+          const sx = floor(indir.x.mul(16.0));
+          const sy = floor(indir.y.mul(8.0));
+          const nearUv = vec2(
+            sx.div(16.0).add(4.0 / 2048.0).add(loc.x.mul(120.0 / 2048.0)),
+            sy.div(8.0).add(4.0 / 1024.0).add(loc.y.mul(120.0 / 1024.0)),
+          );
+          const nearSmp = texture(vt.atlasTex, nearUv).level(float(0));
+          baseSmp.assign(mix(baseSmp, nearSmp, nearW));
+        });
+
+        finAlb.assign(baseSmp.rgb);
+        finRough.assign(baseSmp.a);
+
+        // `Show → terrain VT pages` overlay: green/teal = Near 16 m pages, blue = Mid 320 m clipmap, amber = Far valley.
         If(vt.uDebug.greaterThan(0.5), () => {
           const edge = min(min(loc.x, float(1.0).sub(loc.x)), min(loc.y, float(1.0).sub(loc.y)));
           const gridLine = float(1.0).sub(smoothstep(0.0, 0.025, edge));
-          const tileTint = vec3(0.95, 0.55, 0.12).toVar();
-          If(resident, () => {
-            tileTint.assign(mix(vec3(0.10, 0.82, 0.38), vec3(0.12, 0.72, 0.95), fract(indir.x.mul(7.0).add(indir.y.mul(13.0)))));
-          });
-          finAlb.assign(mix(mix(finAlb, tileTint, 0.55), vec3(1.0, 1.0, 1.0), gridLine.mul(0.85)));
+          const nearTint = mix(vec3(0.10, 0.82, 0.38), vec3(0.12, 0.72, 0.95), fract(indir.x.mul(13.0).add(indir.y.mul(7.0))));
+          const midFarTint = mix(vec3(0.95, 0.55, 0.12), vec3(0.25, 0.45, 0.92), midW);
+          const tileTint = mix(midFarTint, nearTint, nearW);
+          finAlb.assign(mix(mix(finAlb, tileTint, 0.52), vec3(1.0, 1.0, 1.0), gridLine.mul(0.75)));
         });
       }).Else(() => {
         runDirect();
@@ -608,7 +654,7 @@ export function attachTerrainSurface(
     const pZ = wp.xy, dxZ = dFdx(pZ).toVar(), dyZ = dFdy(pZ).toVar();
 
     const camDist = length(cameraPosition.sub(wp)).toVar();
-    const nFade = float(1.0).sub(smoothstep(40.0, 85.0, camDist)).mul(surf.uNormalStrength as THREE.Node<'float'>).toVar();
+    const nFade = float(1.0).sub(smoothstep(55.0, 145.0, camDist)).mul(surf.uNormalStrength as THREE.Node<'float'>).toVar();
 
     const finNrm = vec3(0.0).toVar();
     const finAo = float(1.0).toVar();

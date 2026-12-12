@@ -4,6 +4,12 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.1.8 — 2026-12-11
+Seamless 3-Tier Terrain Virtual Texture Clipmap & Non-TAA Foliage Polish (`src/terrain-vt.ts`, `src/surface.ts`, `src/trees.ts`, `src/main.ts`):
+- **3-Tier `2048×1024` VT Clipmap Atlas (`src/terrain-vt.ts`):** upgraded Terrain Virtual Texturing from 48 isotropic pages + `256×256` fallback (`5.47 m/texel`, 41× cliff) to **96 forward-biased `16 m` Near pages** (`0.13 m/texel`, deprioritizing deep submerged lakebed so visible land ahead gets ~2× reach), a **`512×512` rolling `320 m` Mid-Range clipmap** (`0.625 m/texel` — 9× sharper, rebaked lazily only when the camera moves `>= 32 m`), and a **`512×512` whole-valley Far fallback** (`2.73 m/texel`, 2× sharper) all inside one 8 MB atlas.
+- **Zero-Seam C0 Cross-Fading & Extended Terrain Normal Range (`src/surface.ts`):** replaced the hard boolean `If(resident)` switch with a 4-tap bilinear residency feather (`smoothstep(0.76, 0.99, bilerpA)`) that guarantees exact C0 continuity across every straight edge and corner, feathered the Mid-to-Far window over `~29 m`, added zero-mean organic ground grain on Mid/Far tiers, and extended `tNrmAo` terrain normal range from `40–85 m` to `55–145 m`.
+- **Tighter Non-TAA `smoothLod` Dither Band (`src/trees.ts`, `src/main.ts`):** narrowed the Bayer 4×4 LOD cross-fade band from `0.09 → 0.03` whenever `TAA` / `TAAU` is inactive (`SMAA` / `FXAA`), preventing midground trees on `Medium`/`High` from resting in a visible checkerboard state.
+
 ## 1.1.7 — 2026-12-11
 GPU Frustum Culling & Zero-Upload Caching for Forest & Grass Foliage (`src/trees.ts`, `src/impostor.ts`, `src/grass.ts`):
 - **WebGPU Compute Impostor Frustum & Projected-Area Culler (`src/trees.ts`, `src/impostor.ts`):** on desktop WebGPU, distant 8×8 hemi-octahedral forest impostors now upload static tree poses once at startup and dispatch `Fn().compute(count)` per species to test frustum visibility and smooth Bayer LOD cross-fade bands directly into `StorageInstancedBufferAttribute`s on the GPU (zero per-frame CPU impostor loops or buffer uploads, with automatic CPU fallback on WebGL 2 and iOS/iPadOS).
