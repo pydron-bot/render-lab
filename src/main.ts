@@ -18,6 +18,7 @@ import type { FestoonMode } from './lights-e';
 import type { ClothBrdfMode, MultiScatterMode, SpecAaMode, SssMode } from './materials-g';
 import type { GiMode } from './gi';
 import type { DrawStressMode, OitMode } from './perf-h';
+import { buildComputeGpu, type PathTraceMode } from './compute-gpu';
 import { buildUi } from './ui';
 import { buildTouchControls } from './touch-controls';
 import { buildMud } from './mud';
@@ -121,6 +122,8 @@ controls.mouseButtons.LEFT = null as unknown as THREE.MOUSE;
 // ---- the world
 const world = buildWorld();
 const scene = world.scene;
+const computeGpu = buildComputeGpu(renderer, scene, isWebGPU);
+world.notInMirror.push(computeGpu.swarmMesh);
 const forest = buildForest(renderer, world.wind, world.pbr);
 scene.add(forest.group);
 const grass = buildGrass(world.wind, world.pbr);
@@ -262,7 +265,7 @@ world.clouds.addShadowsTo(grass.material);
 let waoBaked = false;
 const fxPanel = buildFxPanel(renderer, scene, camera);
 // The reflection probe leaves out the small and see-through things (as RDR2's does).
-const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask, world.gi.probeVis, world.batchH.stressGroup]);
+const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask, world.gi.probeVis, world.batchH.stressGroup, computeGpu.swarmMesh]);
 
 let post: Post | null = null;
 let scale = Number(s.renderScale);
@@ -299,11 +302,12 @@ function resize(fromWindow = false): void {
 
 function rebuildPost(): void {
   post?.dispose();
-  post = buildPost(renderer, scene, camera, s, [grass.group, world.gi.probeVis, world.batchH.stressGroup], wao.fallback, world.clouds, {
+  post = buildPost(renderer, scene, camera, s, [grass.group, world.gi.probeVis, world.batchH.stressGroup, computeGpu.swarmMesh], wao.fallback, world.clouds, {
     terrainShadow: world.terrainShadow,
     extraLights: world.extraLights,
     gi: world.gi,
     batchH: world.batchH,
+    computeGpu,
   });
 }
 
@@ -1080,6 +1084,15 @@ function frame(): void {
   gpu.begin('pre');
   world.terrainShadow.update(renderer, world.sunDir, !!s.terrainShadows);
   world.terrainVT.update(renderer, camera, !!s.terrainVt || s.view === 'terrain VT pages', s.view === 'terrain VT pages');
+  // v0.20.0 WebGPU Compute upgrades: progressive path-tracer reference, 4096-particle GPU swarm+culler & 192-probe GPU SDF pass
+  computeGpu.update(renderer, camera, {
+    dt, time, sunDir: world.sunDir, sunColor: world.sun.color,
+    skyZenith: world.atmosphere.zenithColor, skyHorizon: world.atmosphere.horizonColor,
+    night: world.night, wind: effWind, whiteFurnace: !!s.whiteFurnace,
+    ptMode: (String(s.pathTraceRef ?? 'off') as PathTraceMode),
+    ptView: s.view === 'path trace reference',
+    computeSwarm: !!s.computeSwarm,
+  });
   world.boat.updateWake(renderer);
   world.crestWater.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night);
   world.clouds.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night, {

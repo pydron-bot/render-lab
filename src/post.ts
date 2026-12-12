@@ -38,6 +38,7 @@ import { buildBatchHDebugNode, SoftwareVrsNode, type BatchHSystem } from './perf
 import {
   applyColourSpaceAndWb, buildTaaRejectionView, CinematicDofNode, Fsr1Node, kelvinWhiteBalanceGain, LocalTonemapNode,
 } from './camera-i';
+import type { ComputeGpuSystem } from './compute-gpu';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -85,7 +86,7 @@ export interface Post {
 }
 
 /** The settings that change which passes are in the chain (anything else is a uniform). */
-export const CHAIN_KEYS = ['aa', 'ao', 'giMode', 'ssr', 'ssrQuality', 'dof', 'localTonemap', 'upscaler', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'sssMode', 'nightLook', 'motionBlur', 'grade', 'lens', 'mobileBandwidth', 'softwareVrs', 'view'];
+export const CHAIN_KEYS = ['aa', 'ao', 'giMode', 'ssr', 'ssrQuality', 'dof', 'localTonemap', 'upscaler', 'pathTraceRef', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'sssMode', 'nightLook', 'motionBlur', 'grade', 'lens', 'mobileBandwidth', 'softwareVrs', 'view'];
 
 const GRADES: Record<string, { lift: number[]; gamma: number[]; gain: number[]; sat: number; contrast: number }> = {
   off: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 1, contrast: 1 },
@@ -442,6 +443,7 @@ export interface BatchEPostDeps {
   extraLights: ExtraLights;
   gi?: GiSystem;
   batchH?: BatchHSystem;
+  computeGpu?: ComputeGpuSystem;
 }
 
 export function buildPost(
@@ -468,7 +470,9 @@ export function buildPost(
   const baseDetailView = view === 'base / detail layers';
   const upscaleAnalysisView = view === 'upscale analysis';
   const taaRejectionView = view === 'TAA rejection';
+  const ptRefView = view === 'path trace reference';
   const final = view === 'final';
+  const ptMode = ptRefView ? 'full screen' : String(s.pathTraceRef ?? 'off');
   const dofMode = s.dof === true ? 'cinematic bokeh' : s.dof === false ? 'off' : String(s.dof ?? 'off');
   const localToneMode = String(s.localTonemap ?? 'off');
   const fsrOn = (s.upscaler === 'FSR 1 (EASU + RCAS)' && final) || upscaleAnalysisView;
@@ -1198,6 +1202,23 @@ export function buildPost(
   // ---- I5: Show → TAA rejection (velocity + depth-disocclusion rejection view)
   if (taaRejectionView && vel) {
     color = buildTaaRejectionView(vel, depthOf(), uProjInv);
+  }
+
+  // ---- v0.20.0: WebGPU Compute Progressive Monte Carlo Path-Tracer Reference overlay (split-screen or full-screen)
+  if ((ptMode !== 'off') && batchE?.computeGpu) {
+    const ptTex = batchE.computeGpu.ptTexture;
+    const isGpuPt = batchE.computeGpu.isWebGPU;
+    const c = color;
+    color = Fn(() => {
+      const rawPt = texture(ptTex, screenUV).level(float(0)).rgb;
+      // WebGPU path already outputs sRGB into StorageTexture; WebGL 2 HalfFloat fallback tone-maps here
+      const ptCol = isGpuPt ? rawPt : pow(clamp(rawPt.div(rawPt.add(vec3(1.0))), 0.0, 1.0), vec3(1.0 / 2.2));
+      if (ptMode === 'full screen') return vec4(ptCol, 1.0);
+      // Split-screen comparison: left = real-time PBR rasterizer, right = Compute Monte Carlo path tracer
+      const sep = smoothstep(0.0035, 0.0, abs(screenUV.x.sub(0.5)));
+      const side = select(screenUV.x.lessThan(0.5), c.rgb, ptCol);
+      return vec4(mix(side, vec3(0.25, 0.85, 1.0), sep), 1.0);
+    })();
   }
 
   // ---- Show → depth: log distance, white near.

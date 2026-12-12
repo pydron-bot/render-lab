@@ -4,6 +4,12 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.20.0 — 2026-12-11
+True WebGPU Compute Upgrades (`🧮` Track) & Mobile Version Badge (`src/compute-gpu.ts`, `src/ui.ts`, `src/post.ts`, `src/features.ts`, `src/main.ts`):
+- **Progressive WebGPU Compute Path-Tracer Reference (`src/compute-gpu.ts`):** real 3-bounce Monte Carlo GGX + Lambert path tracer running in a WebGPU compute shader (`512×288` = 147,456 threads/frame) writing to a 32-bit float `StorageBufferAttribute` progressive accumulator and `StorageTexture` output (with automatic ping-pong fragment fallback on WebGL 2). Ray-traces our exact PBR Material Chart & White Furnace Studio so you can compare ground-truth multi-scattering BRDFs in `split screen` or `full screen` (`Compute path-trace ref` / `Show → path trace reference`).
+- **WebGPU Compute 4,096-Particle Wind Swarm + GPU Frustum Culler (`src/compute-gpu.ts`):** `Fn(...).compute(4096)` advecting 4,096 fireflies/pollen/campfire embers in VRAM `StorageInstancedBufferAttribute`s and running GPU-side camera frustum culling per particle (`0 ms` CPU per-particle work), paired with a 192-thread GPU Global-SDF probe radiance compute pass.
+- **Mobile Version Badge (`src/ui.ts`):** split `#td-ver` (`v0.20.0`) out of the desktop-only `#td-title` so the live version number stays cleanly visible right next to the `WebGPU`/`WebGL 2` badge on phones and narrow portrait screens.
+
 ## 0.19.0 — 2026-12-11
 Batch I — Camera & Image (Final-Frame Cinematography — completing the entire Nature roadmap!) (`src/camera-i.ts`, `src/post.ts`, `src/features.ts`, `src/main.ts`):
 - **I1 Cinematic Physical Bokeh DoF (`src/camera-i.ts`, `src/post.ts`):** physical f-stop Circle of Confusion (`Aperture (f-stop)` `1.4`–`16`), procedural N-blade diaphragm (`5`, `6`, `7`, `8`, `circular`), layered foreground/background gather with highlight bokeh disc boost, **Focus track boat** follow-focus toggle, `three.js` comparison mode, and `Show → CoC tiles`.

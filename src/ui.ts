@@ -33,7 +33,8 @@ export function buildUi(
       padding: max(8px, env(safe-area-inset-top)) max(10px, env(safe-area-inset-right)) 8px max(10px, env(safe-area-inset-left));
       font: 12px/1.3 system-ui, sans-serif; color: #e8edf3; background: linear-gradient(#0009, #0000); pointer-events: none; z-index: 3; }
     #td-bar > * { pointer-events: auto; }
-    #td-title { font-weight: 700; letter-spacing: .04em; margin-right: 6px; }
+    #td-title { font-weight: 700; letter-spacing: .04em; margin-right: 4px; }
+    #td-ver { font: 600 10px/1 ui-monospace, monospace; color: #c8d6e5; background: #0007; border: 1px solid #ffffff1c; border-radius: 4px; padding: 3px 5px; flex: none; }
     #td-backend { font: 700 10px/1 ui-monospace, monospace; border-radius: 4px; padding: 3px 5px; color: #10161d; background: #7fb6ff; letter-spacing: 0; }
     #td-backend.gl { background: #e6c34a; }
     #td-stats { font: 11px/1.35 ui-monospace, monospace; background: #0008; border-radius: 6px; padding: 4px 8px; white-space: nowrap;
@@ -73,12 +74,13 @@ export function buildUi(
     @media ${SMALL} {
       #td-bar { gap: 6px; }
       #td-title { display: none; }
+      #td-ver { order: 3; font-size: 10px; padding: 3px 4px; }
       #td-presets { order: 1; gap: 3px; }
       #td-presets .td-btn { padding: 5px 7px; }
       #td-touch-toggle { order: 2; margin-left: auto; }
       #td-toggle { order: 2; margin-left: 0; }
       #td-backend { order: 3; }
-      #td-stats { order: 4; font-size: 10px; flex: 0 1 auto; max-width: calc(100% - 70px); cursor: pointer; }
+      #td-stats { order: 4; font-size: 10px; flex: 0 1 auto; max-width: calc(100% - 120px); cursor: pointer; }
       #td-stats:not(.full) .td-more { display: none; }
       #td-stats.full { white-space: normal; }
       #td-toggle .td-label, #td-touch-toggle .td-label { display: none; }
@@ -103,7 +105,7 @@ export function buildUi(
 
   const bar = document.createElement('div');
   bar.id = 'td-bar';
-  bar.innerHTML = `<span id="td-title">RENDER LAB <small>v${__APP_VERSION__}</small></span><span id="td-backend" title="Starting the renderer…">…</span><div id="td-presets"></div><span id="td-stats" title="Click for the GPU time per section"></span>`;
+  bar.innerHTML = `<span id="td-title">RENDER LAB</span><span id="td-ver" title="Render Lab version">v${__APP_VERSION__}</span><span id="td-backend" title="Starting the renderer…">…</span><div id="td-presets"></div><span id="td-stats" title="Click for the GPU time per section"></span>`;
   document.body.appendChild(bar);
   const presets = bar.querySelector('#td-presets')!;
   const presetBtns: HTMLButtonElement[] = [];
