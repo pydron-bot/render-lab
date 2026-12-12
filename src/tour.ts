@@ -1,8 +1,9 @@
 /**
- * v1.0.0 — Interactive Guided Camera Showcase Tour & Draggable Before/After Split-Screen Wipe:
- *  - Compact frosted-glass bottom pill strip with 10 curated camera destinations that smoothly cubic-ease
- *    the camera & orbit target directly to each rendering exhibit (stopping immediately on user drag/keys).
- *  - Optional Auto-Tour cycling cleanly between exhibits every 8 seconds.
+ * Interactive Guided Camera Showcase Tour & Draggable Before/After Split-Screen Wipe:
+ *  - Compact frosted-glass bottom pill strip with 19 curated camera destinations covering every rendering
+ *    exhibit and scenic vista across the valley, with ‹ / › Prev/Next stepping, smooth distance-scaled
+ *    cubic camera glides, auto-scroll active pill, and a fading exhibit caption card.
+ *  - Optional Auto-Tour cycling cleanly between all 19 exhibits.
  *  - Interactive Before/After Split-Screen Wipe slider (`raw scene pass` vs `full WebGPU pipeline`) with
  *    a draggable vertical handle supporting both mouse and touch!
  */
@@ -42,21 +43,30 @@ export function buildTour(
   onStopAutoRotate: () => void,
 ): TourController {
   const stops: TourStop[] = [
-    { id: 'plaza',      label: 'Plaza',       title: 'Main plaza overview (cobbles, colonnade, lake & alpine range)', pos: [9, 5.5, -19],         target: [0, 1.6, 4] },
-    { id: 'clouds',     label: 'Clouds',      title: 'Volumetric cumulus, 3-octave multi-scattering & high cirrus',   pos: [12, 6.5, -20],        target: [0, 32, 120] },
-    { id: 'sailboat',   label: 'Sailboat',    title: 'Buoyant sailboat, billowing canvas & Crest wave wake',          pos: [0, 4, 40],            target: [0, 1.2, 60],
+    { id: 'plaza',      label: 'Plaza',           title: 'Main plaza overview — cobbles, colonnade, lake & alpine range',             pos: [9, 5.5, -19],          target: [0, 1.6, 4] },
+    { id: 'puddles',    label: 'Wet Cobbles',     title: 'POM cobblestones, Lagarde rain ripples, oil sheen & Refined SSR',           pos: [8.6, 1.45, -1.8],      target: [-1.5, 0.85, 9.2] },
+    { id: 'showcase',   label: 'Glass & Knot',    title: 'Clearcoat torus knot, refractive crystal sphere, soap bubble & neon',       pos: [2.4, 2.5, -4.6],       target: [1.2, 2.0, 1.8] },
+    { id: 'character',  label: 'Character',       title: 'Character Corner — 21-tap Burley SSS bust, eyes & micro-weave cloth',       pos: [1.5, 2.3, -9.2],       target: [-0.2, 1.65, -6.3] },
+    { id: 'fur',        label: 'Fur & Layers',    title: '2,200 Marschner fur strands, hair cards & Substrate layered bronze',        pos: [7.5, 2.25, -8.6],      target: [6.4, 1.45, -5.8] },
+    { id: 'orrery',     label: 'Orrery',          title: 'Kinetic Brass Orrery — per-object motion vectors & bokeh DoF target',       pos: [7.0, 2.3, -10.5],      target: [9.4, 1.85, -7.8] },
+    { id: 'furnace',    label: 'PBR Chart',       title: 'Multiscattering PBR chart, White Furnace row & Compute Path Tracer',        pos: [-7.0, 2.3, -5.8],      target: [-7.0, 1.0, -1.4] },
+    { id: 'oit',        label: 'OIT Glass',       title: 'Overlapping Order-Independent Transparency stained-glass gallery',          pos: [-10.4, 2.2, 0.6],      target: [-13.8, 1.5, 4.2] },
+    { id: 'mud',        label: 'Mud & Wheel',     title: 'Deformable mud height-map with rolling cart wheel & pooling ruts',          pos: [-14.2, 3.6, -4.2],     target: [-20.0, 0.35, 2.0] },
+    { id: 'campfire',   label: 'Campfire',        title: 'Lakeside stone campfire, flickering embers & volumetric smoke plume',       pos: [-9.8, 2.4, 17.6],      target: [-15.2, 1.5, 13.8] },
+    { id: 'gi',         label: 'GI Bounce',       title: 'Colonnade indirect GI bounce light, festoon bulbs & interior probe re-fit', pos: [10.5, 3.2, 7.2],       target: [-4.0, 2.6, 10.5] },
+    { id: 'pavilion',   label: 'Pavilion',        title: 'Ray-box candlelit interior mapping & animated rain droplets on glass',      pos: [14.6, 2.2, -1.6],      target: [14.65, 2.1, 2.4] },
+    { id: 'outcrop',    label: 'Cliff LOD',       title: 'Lakeside granite outcrop with Nanite-style 24-cluster geometric LOD',       pos: [8.8, 3.0, 14.5],       target: [15.0, 1.4, 22.0] },
+    { id: 'rapids',     label: 'Rapids',          title: 'Eastern mountain stream with Yuksel wave-particle rapids & delta',          pos: [36, 4.8, 12],          target: [33, 0.5, 25] },
+    { id: 'meadow',     label: 'Forest & Flora',  title: 'Alpine meadow wildflowers, wind-parted grass & seasonal forest',            pos: [-25.0, 2.8, -14.0],    target: [-38.0, 2.4, -2.0] },
+    { id: 'sailboat',   label: 'Sailboat',        title: 'Buoyant sailboat, billowing canvas sails & live Crest wave wake',           pos: [0, 4, 40],             target: [0, 1.2, 60],
       dynamic: () => {
         const b = getBoatPos();
         return { pos: [b.x - 8.5, b.y + 3.0, b.z - 9.5], target: [b.x, b.y + 1.6, b.z] };
       },
     },
-    { id: 'underwater', label: 'Underwater',  title: 'Submerged lakebed caustics, sun shafts & Snell\'s window',      pos: [4, -2.55, 50],        target: [0, -0.3, 66] },
-    { id: 'rapids',     label: 'Rapids',      title: 'Eastern mountain stream with Yuksel wave-particle rapids',      pos: [36, 4.8, 12],         target: [33, 0.5, 25] },
-    { id: 'character',  label: 'Character',   title: 'Character Corner: Burley SSS bust, eyes, cloth BRDF & fur',     pos: [1.5, 2.3, -9.2],      target: [-0.2, 1.65, -6.3] },
-    { id: 'gi',         label: 'GI Bounce',   title: 'Colonnade indirect GI bounce light & interior probe re-fit',    pos: [10.5, 3.2, 7.2],      target: [-4.0, 2.6, 10.5] },
-    { id: 'oit',        label: 'OIT Glass',   title: 'Overlapping Order-Independent Transparency stained glass',      pos: [-10.4, 2.2, 0.6],     target: [-13.8, 1.5, 4.2] },
-    { id: 'pavilion',   label: 'Pavilion',    title: 'Ray-box candlelit interior mapping & animated rain on glass',   pos: [14.6, 2.2, -1.6],     target: [14.65, 2.1, 2.4] },
-    { id: 'furnace',    label: 'PBR Chart',   title: 'Multiscattering PBR chart, White Furnace & Compute Path Trace', pos: [-7.0, 2.3, -5.8],     target: [-7.0, 1.0, -1.4] },
+    { id: 'underwater', label: 'Underwater',      title: 'Submerged lakebed caustics, 16-step sun shafts & Snell\'s window',          pos: [4, -2.55, 50],         target: [0, -0.3, 66] },
+    { id: 'clouds',     label: 'Clouds',          title: 'Volumetric cumulus, 3-octave multi-scattering, 7.5 km cirrus & Hillaire',   pos: [12, 6.5, -20],         target: [0, 32, 120] },
+    { id: 'alpine',     label: 'Valley Overlook', title: 'High alpine panorama — lake basin, snow-capped peaks & quadtree terrain',   pos: [-46.0, 28.0, -48.0],   target: [4.0, 4.0, 42.0] },
   ];
 
   const style = document.createElement('style');
@@ -77,9 +87,22 @@ export function buildTour(
     .td-tour-btn:hover { background: rgba(127,182,255,0.22); }
     .td-tour-btn.on { background: #2f6fbf; border-color: #7fb6ff; color: #fff; }
     .td-tour-sep { width: 1px; height: 16px; background: rgba(255,255,255,0.18); flex: none; margin: 0 2px; }
+    #td-tour-stops { display: flex; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: none; max-width: min(680px, calc(100vw - 240px)); }
+    #td-tour-stops::-webkit-scrollbar { display: none; }
+    #td-tour-caption {
+      position: fixed; left: 50%; bottom: calc(max(12px, env(safe-area-inset-bottom)) + 42px); transform: translateX(-50%);
+      padding: 5px 12px; border-radius: 999px; background: rgba(12, 18, 26, 0.78); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+      border: 1px solid rgba(127, 182, 255, 0.28); color: #e8f1fb; font: 11.5px/1.3 system-ui, sans-serif;
+      z-index: 3; pointer-events: none; max-width: calc(100vw - 28px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+      opacity: 0; transition: opacity .35s ease;
+    }
+    #td-tour-caption.show { opacity: 1; }
+    #td-tour-caption b { color: #8dc4ff; font-weight: 600; }
     @media (max-width: 760px) {
       #td-tour { bottom: max(8px, env(safe-area-inset-bottom)); padding: 4px 6px; font-size: 10.5px; max-width: calc(100vw - 16px); }
+      #td-tour-stops { max-width: calc(100vw - 175px); }
       .td-tour-btn { padding: 4px 7px; }
+      #td-tour-caption { bottom: calc(max(8px, env(safe-area-inset-bottom)) + 38px); font-size: 10.5px; padding: 4px 10px; }
     }
     #td-wipe-line {
       position: fixed; top: 0; bottom: 0; width: 2px; background: rgba(127, 212, 255, 0.92);
@@ -104,7 +127,14 @@ export function buildTour(
 
   const bar = document.createElement('div');
   bar.id = 'td-tour';
+  const stopsStrip = document.createElement('div');
+  stopsStrip.id = 'td-tour-stops';
+  bar.appendChild(stopsStrip);
   document.body.appendChild(bar);
+
+  const caption = document.createElement('div');
+  caption.id = 'td-tour-caption';
+  document.body.appendChild(caption);
 
   const wipeLine = document.createElement('div');
   wipeLine.id = 'td-wipe-line';
@@ -126,10 +156,18 @@ export function buildTour(
 
   // Smooth cubic camera glide state
   let glideT = 0; // 0 = idle, (0..1] = active
+  let glideSpeed = 0.85;
+  let captionTimer = 0;
   const startPos = new THREE.Vector3(), endPos = new THREE.Vector3();
   const startTgt = new THREE.Vector3(), endTgt = new THREE.Vector3();
 
   const stopBtns = new Map<string, HTMLButtonElement>();
+
+  function showCaption(st: TourStop, idx: number): void {
+    caption.innerHTML = `<b>${idx + 1}/${stops.length} · ${st.label}</b> — ${st.title}`;
+    caption.classList.add('show');
+    captionTimer = 5.5;
+  }
 
   function updateWipeDom(): void {
     const pct = `${(splitX * 100).toFixed(2)}%`;
@@ -149,8 +187,9 @@ export function buildTour(
   }
 
   function goTo(id: string): void {
-    const st = stops.find((x) => x.id === id);
-    if (!st) return;
+    const idx = stops.findIndex((x) => x.id === id);
+    if (idx < 0) return;
+    const st = stops[idx];
     activeId = id;
     onStopAutoRotate();
     const pose = st.dynamic ? st.dynamic() : { pos: st.pos, target: st.target };
@@ -158,8 +197,20 @@ export function buildTour(
     startTgt.copy(controls.target);
     endPos.set(...pose.pos);
     endTgt.set(...pose.target);
+    // Scale glide duration smoothly with travel distance (1.15 s short hops → 2.2 s across-valley sweeps).
+    const dist = startPos.distanceTo(endPos);
+    const dur = Math.max(1.15, Math.min(2.2, 1.05 + dist * 0.018));
+    glideSpeed = 1 / dur;
     glideT = 0.001;
     stopBtns.forEach((b, k) => b.classList.toggle('on', k === id));
+    stopBtns.get(id)?.scrollIntoView({ behavior: 'smooth', inline: 'center', block: 'nearest' });
+    showCaption(st, idx);
+  }
+
+  function stepStop(delta: number): void {
+    const cur = stops.findIndex((x) => x.id === activeId);
+    const next = (cur + delta + stops.length) % stops.length;
+    goTo(stops[next].id);
   }
 
   for (const st of stops) {
@@ -168,7 +219,7 @@ export function buildTour(
     b.textContent = st.label;
     b.title = st.title;
     b.onclick = () => { autoTour = false; autoBtn.classList.remove('on'); goTo(st.id); };
-    bar.appendChild(b);
+    stopsStrip.appendChild(b);
     stopBtns.set(st.id, b);
   }
 
@@ -176,17 +227,30 @@ export function buildTour(
   sep.className = 'td-tour-sep';
   bar.appendChild(sep);
 
+  const prevBtn = document.createElement('button');
+  prevBtn.className = 'td-tour-btn';
+  prevBtn.textContent = '‹';
+  prevBtn.title = 'Previous tour stop';
+  prevBtn.onclick = () => { autoTour = false; autoBtn.classList.remove('on'); stepStop(-1); };
+  bar.appendChild(prevBtn);
+
+  const nextBtn = document.createElement('button');
+  nextBtn.className = 'td-tour-btn';
+  nextBtn.textContent = '›';
+  nextBtn.title = 'Next tour stop';
+  nextBtn.onclick = () => { autoTour = false; autoBtn.classList.remove('on'); stepStop(1); };
+  bar.appendChild(nextBtn);
+
   const autoBtn = document.createElement('button');
   autoBtn.className = 'td-tour-btn';
   autoBtn.textContent = '▶ Tour';
-  autoBtn.title = 'Automatically glide through all showcase exhibits';
+  autoBtn.title = `Automatically glide through all ${stops.length} showcase exhibits`;
   autoBtn.onclick = () => {
     autoTour = !autoTour;
     autoBtn.classList.toggle('on', autoTour);
     if (autoTour) {
       autoTimer = 0;
-      const idx = (stops.findIndex((x) => x.id === activeId) + 1) % stops.length;
-      goTo(stops[idx].id);
+      stepStop(1);
     }
   };
   bar.appendChild(autoBtn);
@@ -225,18 +289,21 @@ export function buildTour(
     },
     update(dt) {
       if (glideT > 0) {
-        glideT = Math.min(1, glideT + dt * 1.15);
+        glideT = Math.min(1, glideT + dt * glideSpeed);
         const e = glideT < 0.5 ? 4 * glideT * glideT * glideT : 1 - Math.pow(-2 * glideT + 2, 3) / 2;
         camera.position.lerpVectors(startPos, endPos, e);
         controls.target.lerpVectors(startTgt, endTgt, e);
         if (glideT >= 1) glideT = 0;
       }
+      if (captionTimer > 0 && !autoTour) {
+        captionTimer -= dt;
+        if (captionTimer <= 0) caption.classList.remove('show');
+      }
       if (autoTour) {
         autoTimer += dt;
         if (autoTimer >= 7.5) {
           autoTimer = 0;
-          const idx = (stops.findIndex((x) => x.id === activeId) + 1) % stops.length;
-          goTo(stops[idx].id);
+          stepStop(1);
         }
       }
     },
@@ -245,6 +312,7 @@ export function buildTour(
       window.removeEventListener('pointerup', onWipeUp);
       window.removeEventListener('pointercancel', onWipeUp);
       bar.remove();
+      caption.remove();
       wipeLine.remove();
       wipeHandle.remove();
       wipeLabels.remove();

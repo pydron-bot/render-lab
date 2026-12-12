@@ -4,6 +4,11 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.0.3 — 2026-12-11
+Expanded 19-Stop Grand Guided Tour & Caption Bar (`src/tour.ts`):
+- **9 new showcase stops (19 total):** expanded the bottom tour bar from 10 to 19 curated stops in a scenic loop around the entire valley — adding **Wet Cobbles**, **Glass & Knot**, **Fur & Layers**, **Orrery**, **Mud & Wheel**, **Campfire**, **Cliff LOD**, **Forest & Flora**, and **Valley Overlook** alongside the original 10 stops.
+- **Improved tour navigation & exhibit captions (`src/tour.ts`):** added dedicated `‹` / `›` Prev/Next stepping buttons, automatic smooth-scrolling of the active stop pill, distance-scaled cubic camera glides (`1.15–2.2 s`), and a frosted floating exhibit caption bar (`N/19 · Stop — description`) that fades out cleanly when idle.
+
 ## 1.0.2 — 2026-12-11
 Ultra Performance Optimization Pass & Expanded Feature Benchmark Suite (`src/post.ts`, `src/ssr.ts`, `src/bloom.ts`, `src/camera-i.ts`, `src/gi.ts`, `src/probe.ts`, `src/world.ts`, `src/materials-g.ts`, `src/world-polish.ts`, `src/main.ts`, `src/benchmark.ts`, `src/diagnostics.ts`):
 - **Eliminated 2 redundant full-resolution `RTTNode` copies per frame (`src/post.ts`, `src/ssr.ts`, `src/bloom.ts`, `src/camera-i.ts`):** `RefinedSSRNode` now samples `sceneColor` directly at half-res with an inline NaN/Inf guard + firefly clamp (dropping its full-res `convertToTexture` copy), and `LocalTonemapNode` computes its 1/8-res bilateral base grid from `EnergyBloomNode`'s existing pre-bloom source texture while shading full-res pixels inline (dropping `ltSrc`'s full-res copy on `High` and `Ultra`).
