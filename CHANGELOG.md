@@ -4,6 +4,10 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.1.3 — 2026-12-11
+Flattened Nested `TempNode` Encoders (`prePass`, `ContactShadowsNode`, `VolumetricCloudsNode`, `GodRaysNode`) (`src/post.ts`, `src/clouds.ts`):
+- **Depth-0 pre-pipeline execution (`src/post.ts`, `src/clouds.ts`):** moved `prePass`, `ContactShadowsNode`, `VolumetricCloudsNode`, and `GodRaysNode` out of the nested `RenderPipeline` `updateBefore()` stack into flat sequential depth-`0` `render(renderer)` calls inside `post.render()` right before `pipeline.render()`, reading `prePass.renderTarget.depthTexture` directly while keeping automatic `updateBefore` fallback whenever `skipPrePass` is active (`Phone`/`Low`). Cuts WebGPU command-encoder nesting depth across `Medium`, `High`, and `Ultra` for improved Safari/iPadOS stability and lower frame submission overhead.
+
 ## 1.1.2 — 2026-12-11
 Eliminated Duplicate `lens` + `SMAA` / `FSR 1` Full-Res `RTTNode` Copy (`src/post.ts`):
 - **Merged `grade` → `SMAA` → `lens` with 1 fewer full-res `RTTNode` pass (`src/post.ts`):** moved colour grading and scotopic Purkinje inline before AA and moved lens chromatic aberration, vignette, and film grain after `SMAA`, sampling `SMAANode.getTextureNode()` directly (`0` extra `RTTNode` copies on `Medium` and `High`, cleaner SMAA edge detection without film-grain/CA interference, and 1 fewer nested WebGPU command-encoder level on iPadOS Safari).

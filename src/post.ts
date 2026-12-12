@@ -258,6 +258,7 @@ class ContactShadowsNode extends THREE.TempNode {
   private readonly size = new THREE.Vector2();
   private lastW = 0;
   private lastH = 0;
+  private built = false;
 
   constructor(
     private readonly depthTex: N,
@@ -267,17 +268,19 @@ class ContactShadowsNode extends THREE.TempNode {
     private readonly uSunDir: N,
     private readonly uUnderNight: N,
     private readonly uUnderWater: N,
+    private readonly depthZero = false,
   ) {
     super('vec4');
     this.rt = new THREE.RenderTarget(1, 1, { type: THREE.UnsignedByteType, depthBuffer: false });
     this.rt.texture.minFilter = this.rt.texture.magFilter = THREE.LinearFilter;
     this.rt.texture.generateMipmaps = false;
     this.rt.texture.name = 'contact shadows';
-    this.updateBeforeType = THREE.NodeUpdateType.FRAME;
+    this.updateBeforeType = depthZero ? THREE.NodeUpdateType.NONE : THREE.NodeUpdateType.FRAME;
+    if (depthZero) this.buildMaterial();
   }
 
-  updateBefore(frame: THREE.NodeFrame): undefined {
-    const renderer = frame.renderer as THREE.Renderer;
+  render(renderer: THREE.Renderer): void {
+    if (!this.built) this.buildMaterial();
     postState = THREE.RendererUtils.resetRendererState(renderer, postState);
     renderer.getDrawingBufferSize(this.size);
     const w = Math.max(1, Math.round(this.size.x * 0.5));
@@ -292,12 +295,16 @@ class ContactShadowsNode extends THREE.TempNode {
     renderer.setRenderTarget(this.rt);
     postQuad.render(renderer);
     THREE.RendererUtils.restoreRendererState(renderer, postState);
+  }
+
+  updateBefore(frame: THREE.NodeFrame): undefined {
+    if (!this.depthZero) this.render(frame.renderer as THREE.Renderer);
     return undefined;
   }
 
-  setup(builder: THREE.NodeBuilder): N {
-    const shared = context((builder as N).getSharedContext());
-    this.mat.contextNode = shared;
+  private buildMaterial(shared?: N): void {
+    this.built = true;
+    if (shared) this.mat.contextNode = shared;
     this.mat.fragmentNode = Fn(() => {
       const d0 = this.depthTex.sample(screenUV).r.toVar();
       const isSky = d0.greaterThanEqual(0.9995);
@@ -330,6 +337,10 @@ class ContactShadowsNode extends THREE.TempNode {
       return vec4(factor, factor, factor, 1.0);
     })();
     this.mat.needsUpdate = true;
+  }
+
+  setup(builder: THREE.NodeBuilder): N {
+    if (!this.built) this.buildMaterial(context((builder as N).getSharedContext()));
     return texture(this.rt.texture, screenUV);
   }
 
@@ -352,24 +363,27 @@ class GodRaysNode extends THREE.TempNode {
   private readonly size = new THREE.Vector2();
   private lastW = 0;
   private lastH = 0;
+  private built = false;
 
   constructor(
     private readonly depthTex: N,
     private readonly uSunUv: N,
     private readonly uAspect: N,
     private readonly uGodStrength: { value: number } & N,
+    private readonly depthZero = false,
   ) {
     super('vec4');
     this.rt = new THREE.RenderTarget(1, 1, { type: THREE.UnsignedByteType, depthBuffer: false });
     this.rt.texture.minFilter = this.rt.texture.magFilter = THREE.LinearFilter;
     this.rt.texture.generateMipmaps = false;
     this.rt.texture.name = 'god rays';
-    this.updateBeforeType = THREE.NodeUpdateType.FRAME;
+    this.updateBeforeType = depthZero ? THREE.NodeUpdateType.NONE : THREE.NodeUpdateType.FRAME;
+    if (depthZero) this.buildMaterial();
   }
 
-  updateBefore(frame: THREE.NodeFrame): undefined {
-    if (this.uGodStrength.value <= 0.001) return undefined;
-    const renderer = frame.renderer as THREE.Renderer;
+  render(renderer: THREE.Renderer): void {
+    if (this.uGodStrength.value <= 0.001) return;
+    if (!this.built) this.buildMaterial();
     postState = THREE.RendererUtils.resetRendererState(renderer, postState);
     renderer.getDrawingBufferSize(this.size);
     const w = Math.max(1, Math.round(this.size.x * 0.5));
@@ -384,12 +398,16 @@ class GodRaysNode extends THREE.TempNode {
     renderer.setRenderTarget(this.rt);
     postQuad.render(renderer);
     THREE.RendererUtils.restoreRendererState(renderer, postState);
+  }
+
+  updateBefore(frame: THREE.NodeFrame): undefined {
+    if (!this.depthZero) this.render(frame.renderer as THREE.Renderer);
     return undefined;
   }
 
-  setup(builder: THREE.NodeBuilder): N {
-    const shared = context((builder as N).getSharedContext());
-    this.mat.contextNode = shared;
+  private buildMaterial(shared?: N): void {
+    this.built = true;
+    if (shared) this.mat.contextNode = shared;
     this.mat.fragmentNode = Fn(() => {
       const steps = 24;
       const delta = this.uSunUv.sub(screenUV).div(steps).toVar();
@@ -406,6 +424,10 @@ class GodRaysNode extends THREE.TempNode {
       return vec4(v, v, v, 1);
     })();
     this.mat.needsUpdate = true;
+  }
+
+  setup(builder: THREE.NodeBuilder): N {
+    if (!this.built) this.buildMaterial(context((builder as N).getSharedContext()));
     return texture(this.rt.texture, screenUV);
   }
 
@@ -527,6 +549,9 @@ export function buildPost(
   // drop the redundant depth pre-pass and read `scenePass.getTextureNode('depth')` directly (~35% fewer draws!).
   const skipPrePass = !!s.mobileBandwidth && !needNormal && s.aa !== 'MSAA 4×' && dofMode !== 'three.js' && view !== 'depth';
   let prePass: ReturnType<typeof pass> | null = null;
+  let runPrePassDepthZero: ((r: THREE.WebGPURenderer) => void) | null = null;
+  let frameSeq = 0;
+  let prePassDoneSeq = -1;
   if (needDepth && !skipPrePass) {
     prePass = own(pass(scene, camera));
     (prePass as N).diagName = needNormal ? 'normals pre-pass' : 'depth pre-pass';
@@ -538,7 +563,7 @@ export function buildPost(
     const savedSkip: boolean[] = cull ? new Array(cull.skip.length) : [];
     const savedDist: boolean[] = cull ? new Array(cull.distCull.length) : [];
     const grassPreDist = dofMode !== 'off' ? 24 : 18;
-    prePass.updateBefore = (frame: THREE.NodeFrame) => {
+    const execPrePass = (frame: THREE.NodeFrame) => {
       const restore = holdShadows(scene);
       let restoreGrass: (() => void) | null = null;
       if (cull) {
@@ -566,6 +591,16 @@ export function buildPost(
         restore();
       }
     };
+    runPrePassDepthZero = (r: THREE.WebGPURenderer) => {
+      if (prePassDoneSeq === frameSeq) return;
+      prePassDoneSeq = frameSeq;
+      execPrePass({ renderer: r } as unknown as THREE.NodeFrame);
+    };
+    prePass.updateBefore = (frame: THREE.NodeFrame) => {
+      if (prePassDoneSeq === frameSeq) return undefined;
+      prePassDoneSeq = frameSeq;
+      return execPrePass(frame);
+    };
     // Exclude NO_DEPTH and TRANSMISSIVE (stream water, glass sphere, soap bubble) and render opaque geometry only:
     // drawing transmissive/transparent meshes in the pre-pass triggered full-screen framebuffer copies of normalView
     // into WebGPU's shared framebuffer texture mid-pass (splitting the render pass, zeroing its timestamp, and risking
@@ -588,6 +623,8 @@ export function buildPost(
   if (view === 'wireframe') scenePass.overrideMaterial = own(new THREE.MeshBasicNodeMaterial({ color: 0x9fe8ff, wireframe: true }));
 
   const depthOf = (): N => (prePass ?? scenePass).getTextureNode('depth');
+  // Raw prePass depth texture (no PassNode.updateBefore hook) so depth-0 passes run completely flat before RenderPipeline!
+  const flatPreDepth: N = prePass ? texture(prePass.renderTarget.depthTexture!) : null;
   const normal = needNormal ? prePass!.getTextureNode('output') as N : null;
   const vel = needVelocity ? scenePass.getTextureNode('velocity') as N : null;
   const sceneColor: N = scenePass.getTextureNode('output');
@@ -733,7 +770,7 @@ export function buildPost(
   // ---- E5 (long-range terrain shadows beyond CSM) + E9 (half-res 8-step screen-space contact shadows)
   let contactNode: ContactShadowsNode | null = null;
   if (contactOn) {
-    contactNode = own(new ContactShadowsNode(depthOf(), uProj, uProjInv, uViewMat, uSunDir, uUnderNight, uUnderWater));
+    contactNode = own(new ContactShadowsNode(flatPreDepth ?? depthOf(), uProj, uProjInv, uViewMat, uSunDir, uUnderNight, uUnderWater, !!flatPreDepth));
   }
   if ((contactNode || batchE) && final) {
     const c = color;
@@ -892,7 +929,7 @@ export function buildPost(
   // overdrawn by clouds, and masked strictly to Snell's window when submerged underwater!).
   let cloudsNode: VolumetricCloudsNode | null = null;
   if (cloudsOn) {
-    cloudsNode = own(new VolumetricCloudsNode(clouds!, depthOf(), { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos }, cloudCostView));
+    cloudsNode = own(new VolumetricCloudsNode(clouds!, flatPreDepth ?? depthOf(), { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos }, cloudCostView, !!flatPreDepth));
     const sceneDepthTex = s.aa !== 'MSAA 4×' ? scenePass.getTextureNode('depth') as N : null;
     const c = color, cl = cloudsNode as N;
     color = cloudCostView ? vec4(cl.rgb, 1) : Fn(() => {
@@ -983,9 +1020,11 @@ export function buildPost(
   }
 
   // ---- god rays: half-res 24-step radial march toward the sun on screen; skipped on GPU when sun is off-screen/night.
+  let godRaysNode: GodRaysNode | null = null;
   if (s.godrays && final) {
     const c = color;
-    const rays = own(new GodRaysNode(depthOf(), uSunUv, uAspect, uGodStrength)) as N;
+    godRaysNode = own(new GodRaysNode(flatPreDepth ?? depthOf(), uSunUv, uAspect, uGodStrength, !!flatPreDepth));
+    const rays = godRaysNode as N;
     color = Fn(() => {
       const add = select(uGodStrength.greaterThan(0.001), uGodCol.mul(rays.r).mul(uGodStrength), vec3(0));
       return vec4(c.rgb.add(add), c.a);
@@ -1452,7 +1491,18 @@ export function buildPost(
         thresholdBloom.strength.value = THREE.MathUtils.lerp(0.45, 0.7, f.night);
       }
     },
-    render() { pipeline.render(); },
+    render() {
+      // Execute prePass and depth-only screen-space passes sequentially at nesting depth 0 before RenderPipeline
+      // so WebGPU command encoders stay flat (critical for Safari / iPadOS WebGPU stability!).
+      frameSeq++;
+      if (runPrePassDepthZero) {
+        runPrePassDepthZero(renderer);
+        contactNode?.render(renderer);
+        cloudsNode?.render(renderer);
+        godRaysNode?.render(renderer);
+      }
+      pipeline.render();
+    },
     dispose() {
       dropRenderObjects(renderer, owned);
       for (const n of owned) {

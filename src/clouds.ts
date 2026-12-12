@@ -836,11 +836,14 @@ export class VolumetricCloudsNode extends THREE.TempNode {
   private lastW = 0;
   private lastH = 0;
 
+  private built = false;
+
   constructor(
     private readonly clouds: CloudSystem,
     private readonly depthTex: N,
     private readonly pu: CloudPostUniforms,
     debugCost = false,
+    private readonly depthZero = false,
   ) {
     super('vec4');
     const makeRt = (name: string) => {
@@ -856,13 +859,15 @@ export class VolumetricCloudsNode extends THREE.TempNode {
     this.histTex = texture(this.histRTs[0].texture, screenUV);
     this.outTex = texture(this.histRTs[0].texture, screenUV);
     this.uDebugCost.value = debugCost ? 1 : 0;
-    this.updateBeforeType = THREE.NodeUpdateType.FRAME;
+    this.updateBeforeType = depthZero ? THREE.NodeUpdateType.NONE : THREE.NodeUpdateType.FRAME;
+    if (depthZero) this.buildMaterials();
   }
 
   reset(): void { this.uValid.value = 0; }
 
-  updateBefore(frame: THREE.NodeFrame): undefined {
-    const renderer = frame.renderer as THREE.Renderer;
+  /** Execute quarter-res march + half-res temporal resolve at nesting depth 0 (called from post.render()). */
+  render(renderer: THREE.Renderer): void {
+    if (!this.built) this.buildMaterials();
     cloudState = THREE.RendererUtils.resetRendererState(renderer, cloudState);
     renderer.getDrawingBufferSize(this.size);
     // Sharper 0.75× resolve with 2×2 checkerboard march (0.375×) = 2.25× crisper cauliflower edges!
@@ -902,10 +907,20 @@ export class VolumetricCloudsNode extends THREE.TempNode {
     this.uValid.value = 1;
 
     THREE.RendererUtils.restoreRendererState(renderer, cloudState);
+  }
+
+  updateBefore(frame: THREE.NodeFrame): undefined {
+    if (!this.depthZero) this.render(frame.renderer as THREE.Renderer);
     return undefined;
   }
 
   setup(): N {
+    if (!this.built) this.buildMaterials();
+    return this.outTex;
+  }
+
+  private buildMaterials(): void {
+    this.built = true;
     const u = this.clouds.uniforms;
 
     // ---- Pass 1: quarter-res checkerboard ray-march (56 adaptive steps + 6-tap light cone + 3-octave MS + cirrus)
@@ -1152,8 +1167,6 @@ export class VolumetricCloudsNode extends THREE.TempNode {
       return out;
     })();
     this.resolveMat.needsUpdate = true;
-
-    return this.outTex;
   }
 
   dispose(): void {
