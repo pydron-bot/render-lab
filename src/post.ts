@@ -1364,6 +1364,7 @@ export function buildPost(
         if (sunUp) volShadow.render(renderer, scene, ahead, f.sunDir, uVolMat.value, volHide);
         uVolStrength.value = sunUp ? 1 : 0;
       }
+      if (froxelNode) froxelNode.render(renderer);
       if (volShadow || ssrRefinedNode || cloudsNode) advanceBlueNoise();
       // Last frame's camera, for reprojecting the history.
       viewProj.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);

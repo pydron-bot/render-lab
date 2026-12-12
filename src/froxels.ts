@@ -104,11 +104,13 @@ export class FroxelFogNode extends THREE.TempNode {
     };
     this.injectRT = makeRt('froxel: scatter+density');
     this.accumRT = makeRt('froxel: integrated');
-    this.updateBeforeType = THREE.NodeUpdateType.FRAME;
+    this.injectMat.depthTest = this.injectMat.depthWrite = false;
+    this.accumMat.depthTest = this.accumMat.depthWrite = false;
+    this.buildMaterials();
   }
 
-  updateBefore(frame: THREE.NodeFrame): undefined {
-    const renderer = frame.renderer as THREE.Renderer;
+  /** Render inject + front-to-back integrate passes at nesting depth 0 (called from post.update(), avoiding nested WebGPU command encoders on Safari/iPadOS). */
+  render(renderer: THREE.WebGPURenderer): void {
     froxelState = THREE.RendererUtils.resetRendererState(renderer, froxelState);
     renderer.autoClear = false;
     froxelQuad.material = this.injectMat;
@@ -118,14 +120,10 @@ export class FroxelFogNode extends THREE.TempNode {
     renderer.setRenderTarget(this.accumRT);
     froxelQuad.render(renderer);
     THREE.RendererUtils.restoreRendererState(renderer, froxelState);
-    return undefined;
   }
 
-  setup(builder: THREE.NodeBuilder): N {
-    const shared = context((builder as N).getSharedContext());
-
+  private buildMaterials(): void {
     // Pass 1: Evaluate media density + sun/sky/lamp/campfire in-scattering at every froxel (64×36×32)
-    this.injectMat.contextNode = shared;
     this.injectMat.fragmentNode = Fn(() => {
       const px = floor(screenUV.mul(vec2(ATLAS_W, ATLAS_H))).toVar();
       const col = floor(px.x.div(FROXEL_X));
@@ -197,7 +195,6 @@ export class FroxelFogNode extends THREE.TempNode {
     this.injectMat.needsUpdate = true;
 
     // Pass 2: Front-to-back transmittance & scattering accumulation across slices 0..31
-    this.accumMat.contextNode = shared;
     this.accumMat.fragmentNode = Fn(() => {
       const px = floor(screenUV.mul(vec2(ATLAS_W, ATLAS_H))).toVar();
       const col = floor(px.x.div(FROXEL_X));
@@ -224,7 +221,9 @@ export class FroxelFogNode extends THREE.TempNode {
       return vec4(accScat, accTrans);
     })();
     this.accumMat.needsUpdate = true;
+  }
 
+  setup(): N {
     // Runtime composite sampler: interpolate between adjacent slices in `accumRT`
     return Fn(() => {
       const d = this.depthTex.sample(screenUV).r.toVar();

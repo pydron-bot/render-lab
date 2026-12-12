@@ -713,7 +713,12 @@ function applyAll(): void {
 
 function applySettingsSnapshot(next: Settings): void {
   Object.assign(s, next);
+  // Keep GPU compute swarm off on iOS/iPadOS WebGPU during preset switches & benchmarks to respect WebKit VRAM limits.
+  if (isIOS && isWebGPU) s.computeSwarm = false;
   scale = Number(s.renderScale);
+  // Update pixelRatio & drawing buffer BEFORE rebuilding the post chain so every new RenderTarget starts at the exact target size.
+  renderer.setPixelRatio(pixelRatio());
+  renderer.setSize(innerWidth, innerHeight);
   applyAll();
   resize();
   ui.refresh();
@@ -739,9 +744,12 @@ const ui = buildUi(s, (key) => {
   save();
 }, (name) => {
   // 'defaults' = as on first load: every setting back to DEFAULTS (plus the Phone preset on phones).
-  if (name === 'defaults') Object.assign(s, DEFAULTS, phone ? PRESETS.Phone : {});
+  if (name === 'defaults') Object.assign(s, DEFAULTS, phone ? PRESETS.Phone : isIPad ? { ...PRESETS.Medium, renderScale: 0.85, computeSwarm: false } : {});
   else Object.assign(s, PRESETS[name]);
+  if (isIOS && isWebGPU) s.computeSwarm = false;
   scale = Number(s.renderScale);
+  renderer.setPixelRatio(pixelRatio());
+  renderer.setSize(innerWidth, innerHeight);
   applyAll();
   resize();
   ui.refresh();
@@ -760,7 +768,7 @@ function parseBenchTarget(raw: string | null): BenchTarget {
     const match = BENCH_TARGETS.find((t) => t.toLowerCase() === raw.trim().toLowerCase());
     if (match) return match;
   }
-  return phone ? 'Phone' : 'All';
+  return phone ? 'Phone' : isIPad ? 'Medium' : 'All';
 }
 const defaultBenchTarget = parseBenchTarget(params.get('bench') || params.get('benchmark'));
 
@@ -1216,6 +1224,7 @@ function frame(): void {
   try {
     post!.render();
   } catch (e) {
+    bench?.cancel();
     renderer.setAnimationLoop(null);
     showFatal(`Render frame error (${backendName}):\n${(e as Error).stack ?? (e as Error).message ?? e}`);
     return;

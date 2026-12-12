@@ -4,6 +4,12 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.0.4 — 2026-12-11
+iPadOS / Safari WebGPU Benchmark Crash Fix (`src/froxels.ts`, `src/post.ts`, `src/main.ts`, `index.html`):
+- **Eliminated nested `FroxelFogNode` WebGPU command encoder (`src/froxels.ts`, `src/post.ts`):** moved `FroxelFogNode`'s `injectRT` and `accumRT` passes out of the recursive `SMAANode → RTTNode → RTTNode → EnergyBloomNode → FroxelFogNode` `updateBefore()` stack into `froxelNode.render(renderer)` called from `post.update()` at nesting depth `0`, fixing the iPadOS Safari WebKit `RangeError: Range consisting of offset and length are out of bounds` crash in `GPUCommandEncoder.finish()` when switching presets during benchmarks.
+- **Resize before `rebuildPost()` on preset switches (`src/main.ts`):** updated `applySettingsSnapshot()` and preset buttons to call `renderer.setPixelRatio()` and `renderer.setSize()` *before* `applyAll()` / `rebuildPost()`, preventing first-frame RenderTarget size mismatches on iOS/iPadOS WebGPU.
+- **iPadOS safe benchmark defaults & recovery UI (`src/main.ts`, `index.html`):** defaulted `benchTarget` on iPad to `'Medium'` (instead of `'All'`), kept `computeSwarm` off on iOS/iPadOS WebGPU across preset switches and benchmarks, cancelled active benchmarks cleanly on render errors, and added a 1-tap **Reload on WebGL 2** option to the error overlay.
+
 ## 1.0.3 — 2026-12-11
 Expanded 19-Stop Grand Guided Tour & Caption Bar (`src/tour.ts`):
 - **9 new showcase stops (19 total):** expanded the bottom tour bar from 10 to 19 curated stops in a scenic loop around the entire valley — adding **Wet Cobbles**, **Glass & Knot**, **Fur & Layers**, **Orrery**, **Mud & Wheel**, **Campfire**, **Cliff LOD**, **Forest & Flora**, and **Valley Overlook** alongside the original 10 stops.
