@@ -354,6 +354,9 @@ let post: Post | null = null;
 let scale = Number(s.renderScale);
 let suppressPostRebuild = false;
 let resizeRebuildTimer = 0;
+let lastVpW = 0;
+let lastVpH = 0;
+Object.assign(renderer.domElement.style, { position: 'fixed', inset: '0', width: '100%', height: '100%', display: 'block' });
 
 function pixelRatio(): number {
   // Cap DPR at 1.85 on 3× iOS phones (sharper iPhone 15 Pro visuals at locked 60 fps), 1.5 on iPadOS (memory/fill-rate
@@ -370,9 +373,13 @@ function pixelRatio(): number {
 }
 
 function resize(fromWindow = false): void {
+  const vw = Math.max(1, Math.round(innerWidth));
+  const vh = Math.max(1, Math.round(innerHeight));
+  lastVpW = vw;
+  lastVpH = vh;
   renderer.setPixelRatio(pixelRatio());
-  renderer.setSize(innerWidth, innerHeight);
-  camera.aspect = innerWidth / innerHeight;
+  renderer.setSize(vw, vh, false);
+  camera.aspect = vw / vh;
   camera.updateProjectionMatrix();
   // CSMShadowNode gets its camera on the first frame drawn with it; before that there is nothing to update.
   if (csm && (csm as unknown as { camera: THREE.Camera | null }).camera) csm.updateFrustums();
@@ -889,6 +896,8 @@ function save(): void {
 }
 
 addEventListener('resize', () => resize(true));
+addEventListener('orientationchange', () => { setTimeout(() => resize(true), 120); });
+window.visualViewport?.addEventListener('resize', () => resize(true));
 // Unrestricted free-fly camera movement (WASD / Arrows move along view direction, E/Space up, Q/C down, Shift 3× boost,
 // R resets to plaza) plus 'G' radial wind gust. Yields WASD/Arrows to the boat when Boat → WASD steer is active.
 const moveKeys = new Set<string>();
@@ -999,6 +1008,9 @@ let autoBenchStarted = false;
 const bufSize = new THREE.Vector2();
 
 function frame(): void {
+  if (Math.round(innerWidth) !== lastVpW || Math.round(innerHeight) !== lastVpH) {
+    resize(true);
+  }
   const now = performance.now();
   const cpuStart = now;
   const realDt = (now - lastNow) / 1000; // for the stats: the clamped dt below would hide slow frames

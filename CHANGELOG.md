@@ -4,6 +4,11 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.8.2 — 2026-12-12
+Clean Rain Puddles & iOS Full-Viewport Resize Guard (`src/world.ts`, `src/main.ts`):
+- **Clean Realistic Plaza Puddles (`src/world.ts`):** removed the plaza-wide additive rainbow oil-stain sheen from normal rain puddles, confining a subtle grazing-angle thin-film sheen to one small localized patch near the south-east plaza kerb beside the car bay.
+- **iOS Full-Viewport Canvas Guard (`src/main.ts`):** pinned the canvas to `position: fixed; inset: 0; width: 100%; height: 100%`, hooked `visualViewport` & `orientationchange` resizes, and added a per-frame dimension check so iOS Safari/Chrome never leaves the bottom half of the screen black after rotation or toolbar changes.
+
 ## 1.8.1 — 2026-12-12
 360° Benchmark Pre-warm, Mobile/Tablet Resolution Polish & Knowledge Base Sync (`src/benchmark.ts`, `src/main.ts`, `src/features.ts`, `docs/kb/`, `README.md`, `docs/PLAN.md`):
 - **360° Benchmark Pre-warm (`src/benchmark.ts`):** added a 4-cardinal (`0°/90°/180°/270°`) pre-warm sweep when entering each preset tier so all off-axis plaza, shoreline, car, pavilion & mud GPU pipelines compile BEFORE timed scenarios begin (eliminating first-orbit Metal/WebGPU spikes); boosted `Feat · Compute PathTr` warmup to 32 frames and added `Feat · Cloth+IK+Car` scenario.

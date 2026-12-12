@@ -568,16 +568,19 @@ export function buildWorld(preloadedPbr?: PbrLibrary, ktx2?: KTX2Loader | null):
           const beadMask = wet.mul(float(1).sub(puddle.mul(0.55)).add(length(puddleRip).mul(2.5)));
           out.addAssign(uPlazaSunCol.mul(caustic).mul(beadMask).mul(sunUp));
         });
-        // G2: Thin-film oil slick interference swirling gently on pooled wet plaza puddles
+        // G2: Keep plaza rain puddles as clean reflective water, confining a subtle grazing-angle thin-film oil sheen
+        // to one small localized 1.8 m patch near the south-east plaza kerb beside the car bay (not across the whole plaza).
         If(surface.uThinFilm.greaterThan(0.5).and(wet.greaterThan(0.05)), () => {
           const puddle = puddleAt(float(0.5));
-          const oilPatch = smoothstep(0.58, 0.78, fxNoise(positionWorld.xz.mul(0.45).add(vec2(3.1, -2.4))));
+          const spotDist = length(positionWorld.xz.sub(vec2(8.8, -8.2)));
+          const spotMask = smoothstep(2.1, 0.7, spotDist);
+          const oilPatch = smoothstep(0.42, 0.72, fxNoise(positionWorld.xz.mul(1.1).add(vec2(3.1, -2.4)))).mul(spotMask);
           const Vp = normalize(cameraPosition.sub(positionWorld));
-          const opd = fxNoise(positionWorld.xz.mul(1.85).add(vec2(uPlazaTime.mul(0.03), 0.0))).mul(1.65).add(max(Vp.y, 0.1).mul(0.95));
+          const opd = fxNoise(positionWorld.xz.mul(2.1).add(vec2(uPlazaTime.mul(0.025), 0.0))).mul(1.45).add(max(Vp.y, 0.1).mul(0.95));
           const ph = opd.mul(6.2831853);
           const oilRgb = vec3(cos(ph.div(0.65)).mul(0.5).add(0.5), cos(ph.div(0.51)).mul(0.5).add(0.5), cos(ph.div(0.475)).mul(0.5).add(0.5));
-          const fres = pow(float(1.0).sub(clamp(Vp.y, 0.05, 1.0)), 2.5);
-          out.addAssign(oilRgb.mul(puddle).mul(oilPatch).mul(fres.mul(0.45).add(0.12)).mul(wet).mul(0.28));
+          const fres = pow(float(1.0).sub(clamp(Vp.y, 0.05, 1.0)), 4.0);
+          out.addAssign(oilRgb.mul(puddle).mul(oilPatch).mul(fres).mul(wet).mul(0.14));
         });
         return out;
       })(),
