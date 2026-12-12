@@ -233,7 +233,7 @@ Render Lab has one probe for the whole world. The talks agree on what replaces i
    - A cheap **hair-card** baseline beside the strands, from Uncharted 4: dithered alpha resolved by TAA, an **alpha cutoff of 1 in the shadow pass** (thinner casters give softer shadows for free), unified card normals, a baked non-directional self-shadow combined with the real shadow through wrap and a luminance aperture, a backlit-scatter lobe and a reddish inter-strand scatter tint. The cutoff-1 shadow trick and backlit scatter carry over to B2's leaf cards and grass. [U4 materials]
 6. **Specular anti-aliasing.** The procedural cobbles and normal-mapped stone shimmer at distance, and wet cobbles worst. Use **gloss from normal variance**: for texture normal maps, gloss mips precomputed with the average-normal method at load; for procedural normals, Toksvig from the filtered normal's length, or roughness widened by `dFdx/dFdy` of the normal. **Specular AA: off / Toksvig / normal-variance mips**. Add **Kaplanyan's curvature filtering** as a further option: `dFdx/dFdy` of the geometric normal gives a curvature variance, which becomes an isotropic roughness bias (max footprint ~0.3, boost ~2). It catches aliasing on curved geometry (lamp posts, railings, the boat) that normal-map filtering misses. [CoD WWII], [AGAA]
 
-## Batch H: performance and geometry pipelines
+## Batch H: performance and geometry pipelines ✅ v0.18.0
 
 What it costs, and the techniques shipping engines use to cut it, made visible.
 

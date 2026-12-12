@@ -34,6 +34,7 @@ import { campfireSmokeMarch, FroxelFogNode, type FroxelUniforms, type TerrainSha
 import { TERRAIN_HALF, TERRAIN_SIZE } from './terrain-lod';
 import type { ExtraLights } from './lights-e';
 import { evalInteriorVolumeTsl, ScreenSpaceGiNode, type GiSystem } from './gi';
+import { buildBatchHDebugNode, SoftwareVrsNode, type BatchHSystem } from './perf-h';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -81,7 +82,7 @@ export interface Post {
 }
 
 /** The settings that change which passes are in the chain (anything else is a uniform). */
-export const CHAIN_KEYS = ['aa', 'ao', 'giMode', 'ssr', 'ssrQuality', 'dof', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'sssMode', 'nightLook', 'motionBlur', 'grade', 'lens', 'view'];
+export const CHAIN_KEYS = ['aa', 'ao', 'giMode', 'ssr', 'ssrQuality', 'dof', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'sssMode', 'nightLook', 'motionBlur', 'grade', 'lens', 'mobileBandwidth', 'softwareVrs', 'view'];
 
 const GRADES: Record<string, { lift: number[]; gamma: number[]; gain: number[]; sat: number; contrast: number }> = {
   off: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 1, contrast: 1 },
@@ -437,6 +438,7 @@ export interface BatchEPostDeps {
   terrainShadow: TerrainShadowMap;
   extraLights: ExtraLights;
   gi?: GiSystem;
+  batchH?: BatchHSystem;
 }
 
 export function buildPost(
@@ -455,12 +457,17 @@ export function buildPost(
   const sssSamplesView = view === 'SSS samples';
   const giSourceView = view === 'GI source';
   const giVolumesView = view === 'GI volumes';
+  const vrsRateView = view === 'shading rate';
+  const tileShaderView = view === 'tile shader';
+  const hwSwRasterView = view === 'HW vs SW raster';
+  const particleAtlasView = view === 'particle light atlas';
   const final = view === 'final';
   const taaOn = s.aa === 'TAA';
   const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
   const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
-  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !sssSamplesView && !giSourceView && !giVolumesView) || view === 'AO only';
+  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView) || view === 'AO only';
   const giOn = !!batchE?.gi && ((s.giMode !== 'off' && final) || giSourceView || giVolumesView);
+  const vrsOn = !!batchE?.batchH && ((!!s.softwareVrs && final) || vrsRateView);
   const motionOn = !!s.motionBlur && final;
   const extraLightsOn = !!batchE && ((s.festoonLights !== 'off' || !!s.areaLights) && final || lightCellView);
   const needNormal = aoOn || ssrOn || giOn || view === 'normals' || extraLightsOn;
@@ -485,9 +492,12 @@ export function buildPost(
   // layer (sky, water, impostor cards, stars, dust, distant lights, flare), as v0.5.0's depth pre-pass did. In the
   // scene pass the dust motes and stars would write their depth and normals over what is behind them, and GTAO
   // turned every mote into a black block.
-  const needDepth = needNormal || final || cloudCostView || froxelSliceView || lightCellView || sssSamplesView || giSourceView || giVolumesView || view === 'depth' || view === 'quad utilisation';
+  const needDepth = needNormal || final || cloudCostView || froxelSliceView || lightCellView || sssSamplesView || giSourceView || giVolumesView || vrsRateView || tileShaderView || hwSwRasterView || view === 'depth' || view === 'quad utilisation';
+  // H2: Mobile / iGPU bandwidth pass — when normals/SSR/GI/MSAA are all off and mobileBandwidth is enabled,
+  // drop the redundant depth pre-pass and read `scenePass.getTextureNode('depth')` directly (~35% fewer draws!).
+  const skipPrePass = !!s.mobileBandwidth && !needNormal && s.aa !== 'MSAA 4×' && !s.dof && view !== 'depth';
   let prePass: ReturnType<typeof pass> | null = null;
-  if (needDepth) {
+  if (needDepth && !skipPrePass) {
     prePass = own(pass(scene, camera));
     (prePass as N).diagName = needNormal ? 'normals pre-pass' : 'depth pre-pass';
     // The pre-pass renders through its own copy of the camera (it needs different layers), and three redraws live
@@ -519,7 +529,7 @@ export function buildPost(
   }
   if (view === 'wireframe') scenePass.overrideMaterial = own(new THREE.MeshBasicNodeMaterial({ color: 0x9fe8ff, wireframe: true }));
 
-  const depthOf = (): N => prePass!.getTextureNode('depth');
+  const depthOf = (): N => (prePass ?? scenePass).getTextureNode('depth');
   const normal = needNormal ? prePass!.getTextureNode('output') as N : null;
   const vel = needVelocity ? scenePass.getTextureNode('velocity') as N : null;
   const sceneColor: N = scenePass.getTextureNode('output');
@@ -1072,6 +1082,27 @@ export function buildPost(
     color = own(new EnergyBloomNode(color)) as unknown as N;
   }
 
+  // ---- H3: Software VRS (Drobot Weber-Fechner contrast & depth-edge rate classifier + edge-aware reconstruction)
+  let vrsNode: SoftwareVrsNode | null = null;
+  if (vrsOn && batchE?.batchH) {
+    const vrsSrc = own(convertToTexture(color));
+    vrsNode = own(new SoftwareVrsNode(vrsSrc, depthOf(), batchE.batchH.uniforms.uVrsThreshold, batchE.batchH.uniforms.uVrsRecon, vrsRateView));
+    color = vrsNode as N;
+  }
+
+  // ---- H4 / H6 debug views: tile shader (16×16 feature classification), HW vs SW raster, and decoupled particle light atlas
+  if ((tileShaderView || hwSwRasterView || particleAtlasView) && batchE?.batchH) {
+    const hMode = tileShaderView ? 'tile shader' : hwSwRasterView ? 'HW vs SW raster' : 'particle light atlas';
+    color = buildBatchHDebugNode({
+      mode: hMode,
+      sceneColor,
+      depthTex: depthOf(),
+      uProjInv,
+      uCamWorld,
+      atlasTex: batchE.batchH.particleAtlasTex,
+    });
+  }
+
   // ---- tone mapping and the output colour space, then display-space touches.
   color = renderOutput(color);
   const grade = GRADES[String(s.grade)] ?? GRADES.off;
@@ -1135,7 +1166,7 @@ export function buildPost(
   return {
     pipeline,
     scenePass,
-    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, gi: giNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, clouds: cloudsNode, froxel: froxelNode, renderOutput, vec4, vec3, float }; },
+    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, gi: giNode, vrs: vrsNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, clouds: cloudsNode, froxel: froxelNode, renderOutput, vec4, vec3, float }; },
     update(f) {
       uProj.value.copy(camera.projectionMatrix);
       uViewMat.value.copy(camera.matrixWorldInverse);

@@ -17,6 +17,7 @@ import type { AtmosphereMode, RayleighSpace, WeatherMode } from './atmosphere';
 import type { FestoonMode } from './lights-e';
 import type { ClothBrdfMode, MultiScatterMode, SpecAaMode, SssMode } from './materials-g';
 import type { GiMode } from './gi';
+import type { DrawStressMode, OitMode } from './perf-h';
 import { buildUi } from './ui';
 import { buildTouchControls } from './touch-controls';
 import { buildMud } from './mud';
@@ -261,7 +262,7 @@ world.clouds.addShadowsTo(grass.material);
 let waoBaked = false;
 const fxPanel = buildFxPanel(renderer, scene, camera);
 // The reflection probe leaves out the small and see-through things (as RDR2's does).
-const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask, world.gi.probeVis]);
+const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask, world.gi.probeVis, world.batchH.stressGroup]);
 
 let post: Post | null = null;
 let scale = Number(s.renderScale);
@@ -298,10 +299,11 @@ function resize(fromWindow = false): void {
 
 function rebuildPost(): void {
   post?.dispose();
-  post = buildPost(renderer, scene, camera, s, [grass.group, world.gi.probeVis], wao.fallback, world.clouds, {
+  post = buildPost(renderer, scene, camera, s, [grass.group, world.gi.probeVis, world.batchH.stressGroup], wao.fallback, world.clouds, {
     terrainShadow: world.terrainShadow,
     extraLights: world.extraLights,
     gi: world.gi,
+    batchH: world.batchH,
   });
 }
 
@@ -603,6 +605,15 @@ function apply(key: string): void {
       break;
     case 'specOcc':
       world.gi.uniforms.uSpecOcc.value = v === 'scalar' ? 0 : 1;
+      break;
+    case 'drawStress':
+      world.batchH.setDrawStress(String(v) as DrawStressMode);
+      break;
+    case 'oitMode':
+      world.batchH.setOitMode(String(v) as OitMode);
+      break;
+    case 'vrsRecon':
+      world.batchH.uniforms.uVrsRecon.value = v === 'duplicate' ? 0 : v === 'deblock' ? 1 : 2;
       break;
     case 'view':
       wao.uniforms.uWaoDebug.value = v === 'world occlusion' ? 1 : 0;
@@ -1004,6 +1015,18 @@ function frame(): void {
     mode: (String(s.giMode ?? 'SSGI + probes') as GiMode),
     frozen: !!s.giFrozen,
     debugView: String(s.view),
+  });
+
+  // Batch H: Decoupled particle light atlas & draw-stress animation (H1–H6)
+  world.batchH.update({
+    time,
+    sunDir: world.sunDir,
+    sunColor: world.sun.color,
+    skyColor: world.atmosphere.zenithColor,
+    night: world.night,
+    lampsOn: !!s.lamps,
+    fireIntensity: world.campfire.fireIntensity,
+    showAtlas: s.view === 'particle light atlas',
   });
 
   world.boat.step(dt, time, effWind);

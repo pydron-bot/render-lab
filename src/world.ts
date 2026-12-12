@@ -25,6 +25,7 @@ import { buildCampfire, buildTerrainShadowMap, type Campfire, type TerrainShadow
 import { buildExtraLights, type ExtraLights } from './lights-e';
 import { addBatchGStonework, buildBatchG, type BatchGSystem } from './materials-g';
 import { buildGiSystem, type GiSystem } from './gi';
+import { buildBatchH, type BatchHSystem } from './perf-h';
 import {
   attachPlazaDetails, attachRockSurface, attachTerrainSurface, attachTravertineSurface,
   createSurfaceUniforms, type SurfaceUniforms,
@@ -227,6 +228,7 @@ export interface World {
   extraLights: ExtraLights;
   batchG: BatchGSystem;
   gi: GiSystem;
+  batchH: BatchHSystem;
   pavilion: PavilionInterior;
   water: WaterMesh;
   cheapWater: THREE.Mesh;
@@ -680,6 +682,9 @@ export function buildWorld(): World {
   // Batch F: Spatially varying 8×3×8 SH probe grid + analytic Global SDF (F1–F8).
   const gi = buildGiSystem(scene);
   notInMirror.push(gi.probeVis);
+  // Batch H: Draw-call stress demo, OIT stained-glass gallery & decoupled particle light atlas (H1–H6).
+  const batchH = buildBatchH(scene);
+  notInMirror.push(batchH.stressGroup);
   const glass = new THREE.MeshPhysicalNodeMaterial({ color: 0xffffff, metalness: 0, roughness: 0.02, transmission: 1, thickness: 1.2, ior: 1.5, attenuationColor: new THREE.Color(0xbfe8ff), attenuationDistance: 3 });
   const glassMesh = new THREE.Mesh(new THREE.SphereGeometry(0.85, 64, 32), glass);
   glassMesh.position.set(4, PLAZA_TOP + 0.6 + 0.85, -1.5);
@@ -854,7 +859,7 @@ export function buildWorld(): World {
   const dayLight = new THREE.Color(), sunCol = new THREE.Color(), horizonDay = new THREE.Color(0.7, 0.8, 0.95);
 
   const w: World = {
-    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, clouds, pbr, surface, terrain, terrainMaps, terrainVT, quadtreeTerrain, atmosphere, campfire, terrainShadow, extraLights, batchG, gi, pavilion, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
+    scene, sun, hemi, sky, flatSky, stars, sunDir, night: 0, crestWater, boat, stream, wind, clusters, clouds, pbr, surface, terrain, terrainMaps, terrainVT, quadtreeTerrain, atmosphere, campfire, terrainShadow, extraLights, batchG, gi, batchH, pavilion, water, cheapWater, csmMaterials, dual, plazaUniforms, plazaMat,
     normalMapped, textures,
     showcase: { knot, knotMat, glass, cushion, bubble, bubbleMesh },
     lamps, lampHeads, lodLights, particles, particleUniforms, flare, flareAnchor, notInMirror,

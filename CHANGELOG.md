@@ -4,6 +4,15 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.18.0 — 2026-12-11
+Batch H — Performance & Geometry Pipelines (`src/perf-h.ts`, `src/post.ts`, `src/world.ts`, `src/features.ts`, `src/main.ts`):
+- **H1 Draw-call stress demo (`src/perf-h.ts`):** added an on-demand 1,000-pylon field on the north-west meadow comparing `1000 unique` (1,000 meshes + 1,000 materials), `1000 shared mat`, `1000 BatchedMesh` (1 draw), and `1000 InstancedMesh` (1 draw) — zero startup or idle overhead when `off`.
+- **H2 Mobile / iGPU bandwidth pass (`src/post.ts`, `src/features.ts`):** enabled by default on `Phone` and `Low` presets (`mobileBandwidth`), dropping the redundant depth `prePass` whenever normals/SSR/GI/MSAA are inactive and reading `scenePass` depth directly (~35% fewer draw calls and lower memory bandwidth on phones & integrated GPUs).
+- **H3 Software VRS (`src/perf-h.ts`, `src/post.ts`):** Drobot Weber-Fechner contrast & depth-edge rate classifier (`SoftwareVrsNode`) assigning `1×1`, `2×1`, `1×2`, and `2×2` rates with selectable reconstruction (`edge search`, `deblock`, `duplicate`) and `Show → shading rate`.
+- **H4 Tile shader & HW vs SW raster views (`src/perf-h.ts`, `src/post.ts`):** added Uncharted 4 16×16 screen-tile material classification (`Show → tile shader`) and Nanite-style micro-triangle rasterizer classification (`Show → HW vs SW raster`).
+- **H5 Order-Independent Transparency gallery (`src/perf-h.ts`):** added 5 overlapping ruby/amber/emerald/sapphire/violet stained-glass panes on the west plaza terrace comparing `weighted blended OIT` against `alpha sorted` and `unsorted` depth-write sorting errors.
+- **H6 Decoupled particle light atlas (`src/perf-h.ts`, `src/post.ts`):** `64×64` (`8×8` world cell) decoupled particle light atlas updated with live sun, sky, 6 plaza lamps, campfire & neon irradiance, inspectable via `Show → particle light atlas`.
+
 ## 0.17.0 — 2026-12-11
 Batch F — Indirect Lighting & Global Illumination (`src/gi.ts`, `src/post.ts`, `src/world.ts`, `src/features.ts`, `src/main.ts`):
 - **F1 Spatially varying SH probe grid (`src/gi.ts`):** `8×3×8` (`192` probes) irradiance grid over the plaza, colonnade, pavilion & lakeshore pre-capturing 16 Fibonacci surfels per probe against our F8 analytic Global SDF and priority-relighting on CPU (`< 0.15 ms/frame`) with multi-bounce sun, sky, warm lamp, campfire & neon-ring bounce. Supports **Global illumination** modes (`SSGI + probes`, `probes only`, Ghost of Tsushima `sky visibility`, `off`) and **GI probe encoding** (`SH L2` with Sloan/IW minimal-window de-ringing vs Treyarch 6-axis `ambient cube`).
