@@ -82,3 +82,29 @@ Give buildings rich 3D rooms behind windows for **1 draw call and 2 triangles**:
   2. Seamless tangent-space normal map via **3×3 Scharr** convolution,
   3. Cavity micro-AO (`G`) and material-calibrated per-texel roughness (`B`).
 - **Alpha-Cutout Edge Dilation:** Always dilate RGB colours outward into transparent pixels (`alpha == 0`) on foliage cards (`birch/maple`) so bilinear filtering and mipmaps never bleed black/grey fringes around leaves.
+
+---
+
+## 8. GPU Compute Verlet Cloth & Colonnade Banners (`src/cloth.ts`)
+
+- **Architecture:** Three ceremonial velvet/silk banners (`858` particles merged into **1 single draw call** with Charlie sheen + procedural weave/heraldic trim) simulated by 3 WebGPU compute kernels:
+  1. `kIntegrate`: Verlet integration with gravity, curl wind field, camera wake, `G` gusts, and cylindrical colonnade pillar collision.
+  2. `kRelax` (×10 Jacobi passes): Structural, shear, and bend distance constraints (`0.95` damping, explicit `corr.assign(vec3(0))` / `wTot.assign(0)` init, explicit `uint(floor(float(idx).div(W)))` index math).
+  3. `kNormals`: Computes smooth per-vertex normals directly in VRAM; vertex shader reads `posBuf`/`nrmBuf` by `vertexIndex` (**zero CPU vertex uploads**; automatic CPU Verlet fallback on WebGL 2 & iOS).
+
+---
+
+## 9. Intelligent Reactive IK Character & Interactive Verlet Ragdoll (`src/character-ik.ts`)
+
+- **Ultra-Lean 5-Draw Articulated Rig:** 17 anatomical joints rendered with just `2` `InstancedMesh`es (limb capsules + titanium joints/grounded boots) + sculpted torso jacket, head/visor, and dynamic AI status collar (`< 0.05 ms` CPU).
+- **Reactive Procedural IK:** Closed-loop patrol path with **analytic 2-bone leg & arm IK**, zero-slide ground-planted footholds on exact `heightAt`/plaza height, spring-damped head/upper-chest look-at toward the camera (or moving sailboat), friendly proximity greeting wave, rapid camera-swoop defensive flinch, and wind/gust bracing.
+- **Interactive Ragdoll + Smooth Get-Up:** Clicking any limb, pressing `F`, or tapping `Push ragdoll (F)` transitions seamlessly from the exact live IK joint positions/velocities into a 17-particle Velocity-Verlet/PBD ragdoll (2 substeps × 9 iterations, structural ribcage cross-braces, anatomical knee/elbow hinge pole limits, Coulomb ground friction, and real pillar/pedestal/bench collisions). Switching back to `reactive IK` (or `Shift+F`) smoothly blends back to standing right where the pelvis landed.
+
+---
+
+## 10. Procedural Simple-Model Texturing Gallery & Metamaterial / Retroreflective Car (`src/car-showcase.ts`)
+
+- **Procedural TSL Texturing Gallery (6 draws):** Demonstrates 5 zero-texture procedural PBR materials on clean primitives — 3D domain-warped Carrara marble, anisotropic lathe-brushed aluminum, 2×2 diagonal twill carbon fiber (warp/weft view-dependent sheen + clearcoat), curvature-driven oxidized verdigris patina copper with bare metal edge wear, and diamond-quilted saddle-stitched leather.
+- **Photonic Metamaterial & Optical Retroreflection Sports Coupe (8 merged draws):**
+  - **Structural-Color Chameleon Paint:** Angle-dependent thin-film Bragg color flop (`N·V` sweeping emerald-teal → electric cobalt → royal violet → copper-gold grazing rim) layered with 3D Voronoi/cell-hashed metallic micro-flake glints under `clearcoat: 1.0`.
+  - **Corner-Cube / Glass-Microbead Retroreflection:** Custom TSL retroreflective BRDF combining tight solar opposition-surge return `pow(max(dot(V, L_sun), 0), 48)` with coaxial camera-headlamp return modulated by a diamond-prism micro-cell lattice on rally stripes, rear cat's-eye reflectors, license plates, and asphalt bay road studs — glowing dramatically at dusk and night!

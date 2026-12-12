@@ -40,18 +40,24 @@ Looking to reuse Render Lab's techniques in other games? Start at the **[Render 
 | `src/wind.ts` | Unified 2D curl-noise wind field & local motors (boat, camera wake, meadow vortex, `G`-key gust burst) shared by grass, trees & particles |
 | `src/grass.ts` | Curved rounded-normal grass with terrain-matched roots, Marschner backlighting, width-compensated shuffled LOD & far segment skipping |
 | `src/terrain-lod.ts` | CDLOD quadtree terrain with continuous vertex geomorphing, frustum culling, anti-crack skirts & baked height/biome maps |
-| `src/terrain-vt.ts` | CoD-style Terrain Virtual Texture (`1024²` page atlas + `32×32` indirection map) |
-| `src/surface.ts` | Hex-tiling & tile hiding, 4-layer height-blended terrain (`DataArrayTexture`), POM self-shadows, zero-draw decals, detail normals & Specular AA |
-| `src/pbr-textures.ts` | Async immutable-dimension PBR WebP loader with automatic Scharr normal, height, cavity micro-AO & roughness derivation |
+| `src/terrain-vt.ts` | CoD-style 3-tier clipmap Terrain Virtual Texture (`2048×1024` Near/Mid/Far atlas + `32×32` indirection + C0 bilinear feather) |
+| `src/surface.ts` | Hex-tiling & tile hiding, 4-layer height-blended terrain (`CompressedArrayTexture`/`DataArrayTexture`), POM self-shadows, zero-draw decals, detail normals & Specular AA |
+| `src/pbr-textures.ts` | Async KTX2 BC7/ASTC/ETC2 `CompressedArrayTexture` + WebP loader with automatic Scharr normal, height, cavity micro-AO & roughness derivation |
 | `src/interior.ts` | Classical lakeside study pavilion with ray-box cubemap interior mapping & animated rain-on-glass droplets |
 | `src/clusters.ts` | Hero granite cliff with 24-cluster Nanite-style screen-error LOD cuts (`1` dynamic index-buffer draw) & `clusters` / `LOD error` views |
 | `src/mud.ts` | Deformable mud (deformation map, cart wheel, pointer drawing) |
-| `src/lights-e.ts` | Screen-space analytic LTC area lights (pavilion window + neon ring), Decima N·H sphere specular & 96-bulb clustered/stochastic festoons |
+| `src/lights-e.ts` | Screen-space analytic LTC area lights (pavilion window + neon ring), Decima N·H sphere specular & 96-bulb ReSTIR DI / clustered / stochastic festoons |
+| `src/vsm-pages.ts` | UE5-style Virtual Shadow Maps: 4-tier × 2×2 cached `512²` paged clipmap shadow atlas (`2048²`) with scissor-safe far-plane clear & rotated Poisson PCF |
+| `src/fluid3d.ts` | 24×28×24 WebGPU Compute 3D Stam Navier-Stokes fluid solver (buoyancy, 3D curl vorticity confinement, Jacobi pressure projection + CPU fallback) |
+| `src/cloth.ts` | GPU Compute Verlet cloth solver simulating 3 ceremonial colonnade banners (858 particles, 10 Jacobi passes, pillar collision, 1 merged draw call) |
+| `src/bvh-rt.ts` | Binned 8-bin SAH Stackless Preorder DFS Triangle BVH builder (~2,600 plaza triangles) for WebGPU Compute & WebGL 2 ray tracing |
+| `src/character-ik.ts` | Articulated 17-joint explorer with analytic 2-bone leg/arm IK, camera look-at, wave/flinch/wind reactions & interactive Velocity-Verlet ragdoll physics (`F` / click) |
+| `src/car-showcase.ts` | 5-model procedural PBR texturing gallery + sculpted GT sports coupe with photonic metamaterial chameleon paint, 3D metallic flakes & optical corner-cube retroreflection |
 | `src/gi.ts` | 192-probe SH L2 / Ambient Cube GI grid, analytic Global SDF, Chebyshev + convex-volume leak control, half-res SSGI, interreflection AO & probe re-fit |
 | `src/materials-g.ts` | Multiscattering GGX & white furnace, Substrate layered slabs, 3D-scanned bust (Lee Perry-Smith) + macro Eye Study, cloth BRDFs & 2,200-strand Marschner fur |
 | `src/perf-h.ts` | 1,000-mesh draw-call stress test, Mobile Bandwidth Mode, Drobot Software VRS, tile/HW-SW raster views, OIT stained glass & 64² DOOM particle light atlas |
 | `src/camera-i.ts` | Physical polygonal Bokeh DoF, Ghost of Tsushima Local Tonemapping, Rec.709/ACEScg/Ghost colour spaces + Bradford WB, FSR 1 (EASU+RCAS) & TAA diagnostics |
-| `src/compute-gpu.ts` | WebGPU compute passes: progressive QMC path-traced reference, 4,096-particle wind/frustum-cull swarm & 192-probe Global-SDF radiance pass |
+| `src/compute-gpu.ts` | WebGPU compute passes: Stackless SAH Triangle BVH progressive path tracer + traversal heatmap, 4,096-particle wind/frustum-cull swarm & 192-probe SDF pass |
 | `src/probe.ts` | Scene reflection probe (baked / live one face a frame, full-float clamp-copy against half-float sun blowup) |
 | `src/topdown.ts` | Top-down world occlusion (height map from above, pre-baked into a 2D occlusion texture) |
 | `src/shaderfx.ts` | Shader feature layer: features composed across node-material slots (`position`, `color`, `normal`, `roughness`, `ao`, `output`) with shared TSL noise |
@@ -65,11 +71,11 @@ Looking to reuse Render Lab's techniques in other games? Start at the **[Render 
 | `src/post.ts` | `RenderPipeline` post chain: pre-pass, SSR, GTAO, SSGI, fog, clouds, volumetric light, god rays, Burley SSS, TRAA, DoF, bloom, local tone, grade, lens, SMAA/FXAA |
 | `src/timing.ts` | GPU timestamp queries (`trackTimestamp`) with per-section breakdown (pre / main / env) |
 | `src/diagnostics.ts` | Per-pass CPU/GPU/draw profiler (`renderer.inspector`) and single-setting sweep |
-| `src/benchmark.ts` | Deterministic preset & feature benchmark suite with localStorage baseline diffing |
+| `src/benchmark.ts` | Deterministic preset & feature benchmark suite with 360° pipeline pre-warm & localStorage baseline diffing |
 | `src/gpu-leaks.ts` | Workarounds for three r186 node-renderer GPU texture and shader-builder retention |
 | `src/tex.ts` | Procedural textures (cobblestones, terrain detail, water normals, glow, lens ring, tileable FBM) |
 | `src/audio.ts` | Procedural Web Audio ambient soundscape (wind, rain, lake waves, campfire crackle) |
-| `src/tour.ts` | 19-stop Guided Camera Showcase Tour with distance-scaled glides & exhibit captions |
+| `src/tour.ts` | 22-stop Guided Camera Showcase Tour (dynamic sailboat & IK character tracking) with distance-scaled glides & Before/After Split-Screen Wipe |
 | `src/touch-controls.ts` | Multi-touch isolated mobile virtual movement joystick & vertical flight controls |
 | `src/ui.ts` | Top bar, version & backend badge, presets and settings panel |
 | `src/main.ts` | `WebGPURenderer` setup, settings → scene wiring, shadow scheduling, raycast click-to-orbit, frame loop |

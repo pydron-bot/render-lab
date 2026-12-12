@@ -95,3 +95,15 @@ Looking up from beneath water is immediately betrayed if you forget physical ref
 - **Mobile / Budget Games:** Keep the baked `256²` lake-depth texture (costs almost nothing!) + Beer-Lambert refraction + Lagarde rain ripples + `cheap` single-plane water. Skip planar mirror (`water mirror` costs `~1 ms` CPU + `~0.9 ms` GPU on Ultra) and caustics on phones.
 - **Mirror Reflection Pruning (`src/water-mesh.ts`):** When using planar reflections, maintain a dedicated `notInMirror` list (grass, particles, small plaza exhibits, flowers, sprites) and wrap the mirror camera render in `holdShadows(scene)` — this cut Render Lab's water-mirror draws from `68 → 30`.
 - **Single-Pass Rule:** Always run wake ping-pong, wave cascades, and caustics at **depth 0** before the main pipeline pass (keeps iPadOS/Safari WebGPU rock solid).
+
+---
+
+## 6. 3D Compute Stam Navier-Stokes Fluid Wind & Vorticity Smoke (`src/fluid3d.ts`, `src/froxels.ts`)
+
+- **What it solves:** Static noise-scrolled smoke looks repetitive and ignores interactive forces; a real 3D Eulerian fluid simulation produces curling buoyant plumes and reactive wind-vortex gusts.
+- **Architecture (`24×28×24 = 16,128` voxels, ~`0.12 ms` GPU):**
+  1. `kAdvect`: Semi-Lagrangian velocity, density & fuel/temperature advection with thermal buoyancy (`+y` lift proportional to heat) and **3D curl vorticity confinement** ($\mathbf{f}_{\text{vort}} = \epsilon (\mathbf{N} \times \boldsymbol{\omega})$) to preserve crisp curling eddies on coarse grids.
+  2. `kDiv`: Computes velocity divergence `∇·u` across the 3D grid.
+  3. `kJacA` / `kJacB`: 4-iteration ping-pong Jacobi pressure projection solving $\nabla^2 p = \nabla \cdot \mathbf{u}$.
+  4. `kProject`: Subtracts pressure gradient (`u -= ∇p`) and packs all 24 Z-slices into a `192×84` `StorageTexture` 2D atlas (`8×3` tiles) sampled cleanly by `campfireSmokeMarch` in `src/froxels.ts` (plus `Show → fluid velocity` debug view and `G`-key gust vortex injection).
+- **Portability:** Automatic CPU Stam solver fallback on WebGL 2 and iOS/iPadOS Safari with identical `192×84` atlas layout.

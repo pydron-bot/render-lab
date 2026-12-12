@@ -99,3 +99,25 @@ Copy this checklist into any Three.js WebGPU project — every single item below
 | **Sub-tile `RenderTarget` rendering** | `renderer.setViewport()` is ignored by Three r186 `WebGPURenderer` during `render()` to a target. | Set `rt.viewport`, `rt.scissor`, and `rt.scissorTest = true` (top-down coordinates on both backends). |
 | **Three r186 GPU & JS memory leaks (`src/gpu-leaks.ts`)** | `ViewportTextureNode` leaks screen-copy GPU textures per disposed RT; `PointShadowNode`'s `pointShadowFilter` captures the entire 2 MB `NodeBuilder` per material (~1.5 GB heap leak!); `CSMShadowNode` creates per-material UBO names preventing shader sharing (~95 wasted compiles per rebuild). | Import `src/gpu-leaks.ts` at startup and register every dynamically created RT/material/node in `buildPost()` with `own(...)` for deterministic disposal. |
 | **Circular-import TDZ** | Modules imported by `world.ts` calling `heightAt()` or `PLAZA_TOP` at module top level crash with `ReferenceError` TDZ. | Compute world placements inside `build*()` functions, never at top level. |
+| **WebGPU `loadOp: 'clear'` ignores scissor rects** | Calling `renderer.render()` with `autoClear = true` on a scissored sub-tile of a shared RenderTarget atlas (like VSM shadow pages) wipes the **entire** atlas! | Set `renderer.autoClear = false` and clear the scissored sub-tile by drawing a full-screen far-plane `clearQuad` (`depthFunc = AlwaysDepth`, `depthWrite = true`) before rendering the tile's geometry (`src/vsm-pages.ts`). |
+| **TSL lazy `.toVar()` scoping inside `If` / `Loop`** | `const acc = float(0).toVar()` is lazily emitted at its *first use* — if first referenced inside a nested `If` or `Loop`, TSL can emit the `var` declaration inside that inner scope (resetting it every iteration or reading `0` outside!). | Always write an explicit top-level `acc.assign(0)` immediately after `.toVar()`, and never call `.toVar().addAssign()` on the return value of an inline `Fn()()` containing `If` blocks — use a pure expression (`a.add(b)`). |
+| **WebGPU Compute `uint` arithmetic** | `instanceIndex` in compute kernels is `uint`; mixing bare JS numbers in division/subtraction/comparisons can miscompile or underflow in WGSL. | Use explicit `uint(floor(float(idx).div(N)))` and `uint(1)` for index arithmetic (`src/cloth.ts`). |
+| **Three r186 `LensflareMesh` + sub-res TAAU RT crash** | `LensflareMesh.onBeforeRender` multiplies `getViewport()` by `pixelRatio` even when rendering into a `0.9×` TAAU offscreen RenderTarget, causing its `16×16` `CopyTextureToTexture` to exceed RT bounds when the sun nears the screen edge. | Wrap `flare.onBeforeRender` (`src/world.ts`) to check both top-origin and bottom-origin projected sun coordinates against `[2, rt.width - 18]` / `[2, rt.height - 18]` whenever `renderer.getRenderTarget()` is non-null. |
+
+---
+
+## 7. Stackless Preorder SAH Triangle BVH in WebGPU Compute (`src/bvh-rt.ts`, `src/compute-gpu.ts`)
+
+- **What it solves:** Replaces analytic proxy spheres in the progressive Monte Carlo path tracer with real triangle-mesh ray tracing across the plaza colonnade, pedestals, benches, pavilion, clearcoat torus knot, emissive neon ring, and banners (~2,600 triangles, built in `< 6 ms` on CPU).
+- **8-Bin SAH + Stackless Preorder DFS Layout:**
+  - Each internal node stores `nodeMin.xyz`, `nodeMax.xyz`, `nodeMin.w = -1`, and `nodeMax.w = missNext` (the preorder subtree exit index).
+  - Each leaf node stores `nodeMin.w = triStart` and `nodeMax.w = triCount` (`≤ 4` triangles).
+  - During traversal (zero per-thread stack memory!), a bounding-box **hit** advances `curNode += 1` (descending left child or testing leaf triangles via Möller-Trumbore), while a **miss** jumps straight to `curNode = missNext`!
+- **Dual-Backend Parity:** Uploads node & triangle arrays to `StorageBufferAttribute`s on WebGPU Compute (`147,456` threads/frame) and falls back automatically to `RGBA32F` `DataTexture`s (`texelFetch`) in WebGL 2 fragment mode — verified pixel-identical including `Show → BVH traversal` step-count heat maps.
+
+---
+
+## 8. GPU-Compressed KTX2 BC7 / ASTC / ETC2 Texture Arrays (`src/pbr-textures.ts`)
+
+- **What it solves:** Uncompressed `RGBA8` `DataArrayTexture`s consume `4×` more VRAM and texture-cache bandwidth than native hardware block compression.
+- **How it works:** Pre-transcode seamless `512²` PBR albedo & normal/roughness/AO atlases into `.ktx2` (`UASTC`), transcode at load time via `KTX2Loader` directly into GPU-native **BC7** (desktop), **ASTC 4×4** (Apple Silicon / iOS / Android), or **ETC2** into `THREE.CompressedArrayTexture`s, with seamless fallback to WebP + Scharr derivation if transcoder assets are absent.

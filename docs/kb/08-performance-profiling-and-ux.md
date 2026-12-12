@@ -83,5 +83,18 @@ xvfb-run --auto-servernum node verify_release.mjs
 
 - **Cursor-Raycast Click-to-Orbit:** On left-drag, raycast under the mouse cursor onto the scene (terrain, plaza, exhibits) and orbit smoothly around that exact 3D hit point with zero camera snap — far more natural than orbiting a fixed world origin!
 - **Unrestricted Exploration + Double-Click Focus:** Free WASD + Q/E flight across the entire 1.4 km valley (including underwater dives and cloud fly-throughs), with double-click to focus any landmark.
-- **19-Stop Curated Showcase Tour (`src/tour.ts`):** Distance-scaled smooth camera glides, `‹` / `›` prev/next controls, auto-scrolling stop pills, floating exhibit caption banner, and URL preset hooks — a great pattern for tech demos, portfolios, and in-game photo/codex tours.
+- **19-Stop → 22-Stop Curated Showcase Tour (`src/tour.ts`):** Distance-scaled smooth camera glides, `‹` / `›` prev/next controls, auto-scrolling stop pills, floating exhibit caption banner, dynamic target tracking (moving sailboat & patrolling IK character), and URL preset hooks — a great pattern for tech demos, portfolios, and in-game photo/codex tours.
 - **Multi-Touch Isolated Mobile Controls (`src/touch-controls.ts`):** Tracks `pointerId` independently on a virtual movement joystick + vertical ascend/descend buttons + free look-drag on the canvas, positioned cleanly above the bottom tour bar on narrow screens.
+
+---
+
+## 6. Real-Hardware 2× Ultra Optimization Case Study (`v1.0.0 → v1.1.8+`)
+
+Measured on NVIDIA Blackwell (`2048×1111`, `dpr 1.25`), iPhone 15 Pro (`dpr 3`), and M1 iPad Pro 11" (`dpr 2`):
+- **Blackwell Desktop (`Ultra · dusk`):** **`52.9 → 105.8 fps` (2.00×!)**, `Ultra · orbit` **`49.4 → 97.0 fps`** (1% low `30.6 → 80.6 fps`), draws `446 → 247`, `cpuLogic` `1.63 → 0.26 ms` by combining:
+  1. **TAAU (`0.9×` scenePass → `1.0×` temporal reconstruction)** cutting fill-rate load immediately,
+  2. **KTX2 BC7/ASTC `CompressedArrayTexture`s** cutting terrain/plaza texture bandwidth `4×`,
+  3. **GPU Compute Impostor Culling** eliminating per-frame CPU tree-cull overhead,
+  4. **Half-rate water mirror** & **3-tier VT clipmap** keeping `scene pass` lean.
+- **iPhone 15 Pro & M1 iPad Pro:** Raising high-DPR iPhone cap to `1.85×` (`Phone` `renderScale: 0.78` + `FSR 1` + `dynRes`) sharpens mobile output while holding locked `60 fps` (`~2.8 ms` CPU); starting M1 iPad on `Medium` with `renderScale: 0.82` + `FSR 1` + `dynRes` keeps tablet performance silky smooth without WebKit VRAM pressure.
+- **360° Benchmark Pre-warm (`src/benchmark.ts`):** Sweeping the camera through 4 cardinal angles (`0°/90°/180°/270°`) when entering each preset tier compiles every off-axis GPU pipeline before timing starts, eliminating first-orbit shader compile spikes on Metal/WebGPU.

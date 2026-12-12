@@ -4,6 +4,12 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.8.1 — 2026-12-12
+360° Benchmark Pre-warm, Mobile/Tablet Resolution Polish & Knowledge Base Sync (`src/benchmark.ts`, `src/main.ts`, `src/features.ts`, `docs/kb/`, `README.md`, `docs/PLAN.md`):
+- **360° Benchmark Pre-warm (`src/benchmark.ts`):** added a 4-cardinal (`0°/90°/180°/270°`) pre-warm sweep when entering each preset tier so all off-axis plaza, shoreline, car, pavilion & mud GPU pipelines compile BEFORE timed scenarios begin (eliminating first-orbit Metal/WebGPU spikes); boosted `Feat · Compute PathTr` warmup to 32 frames and added `Feat · Cloth+IK+Car` scenario.
+- **Mobile & Tablet Resolution Polish (`src/main.ts`, `src/features.ts`):** raised high-DPR iOS phone (`dpr >= 2.5`) cap from `1.5 → 1.85` and bumped `Phone` preset `renderScale: 0.70 → 0.78` (`FSR 1` + `dynRes: true`) for sharper iPhone 15 Pro visuals at locked 60 fps; tuned iPad default startup (`Medium` + `renderScale: 0.82` + `FSR 1` + `dynRes: true`) for smooth ~55–60 fps tablet performance.
+- **Knowledge Base & Docs Sync (`docs/kb/README.md`, `01`–`08`, `README.md`, `docs/PLAN.md`):** documented all systems and WebGPU/TSL guardrails from `v1.1.0` through `v1.8.1` (TAAU, KTX2 BC7/ASTC `CompressedArrayTexture`, 3-tier VT clipmap + C0 feather, GPU compute impostor culling, ReSTIR DI, 3D compute Stam fluid, VSM paged clipmap + `loadOp: 'clear'` scissor trap, compute Verlet cloth, stackless preorder SAH Triangle BVH, reactive IK/ragdoll, metamaterial/retroreflection car, and Three r186 `LensflareMesh` TAAU bounds guard).
+
 ## 1.8.0 — 2026-12-12
 Simple-Model Texturing Showcase & Metamaterial / Retroreflective Sports Car (`src/car-showcase.ts`, `src/grass.ts`, `src/main.ts`, `src/features.ts`, `src/tour.ts`):
 - **Simple-Model Texturing Gallery (`textureGallery`, 6 draw calls):** five clean geometric primitives on the south plaza terrace showcasing procedural PBR shading in TSL — triplanar 3D domain-warped Carrara marble (beveled cube), brushed anisotropic machined aluminum (cylinder), 2×2 twill woven carbon fiber with lacquer clearcoat (torus), curvature-worn oxidized verdigris copper (hex prism), and diamond-quilted stitched saddle leather (pillow dome).

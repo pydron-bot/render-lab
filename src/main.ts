@@ -48,10 +48,10 @@ try {
   const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
   if (saved) Object.assign(s, saved);
   else if (phone) Object.assign(s, PRESETS.Phone);
-  else if (isIPad) Object.assign(s, PRESETS.Medium, { renderScale: 0.85, computeSwarm: false });
+  else if (isIPad) Object.assign(s, PRESETS.Medium, { renderScale: 0.82, upscaler: 'FSR 1 (EASU + RCAS)', dynRes: true, computeSwarm: false });
 } catch {
   if (phone) Object.assign(s, PRESETS.Phone);
-  else if (isIPad) Object.assign(s, PRESETS.Medium, { renderScale: 0.85, computeSwarm: false });
+  else if (isIPad) Object.assign(s, PRESETS.Medium, { renderScale: 0.82, upscaler: 'FSR 1 (EASU + RCAS)', dynRes: true, computeSwarm: false });
 }
 const urlPreset = params.get('preset');
 if (urlPreset && PRESETS[urlPreset]) Object.assign(s, PRESETS[urlPreset]);
@@ -356,14 +356,16 @@ let suppressPostRebuild = false;
 let resizeRebuildTimer = 0;
 
 function pixelRatio(): number {
-  // Cap DPR at 1.5 on iOS/iPadOS and prevent HiDPI displays (dpr 1.25–2.0) from accidentally supersampling to 5–8 MP.
+  // Cap DPR at 1.85 on 3× iOS phones (sharper iPhone 15 Pro visuals at locked 60 fps), 1.5 on iPadOS (memory/fill-rate
+  // guard), and prevent desktop HiDPI displays (dpr 1.25–2.0) from accidentally supersampling to 5–8 MP.
   // When TAAU is active, keep the canvas at native resolution while scenePass/prePass render at sub-native `scale`.
-  const baseDpr = Math.min(devicePixelRatio, isIOS ? 1.5 : 2);
+  const iosCap = !isIPad && devicePixelRatio >= 2.5 ? 1.85 : 1.5;
+  const baseDpr = Math.min(devicePixelRatio, isIOS ? iosCap : 2);
   if (s.upscaler === 'TAAU (temporal)' && s.aa !== 'MSAA 4×' && s.view === 'final') {
-    return Math.min(baseDpr, isIOS ? 1.5 : 1.5);
+    return Math.min(baseDpr, isIOS ? iosCap : 1.5);
   }
   const raw = baseDpr * scale;
-  const maxRatio = isIOS ? 1.5 : Math.max(baseDpr, 1.5);
+  const maxRatio = isIOS ? iosCap : Math.max(baseDpr, 1.5);
   return Math.min(raw, maxRatio);
 }
 
@@ -472,13 +474,19 @@ function setCsm(on: boolean): void {
     world.sun.visible = false;
   } else if (!on && csm) {
     flushAllRenderObjects();
-    for (const n of (csm as unknown as { _shadowNodes: { dispose(): void }[] })._shadowNodes) n.dispose();
-    csm.dispose();
-    scene.remove(csmSun!, csmSun!.target);
-    csmSun!.dispose();
+    const oldCsm = csm;
+    const oldSun = csmSun!;
+    const oldNodes = [...((oldCsm as unknown as { _shadowNodes: { dispose(): void }[] })._shadowNodes ?? [])];
+    scene.remove(oldSun, oldSun.target);
     csm = null;
     csmSun = null;
     world.sun.visible = true;
+    // Defer GPU ShadowDepthTexture disposal until the in-flight WebGPU Queue.Submit finishes cleanly.
+    setTimeout(() => {
+      for (const n of oldNodes) n.dispose();
+      oldCsm.dispose();
+      oldSun.dispose();
+    }, 200);
   }
 }
 

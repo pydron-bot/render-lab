@@ -86,6 +86,15 @@ const orbitPose = (u: number, pos: THREE.Vector3, target: THREE.Vector3) => {
   target.set(0, 1.8, 4);
 };
 
+/** 4-cardinal 360° sweep around the plaza to compile every material/pipeline before timed scenarios. */
+const prewarm360Pose = (u: number, pos: THREE.Vector3, target: THREE.Vector3) => {
+  const step = Math.min(3, Math.floor(u * 4));
+  const a = step * (Math.PI * 0.5) + 0.35;
+  const r = 22.0;
+  pos.set(Math.sin(a) * r, 6.0, 2.0 - Math.cos(a) * r);
+  target.set(0, 1.8, 2.0);
+};
+
 /** Core preset & camera-path scenarios (Phone → Ultra). */
 export const BENCH_SCENARIOS: BenchScenario[] = [
   {
@@ -217,10 +226,20 @@ export const FEATURE_SCENARIOS: BenchScenario[] = [
     label: 'Feat · Compute PathTr',
     preset: 'Ultra',
     overrides: { hour: 15.0, rain: 0.0, pathTraceRef: 'split screen' },
-    warmFrames: 24,
-    warmMs: 800,
+    warmFrames: 32,
+    warmMs: 1100,
     measureMs: 2600,
     pose: fixedPose(-7.0, 2.3, -5.2, -7.0, 1.4, -1.5),
+  },
+  {
+    id: 'feat-cloth-car',
+    label: 'Feat · Cloth+IK+Car',
+    preset: 'Ultra',
+    overrides: { hour: 17.6, rain: 0.35, clothSim: true, characterMode: 'reactive IK', textureGallery: true, carExhibit: true },
+    warmFrames: 24,
+    warmMs: 750,
+    measureMs: 2600,
+    pose: fixedPose(12.2, 2.0, -13.0, 16.8, 0.82, -8.6),
   },
   {
     id: 'feat-vrs-instancing',
@@ -479,6 +498,7 @@ export class BenchmarkRunner {
     this.cancelFlag = false;
     controls.enabled = false;
     const rows: BenchRow[] = [];
+    let lastWarmedPreset: string | null = '__none__';
 
     try {
       for (let i = 0; i < scenarios.length; i++) {
@@ -499,6 +519,23 @@ export class BenchmarkRunner {
         };
         applyPreset(next);
 
+        // 360° 4-cardinal pre-warm sweep on the first scenario of each preset tier so off-axis meshes
+        // (shoreline, car, pavilion, mud, campfire) compile their GPU pipelines BEFORE any timed orbit!
+        const presetKey = sc.preset ?? '__current__';
+        if (presetKey !== lastWarmedPreset) {
+          lastWarmedPreset = presetKey;
+          this.status = `[${i + 1}/${scenarios.length}] ${sc.label} — 360° pre-warm…`;
+          onProgress?.(this.status);
+          this.activePose = prewarm360Pose;
+          this.poseStart = performance.now();
+          this.poseDuration = 420;
+          this.measuring = false;
+          await this.waitWarmup(12, 420);
+          if (this.cancelFlag) break;
+        }
+
+        this.status = `[${i + 1}/${scenarios.length}] ${sc.label} — warming…`;
+        onProgress?.(this.status);
         this.activePose = sc.pose;
         this.poseStart = performance.now();
         this.poseDuration = sc.warmMs;

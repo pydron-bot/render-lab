@@ -77,3 +77,20 @@ Both techniques run in **screen-space post** (`0` extra samplers on lit scene me
 ### Baked Top-Down World Occlusion (`src/topdown.ts`, RDR2 / Far Cry)
 - Renders the `520 m` valley once from straight above (`2048²`, trees as solid low-poly crowns on a bake-only layer) into a height map, then **pre-bakes the 29-tap occlusion kernel (5 overhead cover + 8 directions × 3 horizon radii) into a single 2D occlusion texture once at startup**.
 - Runtime shaders pay just **1 texture lookup per pixel** to darken forest floors, valleys, and colonnade strips — huge visual grounding even with GTAO turned off on mobile!
+
+---
+
+## 7. ReSTIR DI — Spatiotemporal Reservoir Resampling (`src/lights-e.ts`, `src/post.ts`)
+
+- **What it solves:** Shading dozens or hundreds of dynamic point lights (96 catenary festoon bulbs) with per-pixel full evaluation blows fragment budgets, while 1-sample stochastic picking is noisy.
+- **Bitterli (SIGGRAPH 2020) 2-Pass Half-Res Pipeline (~`0.15 ms` GPU):**
+  1. **Pass 1 (RIS + Temporal Reuse):** Draws `M = 8` stratified candidate lights from all 96 bulbs weighted by target luminance $\hat{p}$, keeps 1 survivor in reservoir `(lightIdx, W, M, targetLum)`, then reprojects the previous frame's reservoir via screen-space `velocity` with depth/normal disocclusion rejection and caps history at `M ≤ 20`.
+  2. **Pass 2 (Spatial Reuse + 1-Sample Final Shade):** Merges `4` depth/normal-bilateral neighbor reservoirs and evaluates **1 single light sample per pixel** (with Decima `N·H Newton` representative-point specular!), converging cleanly across all 96 bulbs. Inspect via `Show → ReSTIR reservoirs`.
+
+---
+
+## 8. Virtual Shadow Maps — UE5-Style Paged Clipmap Atlas (`src/vsm-pages.ts`, `src/post.ts`)
+
+- **Architecture:** `4` nested clipmap tiers (`3.5 / 8.2 / 19 / 43 cm/texel`) × `2×2` pages = **16 cached `512×512` pages** packed into a single `2048×2048` HalfFloat RenderTarget atlas (`Shadow maps → virtual (paged)` + `Show → VSM shadow pages`).
+- **Zero Steady-State Cost:** Pages are cached in light space and only re-rendered when the camera scrolls across a page boundary or the sun moves (`0` shadow draws/frame at steady state!).
+- **Critical WebGPU Detail:** Because WebGPU `loadOp: 'clear'` ignores scissor rectangles, each dirty tile sets `renderer.autoClear = false`, enables `rt.scissorTest = true` on its `512×512` sub-tile, clears depth with a far-plane `clearQuad` (`AlwaysDepth`, `depthWrite = true`), and renders shadow casters into the tile using `positionWorld` in the depth material. Sampled in post with a rotated 5-tap Poisson PCF kernel.
