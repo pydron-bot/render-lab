@@ -1228,6 +1228,7 @@ function frame(): void {
     night: world.night, wind: effWind, whiteFurnace: !!s.whiteFurnace,
     ptMode: (String(s.pathTraceRef ?? 'off') as PathTraceMode),
     ptView: s.view === 'path trace reference',
+    bvhHeatView: s.view === 'BVH traversal',
     computeSwarm: !!s.computeSwarm,
   });
   fluid3d.update(renderer, {

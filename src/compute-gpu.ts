@@ -17,11 +17,12 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  abs, clamp, cos, dot, exp, float, floor, Fn, fract, If, instanceIndex, length, Loop, max, min, mix,
+  abs, Break, clamp, cos, cross, dot, exp, float, floor, Fn, fract, If, instanceIndex, int, length, Loop, max, min, mix,
   normalize, pow, screenUV, select, sin, smoothstep, sqrt, storage, texture, textureStore, uniform,
   uvec2, vec2, vec3, vec4, attribute,
 } from 'three/tsl';
 import { PLAZA_TOP } from './world';
+import { buildPlazaTriangleBvh } from './bvh-rt';
 
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -47,8 +48,7 @@ const CHART_SPHERES: { x: number; y: number; z: number; r: number; cr: number; c
     // Row 2: white-metal furnace row (energy-conservation reference)
     CHART_SPHERES.push({ x, y: yCenter, z: -2.35, r: 0.34, cr: 0.98, cg: 0.98, cb: 0.98, metal: 1.0, rough });
   }
-  // Plus the red hero torus-knot proxy & glass/substrate showcase spheres so wide views match too
-  CHART_SPHERES.push({ x: 0.0, y: PLAZA_TOP + 2.0, z: 2.0, r: 0.72, cr: 0.62, cg: 0.06, cb: 0.06, metal: 0.55, rough: 0.18 });
+  // Plus glass showcase sphere (hero torus knot, colonnade, pedestals, pavilion & neon ring are traced via Triangle BVH!)
   CHART_SPHERES.push({ x: 4.0, y: PLAZA_TOP + 1.45, z: -1.5, r: 0.85, cr: 0.90, cg: 0.96, cb: 1.0, metal: 0.92, rough: 0.04 });
 }
 
@@ -63,6 +63,8 @@ export interface ComputeGpuSystem {
   readonly samples: number;
   /** Active GPU compute thread count dispatched this frame. */
   readonly dispatchedThreads: number;
+  /** SAH Triangle BVH statistics (nodes, triangles, build time ms). */
+  readonly bvhStats: { nodes: number; tris: number; buildMs: number };
   uniforms: {
     uPtMode: N & { value: number }; // 0=off, 1=split screen, 2=full screen
   };
@@ -79,6 +81,7 @@ export interface ComputeGpuSystem {
     whiteFurnace: boolean;
     ptMode: PathTraceMode;
     ptView: boolean;
+    bvhHeatView?: boolean;
     computeSwarm: boolean;
   }): void;
   dispose(): void;
@@ -97,6 +100,7 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
   const uSkyTop = uniform(new THREE.Color(0.22, 0.45, 0.85));
   const uSkyHor = uniform(new THREE.Color(0.68, 0.74, 0.84));
   const uWhiteFurnace = uniform(0);
+  const uBvhHeat = uniform(0);
   const uFrameIdx = uniform(0);
   const uReset = uniform(1);
   const uPtMode = uniform(0);
@@ -106,8 +110,68 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
   const uNight = uniform(0);
   const uViewProj = uniform(new THREE.Matrix4());
 
-  // ---------------------------------------------------------------- Shared Analytic Monte Carlo Path-Tracer Core (TSL)
-  // Traces 3 bounces with cosine-weighted Lambert + GGX importance sampling & multi-bounce energy conservation!
+  // ---------------------------------------------------------------- v1.6.0: Binned-SAH Stackless Preorder Triangle BVH
+  const bvh = buildPlazaTriangleBvh();
+  const bvhStats = { nodes: bvh.nodeCount, tris: bvh.triCount, buildMs: bvh.buildMs };
+  const bvhDisposables: THREE.Texture[] = [];
+
+  const packFloatTex = (arr: Float32Array, count: number, name: string): { tex: THREE.DataTexture; w: number; h: number } => {
+    const w = 256;
+    const h = Math.max(1, Math.ceil(count / w));
+    const padded = new Float32Array(w * h * 4);
+    padded.set(arr);
+    const tex = new THREE.DataTexture(padded, w, h, THREE.RGBAFormat, THREE.FloatType);
+    tex.minFilter = tex.magFilter = THREE.NearestFilter;
+    tex.generateMipmaps = false;
+    tex.needsUpdate = true;
+    tex.name = name;
+    bvhDisposables.push(tex);
+    return { tex, w, h };
+  };
+
+  let fetchNodeMin: (idx: N) => N;
+  let fetchNodeMax: (idx: N) => N;
+  let fetchTriV0: (idx: N) => N;
+  let fetchTriE1: (idx: N) => N;
+  let fetchTriE2: (idx: N) => N;
+  let fetchTriCol: (idx: N) => N;
+
+  if (isWebGPU) {
+    const nMinBuf = storage(new THREE.StorageBufferAttribute(bvh.nodeMin, 4), 'vec4', bvh.nodeCount);
+    const nMaxBuf = storage(new THREE.StorageBufferAttribute(bvh.nodeMax, 4), 'vec4', bvh.nodeCount);
+    const tV0Buf = storage(new THREE.StorageBufferAttribute(bvh.triV0, 4), 'vec4', bvh.triCount);
+    const tE1Buf = storage(new THREE.StorageBufferAttribute(bvh.triE1, 4), 'vec4', bvh.triCount);
+    const tE2Buf = storage(new THREE.StorageBufferAttribute(bvh.triE2, 4), 'vec4', bvh.triCount);
+    const tColBuf = storage(new THREE.StorageBufferAttribute(bvh.triCol, 4), 'vec4', bvh.triCount);
+    fetchNodeMin = (i: N) => nMinBuf.element(i);
+    fetchNodeMax = (i: N) => nMaxBuf.element(i);
+    fetchTriV0 = (i: N) => tV0Buf.element(i);
+    fetchTriE1 = (i: N) => tE1Buf.element(i);
+    fetchTriE2 = (i: N) => tE2Buf.element(i);
+    fetchTriCol = (i: N) => tColBuf.element(i);
+  } else {
+    const tNMin = packFloatTex(bvh.nodeMin, bvh.nodeCount, 'BVH nodeMin');
+    const tNMax = packFloatTex(bvh.nodeMax, bvh.nodeCount, 'BVH nodeMax');
+    const tV0 = packFloatTex(bvh.triV0, bvh.triCount, 'BVH triV0');
+    const tE1 = packFloatTex(bvh.triE1, bvh.triCount, 'BVH triE1');
+    const tE2 = packFloatTex(bvh.triE2, bvh.triCount, 'BVH triE2');
+    const tCol = packFloatTex(bvh.triCol, bvh.triCount, 'BVH triCol');
+    const sampleIdx = (pack: { tex: THREE.DataTexture; w: number; h: number }, i: N) => {
+      const fi = float(i);
+      const row = floor(fi.div(pack.w));
+      const col = fi.sub(row.mul(pack.w));
+      return texture(pack.tex, vec2(col.add(0.5).div(pack.w), row.add(0.5).div(pack.h))).level(float(0));
+    };
+    fetchNodeMin = (i: N) => sampleIdx(tNMin, i);
+    fetchNodeMax = (i: N) => sampleIdx(tNMax, i);
+    fetchTriV0 = (i: N) => sampleIdx(tV0, i);
+    fetchTriE1 = (i: N) => sampleIdx(tE1, i);
+    fetchTriE2 = (i: N) => sampleIdx(tE2, i);
+    fetchTriCol = (i: N) => sampleIdx(tCol, i);
+  }
+
+  // ---------------------------------------------------------------- Shared Monte Carlo Triangle-BVH Path-Tracer Core (TSL)
+  // Traces 3 bounces over real SAH Triangle BVH (colonnade, knot, pavilion, pedestals, neon) + PBR chart spheres!
   const tracePathSample = Fn(([pxUv, seed]: [N, N]) => {
     const rngState = seed.toVar();
     const nextRand = () => {
@@ -115,9 +179,10 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
       return fract(sin(rngState.mul(43758.5453123)).mul(19134.234));
     };
 
-    // Sub-pixel jitter for anti-aliased progressive accumulation
-    const jx = nextRand().sub(0.5).div(PT_W);
-    const jy = nextRand().sub(0.5).div(PT_H);
+    // Sub-pixel jitter for anti-aliased progressive accumulation (disabled in crisp BVH heatmap view)
+    const jitScale = float(1.0).sub(uBvhHeat);
+    const jx = nextRand().sub(0.5).div(PT_W).mul(jitScale);
+    const jy = nextRand().sub(0.5).div(PT_H).mul(jitScale);
     const ndcX = pxUv.x.add(jx).mul(2.0).sub(1.0);
     const ndcY = float(1.0).sub(pxUv.y.add(jy)).mul(2.0).sub(1.0);
 
@@ -129,8 +194,11 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
     ).toVar();
 
     const throughput = vec3(1.0).toVar();
+    throughput.assign(vec3(1.0));
     const radiance = vec3(0.0).toVar();
+    radiance.assign(vec3(0.0));
     const alive = float(1.0).toVar();
+    alive.assign(1.0);
 
     Loop(3, () => {
       If(alive.greaterThan(0.5), () => {
@@ -139,6 +207,7 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
         const hitAlb = vec3(0.5).toVar();
         const hitMetal = float(0.0).toVar();
         const hitRough = float(0.5).toVar();
+        const hitEmissive = float(0.0).toVar();
 
         // 1. Intersect plaza/ground plane at y = PLAZA_TOP
         If(rd.y.lessThan(-1e-4), () => {
@@ -148,18 +217,17 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
             const onPlaza = abs(hp.x).lessThan(12.2).and(abs(hp.z).lessThan(12.2));
             bestT.assign(tP);
             hitN.assign(vec3(0.0, 1.0, 0.0));
-            // Subtle cobbled checker texture on plaza vs muted meadow outside (pure white in furnace mode!)
             const chk = fract(floor(hp.x.mul(2.0)).add(floor(hp.z.mul(2.0))).mul(0.5));
             const plazaCol = mix(vec3(0.32, 0.30, 0.27), vec3(0.42, 0.39, 0.35), chk);
             const gCol = select(onPlaza, plazaCol, vec3(0.18, 0.24, 0.12));
             hitAlb.assign(mix(gCol, vec3(0.95), uWhiteFurnace));
             hitMetal.assign(0.0);
             hitRough.assign(select(onPlaza, float(0.55), float(0.85)));
+            hitEmissive.assign(0.0);
           });
         });
 
-        // 2. Intersect PBR chart plinth box [-9.7..-4.3] × [PLAZA_TOP..PLAZA_TOP+0.5] × [-2.85..0.0]
-        // and all 20 analytic showcase/chart spheres
+        // 2. Intersect PBR Material Chart & showcase spheres
         for (const sp of CHART_SPHERES) {
           const oc = ro.sub(vec3(sp.x, sp.y, sp.z));
           const b = dot(oc, rd);
@@ -174,71 +242,156 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
               hitAlb.assign(vec3(sp.cr, sp.cg, sp.cb));
               hitMetal.assign(float(sp.metal));
               hitRough.assign(float(sp.rough));
+              hitEmissive.assign(0.0);
             });
           });
         }
 
-        // Miss -> sample environment (White Furnace constant white or physical sky + sun disc)
-        If(bestT.greaterThan(9e5), () => {
-          const up = clamp(rd.y, 0.0, 1.0);
-          const sky = mix(uSkyHor, uSkyTop, pow(up, float(0.55)));
-          const sunAlign = max(dot(rd, uSunDir), 0.0);
-          const sunDisc = smoothstep(0.9985, 0.9996, sunAlign).mul(14.0).add(pow(sunAlign, float(24.0)).mul(0.85));
-          const envCol = mix(sky.add(uSunCol.mul(sunDisc)), vec3(1.0, 1.0, 1.0), uWhiteFurnace);
-          radiance.addAssign(throughput.mul(envCol));
+        // 3. v1.6.0: Stackless Preorder SAH Triangle BVH Traversal + Möller-Trumbore Ray-Triangle Intersection!
+        const safeRd = vec3(
+          select(abs(rd.x).lessThan(1e-6), float(1e-6), rd.x),
+          select(abs(rd.y).lessThan(1e-6), float(1e-6), rd.y),
+          select(abs(rd.z).lessThan(1e-6), float(1e-6), rd.z),
+        );
+        const invRd = vec3(1.0).div(safeRd).toVar();
+        const curNode = int(0).toVar();
+        curNode.assign(0);
+        const bvhSteps = float(0.0).toVar();
+        bvhSteps.assign(0.0);
+        const maxNodes = int(bvh.nodeCount);
+
+        Loop(88, () => {
+          If(curNode.greaterThanEqual(maxNodes), () => { Break(); });
+          bvhSteps.addAssign(1.0);
+
+          const nMin = fetchNodeMin(curNode).toVar();
+          const nMax = fetchNodeMax(curNode).toVar();
+          const t0v = nMin.xyz.sub(ro).mul(invRd);
+          const t1v = nMax.xyz.sub(ro).mul(invRd);
+          const tSm: N = min(t0v, t1v);
+          const tBg: N = max(t0v, t1v);
+          const tNear = max(max(tSm.x, max(tSm.y, tSm.z)), float(0.002));
+          const tFar = min(min(tBg.x, min(tBg.y, tBg.z)), bestT);
+          const hitBox = tFar.greaterThanEqual(tNear);
+
+          If(hitBox, () => {
+            // Leaf node: nMin.w >= 0 stores triStart, nMax.w stores triCount (<= 4)
+            If(nMin.w.greaterThanEqual(0.0), () => {
+              const tStart = int(nMin.w).toVar();
+              const tCnt = int(nMax.w).toVar();
+              Loop(4, ({ i: ti }) => {
+                If(ti.lessThan(tCnt), () => {
+                  const tIdx = tStart.add(ti);
+                  const v0r = fetchTriV0(tIdx).toVar();
+                  const e1m = fetchTriE1(tIdx).toVar();
+                  const e2e = fetchTriE2(tIdx).toVar();
+                  const pvec = cross(rd, e2e.xyz);
+                  const det = dot(e1m.xyz, pvec).toVar();
+                  If(abs(det).greaterThan(1e-6), () => {
+                    const invDet = float(1.0).div(det);
+                    const tvec = ro.sub(v0r.xyz);
+                    const u = dot(tvec, pvec).mul(invDet).toVar();
+                    If(u.greaterThanEqual(0.0).and(u.lessThanEqual(1.0)), () => {
+                      const qvec = cross(tvec, e1m.xyz);
+                      const v = dot(rd, qvec).mul(invDet).toVar();
+                      If(v.greaterThanEqual(0.0).and(u.add(v).lessThanEqual(1.0)), () => {
+                        const tt = dot(e2e.xyz, qvec).mul(invDet).toVar();
+                        If(tt.greaterThan(0.002).and(tt.lessThan(bestT)), () => {
+                          bestT.assign(tt);
+                          const fn = normalize(cross(e1m.xyz, e2e.xyz));
+                          hitN.assign(select(dot(fn, rd).lessThan(0.0), fn, fn.negate()));
+                          const col4 = fetchTriCol(tIdx);
+                          hitAlb.assign(mix(col4.rgb, vec3(0.95), uWhiteFurnace));
+                          hitRough.assign(v0r.w);
+                          hitMetal.assign(e1m.w);
+                          hitEmissive.assign(e2e.w);
+                        });
+                      });
+                    });
+                  });
+                });
+              });
+            });
+            curNode.addAssign(1);
+          }).Else(() => {
+            // Miss: leaves advance +1, internal nodes jump straight to subtree exit index (`nMax.w`)!
+            curNode.assign(select(nMin.w.greaterThanEqual(0.0), curNode.add(1), int(nMax.w)));
+          });
+        });
+
+        // Show → BVH traversal heat map (primary-ray AABB step count: midnight → cyan → emerald → gold → crimson)
+        If(uBvhHeat.greaterThan(0.5), () => {
+          const h = clamp(bvhSteps.sub(1.0).div(42.0), 0.0, 1.0).toVar();
+          const c0 = mix(vec3(0.02, 0.05, 0.16), vec3(0.06, 0.82, 0.62), clamp(h.mul(2.1), 0.0, 1.0));
+          const c1 = mix(vec3(0.98, 0.78, 0.12), vec3(1.0, 0.14, 0.10), clamp(h.sub(0.52).mul(2.2), 0.0, 1.0));
+          const heat = select(h.lessThan(0.48), c0, mix(c0, c1, clamp(h.sub(0.44).mul(3.0), 0.0, 1.0)));
+          radiance.assign(heat.mul(1.85));
           alive.assign(0.0);
         }).Else(() => {
-          const hp: N = ro.add(rd.mul(bestT)).toVar();
-          const Nn: N = hitN.toVar();
-          const V: N = rd.negate().toVar();
-          const ndotv = max(dot(Nn, V), float(0.001));
-          const F0 = mix(vec3(0.04), hitAlb, hitMetal);
-          const fres = F0.add(vec3(1.0).sub(F0).mul(pow(float(1.0).sub(ndotv), float(5.0))));
-          const specProb = clamp(mix(max(fres.r, max(fres.g, fres.b)), float(1.0), hitMetal), 0.06, 0.98);
-
-          // Build tangent frame around Nn
-          const upRef: N = select(abs(Nn.y).lessThan(0.95), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0));
-          const tang: N = normalize(vec3(
-            upRef.y.mul(Nn.z).sub(upRef.z.mul(Nn.y)),
-            upRef.z.mul(Nn.x).sub(upRef.x.mul(Nn.z)),
-            upRef.x.mul(Nn.y).sub(upRef.y.mul(Nn.x)),
-          ));
-          const bitang: N = vec3(
-            Nn.y.mul(tang.z).sub(Nn.z.mul(tang.y)),
-            Nn.z.mul(tang.x).sub(Nn.x.mul(tang.z)),
-            Nn.x.mul(tang.y).sub(Nn.y.mul(tang.x)),
-          );
-
-          const u1 = nextRand().toVar();
-          const u2 = nextRand().toVar();
-          const chooseSpec = nextRand().lessThan(specProb);
-
-          If(chooseSpec, () => {
-            // GGX microfacet half-vector importance sampling (naturally includes multi-bounce energy conservation!)
-            const a = max(hitRough.mul(hitRough), float(0.008));
-            const a2 = a.mul(a);
-            const phi = u1.mul(6.2831853);
-            const cosT = sqrt(clamp(float(1.0).sub(u2).div(float(1.0).add(a2.sub(1.0).mul(u2))), 0.0, 1.0));
-            const sinT = sqrt(max(float(1.0).sub(cosT.mul(cosT)), 0.0));
-            const H = normalize(tang.mul(cos(phi).mul(sinT)).add(bitang.mul(sin(phi).mul(sinT))).add(Nn.mul(cosT)));
-            const L: N = normalize(V.negate().add(H.mul(dot(V, H).mul(2.0))));
-            // Keep grazing microfacet bounces above the surface (Heitz multiscatter bounce compensation)
-            const Lsafe: N = normalize(select(dot(L, Nn).greaterThan(0.01), L, Nn.mul(0.35).add(L)) as N);
-            const vdh = max(dot(V, H), float(0.001));
-            const Fh = F0.add(vec3(1.0).sub(F0).mul(pow(float(1.0).sub(vdh), float(5.0))));
-            throughput.mulAssign(Fh.div(max(specProb, float(0.05))));
-            ro.assign(hp.add(Nn.mul(0.004)));
-            rd.assign(Lsafe);
+          // Miss -> sample environment (White Furnace constant white or physical sky + sun disc)
+          If(bestT.greaterThan(9e5), () => {
+            const up = clamp(rd.y, 0.0, 1.0);
+            const sky = mix(uSkyHor, uSkyTop, pow(up, float(0.55)));
+            const sunAlign = max(dot(rd, uSunDir), 0.0);
+            const sunDisc = smoothstep(0.9985, 0.9996, sunAlign).mul(14.0).add(pow(sunAlign, float(24.0)).mul(0.85));
+            const envCol = mix(sky.add(uSunCol.mul(sunDisc)), vec3(1.0, 1.0, 1.0), uWhiteFurnace);
+            radiance.addAssign(throughput.mul(envCol));
+            alive.assign(0.0);
           }).Else(() => {
-            // Cosine-weighted hemisphere diffuse bounce
-            const phi = u1.mul(6.2831853);
-            const sinT = sqrt(clamp(u2, 0.0, 1.0));
-            const cosT = sqrt(max(float(1.0).sub(u2), 0.0));
-            const L = normalize(tang.mul(cos(phi).mul(sinT)).add(bitang.mul(sin(phi).mul(sinT))).add(Nn.mul(cosT)));
-            const diffAlb = hitAlb.mul(float(1.0).sub(hitMetal));
-            throughput.mulAssign(diffAlb.div(max(float(1.0).sub(specProb), float(0.05))));
-            ro.assign(hp.add(Nn.mul(0.004)));
-            rd.assign(L);
+            If(hitEmissive.greaterThan(0.01), () => {
+              radiance.addAssign(throughput.mul(hitAlb).mul(hitEmissive));
+            });
+            const hp: N = ro.add(rd.mul(bestT)).toVar();
+            const Nn: N = hitN.toVar();
+            const V: N = rd.negate().toVar();
+            const ndotv = max(dot(Nn, V), float(0.001));
+            const F0 = mix(vec3(0.04), hitAlb, hitMetal);
+            const fres = F0.add(vec3(1.0).sub(F0).mul(pow(float(1.0).sub(ndotv), float(5.0))));
+            const specProb = clamp(mix(max(fres.r, max(fres.g, fres.b)), float(1.0), hitMetal), 0.06, 0.98);
+
+            // Build tangent frame around Nn
+            const upRef: N = select(abs(Nn.y).lessThan(0.95), vec3(0.0, 1.0, 0.0), vec3(1.0, 0.0, 0.0));
+            const tang: N = normalize(vec3(
+              upRef.y.mul(Nn.z).sub(upRef.z.mul(Nn.y)),
+              upRef.z.mul(Nn.x).sub(upRef.x.mul(Nn.z)),
+              upRef.x.mul(Nn.y).sub(upRef.y.mul(Nn.x)),
+            ));
+            const bitang: N = vec3(
+              Nn.y.mul(tang.z).sub(Nn.z.mul(tang.y)),
+              Nn.z.mul(tang.x).sub(Nn.x.mul(tang.z)),
+              Nn.x.mul(tang.y).sub(Nn.y.mul(tang.x)),
+            );
+
+            const u1 = nextRand().toVar();
+            const u2 = nextRand().toVar();
+            const chooseSpec = nextRand().lessThan(specProb);
+
+            If(chooseSpec, () => {
+              // GGX microfacet half-vector importance sampling
+              const a = max(hitRough.mul(hitRough), float(0.008));
+              const a2 = a.mul(a);
+              const phi = u1.mul(6.2831853);
+              const cosT = sqrt(clamp(float(1.0).sub(u2).div(float(1.0).add(a2.sub(1.0).mul(u2))), 0.0, 1.0));
+              const sinT = sqrt(max(float(1.0).sub(cosT.mul(cosT)), 0.0));
+              const H = normalize(tang.mul(cos(phi).mul(sinT)).add(bitang.mul(sin(phi).mul(sinT))).add(Nn.mul(cosT)));
+              const L: N = normalize(V.negate().add(H.mul(dot(V, H).mul(2.0))));
+              const Lsafe: N = normalize(select(dot(L, Nn).greaterThan(0.01), L, Nn.mul(0.35).add(L)) as N);
+              const vdh = max(dot(V, H), float(0.001));
+              const Fh = F0.add(vec3(1.0).sub(F0).mul(pow(float(1.0).sub(vdh), float(5.0))));
+              throughput.mulAssign(Fh.div(max(specProb, float(0.05))));
+              ro.assign(hp.add(Nn.mul(0.004)));
+              rd.assign(Lsafe);
+            }).Else(() => {
+              // Cosine-weighted hemisphere diffuse bounce
+              const phi = u1.mul(6.2831853);
+              const sinT = sqrt(clamp(u2, 0.0, 1.0));
+              const cosT = sqrt(max(float(1.0).sub(u2), 0.0));
+              const L = normalize(tang.mul(cos(phi).mul(sinT)).add(bitang.mul(sin(phi).mul(sinT))).add(Nn.mul(cosT)));
+              const diffAlb = hitAlb.mul(float(1.0).sub(hitMetal));
+              throughput.mulAssign(diffAlb.div(max(float(1.0).sub(specProb), float(0.05))));
+              ro.assign(hp.add(Nn.mul(0.004)));
+              rd.assign(L);
+            });
           });
         });
       });
@@ -464,6 +617,7 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
     swarmMesh: swarmGroup,
     get samples() { return samples; },
     get dispatchedThreads() { return dispatchedThreads; },
+    bvhStats,
     uniforms: { uPtMode },
     resetPathTracer,
     update(r, camera, opts) {
@@ -504,9 +658,11 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
         }
       }
 
-      // 3. Progressive Monte Carlo Path Tracer (only dispatches when path-trace comparison is active!)
-      const ptActive = opts.ptMode !== 'off' || opts.ptView;
-      uPtMode.value = opts.ptView || opts.ptMode === 'full screen' ? 2 : opts.ptMode === 'split screen' ? 1 : 0;
+      // 3. Progressive Monte Carlo Triangle-BVH Path Tracer (only dispatches when active!)
+      const bvhHeat = !!opts.bvhHeatView;
+      const ptActive = opts.ptMode !== 'off' || opts.ptView || bvhHeat;
+      uBvhHeat.value = bvhHeat ? 1 : 0;
+      uPtMode.value = bvhHeat || opts.ptView || opts.ptMode === 'full screen' ? 2 : opts.ptMode === 'split screen' ? 1 : 0;
       if (!ptActive) return;
 
       camera.updateMatrixWorld();
@@ -520,7 +676,7 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
       uAspect.value = camera.aspect;
       uTanHalfFov.value = Math.tan(THREE.MathUtils.degToRad(camera.fov * 0.5));
 
-      const camHash = `${camera.position.x.toFixed(3)},${camera.position.y.toFixed(3)},${camera.position.z.toFixed(3)},${tmpFwd.x.toFixed(3)},${tmpFwd.y.toFixed(3)},${tmpFwd.z.toFixed(3)},${opts.sunDir.y.toFixed(2)},${opts.whiteFurnace ? 1 : 0}`;
+      const camHash = `${camera.position.x.toFixed(3)},${camera.position.y.toFixed(3)},${camera.position.z.toFixed(3)},${tmpFwd.x.toFixed(3)},${tmpFwd.y.toFixed(3)},${tmpFwd.z.toFixed(3)},${opts.sunDir.y.toFixed(2)},${opts.whiteFurnace ? 1 : 0},${bvhHeat ? 1 : 0}`;
       if (camHash !== lastCamHash) {
         lastCamHash = camHash;
         samples = 0;
@@ -560,6 +716,7 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
       swarmGeo?.dispose();
       swarmMat?.dispose();
       swarmGroup.removeFromParent();
+      for (const t of bvhDisposables) t.dispose();
     },
   };
 }

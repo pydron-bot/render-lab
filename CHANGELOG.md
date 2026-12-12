@@ -4,6 +4,12 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.6.0 — 2026-12-11
+Triangle BVH Ray Tracing in WebGPU Compute (`src/bvh-rt.ts`, `src/compute-gpu.ts`, `src/post.ts`, `src/main.ts`, `src/features.ts`):
+- **Binned-SAH Stackless Preorder Triangle BVH (`src/bvh-rt.ts`, `src/compute-gpu.ts`):** upgraded the WebGPU Compute Progressive Path Tracer from analytic proxy spheres to a real Surface Area Heuristic (8-bin SAH) binary Triangle BVH covering the plaza colonnade, travertine pedestals, benches, lakeside stone pavilion, triangulated clearcoat torus knot, glowing emissive neon ring, and ceremonial banners (~2,600 triangles, built in < 6 ms).
+- **Zero-Stack GPU Traversal & Möller-Trumbore Intersection:** preorder DFS tree layout traverses directly from `StorageBufferAttribute`s on WebGPU (and `RGBA32F` `DataTexture`s on WebGL 2) with zero per-thread stack memory, tracing exact multi-bounce reflections, emissive neon bounce, and crisp ray-traced shadows.
+- **`Show → BVH traversal` diagnostic view:** renders a real-time primary-ray BVH AABB step-count heat map (navy → cyan → emerald → gold → crimson) across the plaza.
+
 ## 1.5.0 — 2026-12-11
 GPU Compute Verlet Cloth & Colonnade Banners (`src/cloth.ts`, `src/main.ts`, `src/features.ts`):
 - **WebGPU Compute Verlet Cloth Solver (`src/cloth.ts`):** added 3 ceremonial velvet/silk banners (indigo, crimson, burnished gold with procedural weave & heraldic trim, merged into **1 single draw call** with Charlie sheen) hanging across the lakeside colonnade bays (`Cloth physics (banners)`, default on `Medium`/`High`/`Ultra`).

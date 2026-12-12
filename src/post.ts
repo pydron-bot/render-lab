@@ -512,7 +512,7 @@ export function buildPost(
   const baseDetailView = view === 'base / detail layers';
   const upscaleAnalysisView = view === 'upscale analysis';
   const taaRejectionView = view === 'TAA rejection';
-  const ptRefView = view === 'path trace reference';
+  const ptRefView = view === 'path trace reference' || view === 'BVH traversal';
   const albedoView = view === 'albedo';
   const roughView = view === 'roughness';
   const velView = view === 'velocity';
