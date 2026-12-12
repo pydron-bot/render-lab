@@ -77,12 +77,20 @@ export function buildTouchControls(onReset: () => void, initialVisible: boolean)
     }
     .td-vbtn.small { width: 38px; height: 38px; font-size: 14px; opacity: 0.88; }
     .td-vbtn.held { background: #2f6fbfdd; border-color: #9fd0ff; transform: scale(0.95); }
-    @media (orientation: landscape) and (max-height: 500px) {
-      #td-stick { width: 96px; height: 96px; bottom: max(12px, env(safe-area-inset-bottom)); }
-      #td-knob { width: 38px; height: 38px; }
-      #td-vpad { bottom: max(12px, env(safe-area-inset-bottom)); gap: 7px; }
+    @media (max-width: 760px) {
+      /* Lift touch flight controls cleanly above the bottom tour bar + exhibit caption on phones */
+      #td-stick { width: 102px; height: 102px; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 78px); left: max(12px, env(safe-area-inset-left)); }
+      #td-knob { width: 40px; height: 40px; }
+      #td-vpad { bottom: calc(max(8px, env(safe-area-inset-bottom)) + 78px); right: max(12px, env(safe-area-inset-right)); gap: 8px; }
       .td-vbtn { width: 42px; height: 42px; font-size: 13px; }
       .td-vbtn.small { width: 34px; height: 34px; }
+    }
+    @media (orientation: landscape) and (max-height: 500px) {
+      #td-stick { width: 92px; height: 92px; bottom: calc(max(8px, env(safe-area-inset-bottom)) + 44px); }
+      #td-knob { width: 36px; height: 36px; }
+      #td-vpad { bottom: calc(max(8px, env(safe-area-inset-bottom)) + 44px); gap: 6px; }
+      .td-vbtn { width: 40px; height: 40px; font-size: 13px; }
+      .td-vbtn.small { width: 32px; height: 32px; }
     }
   `;
   document.head.appendChild(style);

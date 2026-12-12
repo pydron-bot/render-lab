@@ -15,7 +15,7 @@
 import * as THREE from 'three/webgpu';
 import {
   abs, attribute, cameraPosition, cameraViewMatrix, clamp, cos, Discard, dot, float, floor, Fn, fract,
-  length, max, min, mix, normalLocal, normalize, positionGeometry, positionWorld,
+  length, max, min, mix, normalLocal, normalize, positionGeometry, positionWorld, pow,
   screenCoordinate, select, sin, smoothstep, step, texture, uniform, uv, varyingProperty, vec2, vec3, vec4,
 } from 'three/tsl';
 import type { WindField } from './wind';
@@ -51,6 +51,20 @@ export const bayer4 = (px: N): N => {
   return coarse.add(fine).add(0.5).div(16.0);
 };
 
+/** Procedural feathered pine-needle bough silhouette alpha in [0, 1] from bough frond UV (u across width, v stem→tip). */
+export const coniferFrondAlpha = (u: N): N => {
+  const dx = abs(u.x.sub(0.5)).mul(2.0);
+  const v = clamp(u.y, 0.0, 1.0);
+  // Broad near collar, gently tapering to a pointed spruce tip, broken into serrated lateral needle sprays
+  const env = smoothstep(0.0, 0.14, v).mul(pow(max(float(1.0).sub(v), 0.001), 0.44));
+  const subTwigs = sin(v.mul(25.0).add(dx.mul(5.5))).mul(0.20)
+    .add(sin(v.mul(54.0).sub(dx.mul(11.0))).mul(0.12))
+    .add(sin(u.x.mul(36.0).add(v.mul(38.0))).mul(0.07));
+  const maxW = clamp(env.mul(float(0.86).add(subTwigs)).mul(1.18), 0.0, 1.0);
+  const stem = float(1.0).sub(smoothstep(0.08, 0.16, dx)).mul(smoothstep(1.0, 0.88, v));
+  return max(stem, smoothstep(maxW.add(0.04), maxW.sub(0.06), dx));
+};
+
 export interface OctImpostor {
   /** Instanced billboard geometry (`geo.instanceCount = N`). */
   geometry: THREE.InstancedBufferGeometry;
@@ -81,6 +95,8 @@ export interface ImpostorSpec {
   barkMap?: THREE.Texture | null;
   /** Optional seamless foliage texture (e.g. conifer boughs) for non-alpha foliage during baking. */
   foliageMap?: THREE.Texture | null;
+  /** Apply procedural feathered pine-needle frond silhouette cutout on foliage during baking. */
+  coniferCutout?: boolean;
   /** Bounding sphere radius covering the full tree (m). */
   radius: number;
   /** Vertical centre of the tree's bounding sphere (m). */
@@ -96,7 +112,7 @@ export interface ImpostorSpec {
 }
 
 export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
-  const { name, sourceGeo, leafMap, barkMap, foliageMap, radius, centerY, bleedColor, wind, maxInstances, deciduous } = spec;
+  const { name, sourceGeo, leafMap, barkMap, foliageMap, coniferCutout, radius, centerY, bleedColor, wind, maxInstances, deciduous } = spec;
 
   const albedoRT = new THREE.RenderTarget(ATLAS, ATLAS, { type: THREE.UnsignedByteType, depthBuffer: true });
   // Disable mipmaps on the 8×8 atlas so distant impostors never bleed across neighbouring 128×128 tile borders!
@@ -121,13 +137,15 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
   bakeAlbedoMat.lights = false;
   bakeAlbedoMat.colorNode = Fn(() => {
     const isLeaf = aFolBake.x.greaterThan(0.5);
-    const bRgb = barkMap ? texture(barkMap, uv()).level(float(0)).rgb : vec3(1);
+    const u0 = uv();
+    const bRgb = barkMap ? texture(barkMap, u0).level(float(0)).rgb : vec3(1);
+    const fUv = coniferCutout ? vec2(u0.x.mul(1.5), u0.y.mul(2.0)) : u0;
     const fSmp = leafMap
-      ? texture(leafMap, uv()).level(float(0))
+      ? texture(leafMap, u0).level(float(0))
       : foliageMap
-        ? vec4(texture(foliageMap, uv()).level(float(0)).rgb, 1)
+        ? vec4(texture(foliageMap, fUv).level(float(0)).rgb, coniferCutout ? coniferFrondAlpha(u0) : float(1))
         : vec4(1);
-    if (leafMap) Discard(isLeaf.and(fSmp.a.lessThan(0.42)));
+    if (leafMap || coniferCutout) Discard(isLeaf.and(fSmp.a.lessThan(0.42)));
     const texRgb = select(isLeaf, fSmp.rgb, bRgb);
     // Bake realistic crown ambient occlusion (shaded interior / lower canopy, sunlit upper crown) so distant
     // impostor trees match LOD0/LOD1 volume & depth instead of looking flat/pale across the lake!
@@ -146,10 +164,12 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
   });
   bakeNormalMat.lights = false;
   bakeNormalMat.colorNode = Fn(() => {
+    const isLeaf = aFolBake.x.greaterThan(0.5);
     if (leafMap) {
-      const isLeaf = aFolBake.x.greaterThan(0.5);
       const a = texture(leafMap, uv()).level(float(0)).a;
       Discard(isLeaf.and(a.lessThan(0.42)));
+    } else if (coniferCutout) {
+      Discard(isLeaf.and(coniferFrondAlpha(uv()).lessThan(0.42)));
     }
     return vec4(normalize(normalLocal).mul(0.5).add(0.5), 1);
   })();

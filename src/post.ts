@@ -820,25 +820,30 @@ export function buildPost(
         const px = screenUV.mul(vec2(1280.0, 720.0));
         const rot = fract(float(52.9829189).mul(fract(dot(px, vec2(0.06711056, 0.00583715))))).mul(6.2831853);
         const ca = cos(rot).toVar(), sa = sin(rot).toVar();
-        // World-space mean free path (red scatters ~3× farther than green/blue in human skin: Golubev / Burley)
-        const radUv = clamp(uSssMfp.mul(0.036).div(camDist), 0.001, 0.024).toVar();
-        const dVec = vec3(1.0, 0.36, 0.20).mul(max(uSssMfp, 0.15)).toVar();
+        // World-space mean free path (red scatters ~3.5× farther than green/blue in human skin: Golubev / Burley)
+        // Tightened physical radius + depth-edge bilateral weighting keeps pores, eyes, nostrils & lips razor sharp!
+        const radUv = clamp(uSssMfp.mul(0.011).div(camDist), 0.0008, 0.009).toVar();
+        const dVec = vec3(1.0, 0.28, 0.14).mul(max(uSssMfp, 0.15)).toVar();
+        const z0 = vp0.z.negate().toVar();
 
-        const acc = c0.mul(0.35).toVar();
-        const wAcc = vec3(0.35).toVar();
+        const acc = c0.mul(0.55).toVar();
+        const wAcc = vec3(0.55).toVar();
         for (const [ox, oy, rr] of sssTaps) {
           const rx = float(ox).mul(ca).sub(float(oy).mul(sa));
           const ry = float(ox).mul(sa).add(float(oy).mul(ca));
           const p = clamp(screenUV.add(vec2(rx.div(uAspect), ry).mul(radUv)), vec2(0.002), vec2(0.998));
           const sc = sceneColor.sample(p).level(float(0)).rgb;
-          const rScaled = float(rr).mul(1.85);
+          const sd = depthOf().sample(p).r;
+          const sz = getViewPosition(p, select(sd.greaterThanEqual(1), float(0.9999), sd), uProjInv).z.negate();
+          const zW = exp(abs(sz.sub(z0)).mul(22.0).negate());
+          const rScaled = float(rr).mul(2.1);
           // Normalized Burley diffusion profile R(r) ∝ exp(-r/d) + exp(-r/(3d)) per RGB channel
-          const burley = exp(rScaled.negate().div(dVec)).add(exp(rScaled.negate().div(dVec.mul(3.0))));
+          const burley = exp(rScaled.negate().div(dVec)).add(exp(rScaled.negate().div(dVec.mul(3.0)))).mul(zW);
           acc.addAssign(sc.mul(burley));
           wAcc.addAssign(burley);
         }
         const diffused = acc.div(max(wAcc, vec3(1e-4)));
-        outRgb.assign(mix(c0, diffused, mask.mul(0.72)));
+        outRgb.assign(mix(c0, diffused, mask.mul(0.52)));
       });
       return vec4(outRgb, 1.0);
     })();

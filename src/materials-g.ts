@@ -22,6 +22,7 @@ import {
   reflect, screenCoordinate, select, sin, smoothstep, sqrt, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { fx, fxNoise } from './shaderfx';
 import { bayer4 } from './impostor';
 import { heightAt, PLAZA_TOP } from './world';
@@ -44,60 +45,6 @@ const thinFilmIridescence = (opd: N): N => {
     cos(phase.div(0.475)).mul(0.5).add(0.5),
   ), 0.0, 1.0);
 };
-
-/** Build a sculpted classical gallery bust (head, brow/nose ridge, cheekbones, neck, draped shoulders) merged into 1 geometry. */
-function buildBustGeometry(): THREE.BufferGeometry {
-  const parts: THREE.BufferGeometry[] = [];
-  const addPart = (raw: THREE.BufferGeometry, sx: number, sy: number, sz: number, x: number, y: number, z: number, rx = 0, ry = 0, rz = 0) => {
-    const g = raw.index ? raw.toNonIndexed() : raw.clone();
-    g.scale(sx, sy, sz);
-    if (rx) g.rotateX(rx);
-    if (ry) g.rotateY(ry);
-    if (rz) g.rotateZ(rz);
-    g.translate(x, y, z);
-    parts.push(g);
-    raw.dispose();
-  };
-
-  // Cranium & sculpted jawline (sphere subtly deformed for human head silhouette)
-  const head = new THREE.SphereGeometry(0.24, 36, 26);
-  const hp = head.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < hp.count; i++) {
-    let x = hp.getX(i), y = hp.getY(i), z = hp.getZ(i);
-    // Elongate vertically, taper jaw downward, slightly flatten temples
-    y *= 1.24;
-    const jaw = Math.max(0, -y / 0.30);
-    x *= 0.86 * (1 - jaw * 0.24);
-    z *= 0.96 * (1 - jaw * 0.14);
-    // Gentle brow ridge & cheekbones on -Z (front faces camera at -Z!)
-    if (z < 0) {
-      const faceY = y / 0.28;
-      const brow = Math.exp(-Math.pow((faceY - 0.18) * 5.2, 2)) * Math.exp(-Math.pow(x * 7.0, 2));
-      const nose = Math.exp(-Math.pow((faceY + 0.02) * 5.0, 2)) * Math.exp(-Math.pow(x * 16.0, 2));
-      const chin = Math.exp(-Math.pow((faceY + 0.62) * 5.5, 2)) * Math.exp(-Math.pow(x * 9.0, 2));
-      const eyeSocket = Math.exp(-Math.pow((faceY - 0.06) * 11.0, 2)) * Math.exp(-Math.pow((Math.abs(x) - 0.075) * 17.0, 2));
-      z -= brow * 0.022 + nose * 0.048 + chin * 0.028 - eyeSocket * 0.024;
-    }
-    hp.setXYZ(i, x, y, z);
-  }
-  head.computeVertexNormals();
-  addPart(head, 1, 1, 1, 0, 0.56, 0);
-
-  // Ears (thin-slab SSS highlight showcase when backlit!)
-  addPart(new THREE.SphereGeometry(0.055, 14, 10), 0.38, 1.15, 0.72, -0.205, 0.55, 0.01, 0, 0.18, 0.12);
-  addPart(new THREE.SphereGeometry(0.055, 14, 10), 0.38, 1.15, 0.72, 0.205, 0.55, 0.01, 0, -0.18, -0.12);
-
-  // Neck + classical draped pedestal shoulders
-  addPart(new THREE.CylinderGeometry(0.095, 0.115, 0.22, 20), 1, 1, 1, 0, 0.27, 0.01);
-  const chest = new THREE.SphereGeometry(0.32, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.62);
-  addPart(chest, 1.18, 0.72, 0.68, 0, 0.04, 0.02);
-  // Classical turned bronze/marble socle base
-  addPart(new THREE.CylinderGeometry(0.14, 0.20, 0.14, 24), 1, 1, 1, 0, -0.05, 0);
-
-  const merged = mergeGeometries(parts)!;
-  for (const p of parts) p.dispose();
-  return merged;
-}
 
 /** Build a gently draped wavy cloth swatch geometry with crisp micro-weave UVs. */
 function buildClothGeometry(): THREE.BufferGeometry {
@@ -399,32 +346,55 @@ export function buildBatchG(
   });
 
   // =========================================================================
-  // G3 + G4: Character Corner — Sculpted Bust (Callisto BRDF + SSS), Eyes (Tear/Iris Caustics), Cloth Swatch
+  // G3 + G4: Character Corner — Laser-Scanned Lee Perry-Smith Head (Callisto BRDF + Burley SSS), Macro Eye Study, Cloth Swatch
+  // Model & maps: Infinite-Realities / Lee Perry-Smith (CC-BY 3.0, via three.js examples).
   // =========================================================================
-  const bustOrigin = new THREE.Vector3(-0.42, PLAZA_TOP + 0.82 + 0.12, -6.4);
-  const bustWorldPos = new THREE.Vector3(bustOrigin.x, bustOrigin.y + 0.50, bustOrigin.z);
-  const bustGeo = buildBustGeometry();
+  const bustOrigin = new THREE.Vector3(-0.48, PLAZA_TOP + 0.82, -6.4);
+  const bustWorldPos = new THREE.Vector3(bustOrigin.x, bustOrigin.y + 0.56, bustOrigin.z);
+
+  // Classical turned dark-bronze gallery socle supporting the laser-scanned head (1 draw)
+  const socleParts: THREE.BufferGeometry[] = [];
+  const s1 = new THREE.CylinderGeometry(0.11, 0.145, 0.08, 28); s1.translate(0, 0.13, 0); socleParts.push(s1.toNonIndexed());
+  const s2 = new THREE.CylinderGeometry(0.16, 0.195, 0.09, 28); s2.translate(0, 0.045, 0); socleParts.push(s2.toNonIndexed());
+  s1.dispose(); s2.dispose();
+  const socleGeo = mergeGeometries(socleParts)!;
+  for (const p of socleParts) p.dispose();
+  const socleMat = new THREE.MeshStandardNodeMaterial({ color: 0x262320, metalness: 0.72, roughness: 0.34 });
+  const socleMesh = new THREE.Mesh(socleGeo, socleMat);
+  socleMesh.position.copy(bustOrigin);
+  socleMesh.castShadow = socleMesh.receiveShadow = true;
+  socleMesh.name = 'G3 bust socle';
+  group.add(socleMesh);
+  csmMaterials.push(socleMat);
+
+  // Load real photographic skin albedo + micro-pore tangent normal map for the laser-scanned head (Three.js default flipY = true!)
+  const texLoader = new THREE.TextureLoader();
+  const bustColTex = texLoader.load(new URL('models/LeePerrySmith-col.jpg', document.baseURI).href);
+  bustColTex.colorSpace = THREE.SRGBColorSpace;
+  const bustNormTex = texLoader.load(new URL('models/LeePerrySmith-norm.jpg', document.baseURI).href);
+
+  // Placeholder proxy until GLB finishes streaming (<15 ms), immediately swapped to the 17.7k-tri laser scan
+  const fallbackHeadGeo = new THREE.SphereGeometry(0.20, 24, 18);
+  fallbackHeadGeo.scale(0.85, 1.15, 0.95);
   const bustMat = new THREE.MeshPhysicalNodeMaterial({
-    color: 0xe8bfa8,
-    roughness: 0.42,
+    color: 0xffffff,
+    map: bustColTex,
+    normalMap: bustNormTex,
+    normalScale: new THREE.Vector2(0.85, 0.85),
+    roughness: 0.44,
     metalness: 0.0,
-    clearcoat: 0.22,
-    clearcoatRoughness: 0.35,
+    clearcoat: 0.14,
+    clearcoatRoughness: 0.38,
   });
-  bustMat.name = 'G3 character bust (Callisto + SSS)';
+  bustMat.name = 'G3 character bust (Lee Perry-Smith scan + Callisto/Burley SSS)';
   fx(bustMat).add({
     id: 'g3-g4-skin',
     slots: {
       color: (prev) => Fn(() => {
-        // Subtle anatomical skin colour zones (warm rosy cheeks/ears, cooler olive jaw, micro-pore variation)
-        const rel = positionWorld.sub(vec3(bustOrigin.x, bustOrigin.y, bustOrigin.z));
-        const pores = fxNoise(rel.xy.mul(52.0).add(rel.z.mul(48.0))).sub(0.5).mul(0.05);
-        const cheek = exp(pow(rel.y.sub(0.50).mul(9.0), 2.0).negate()).mul(exp(pow(abs(rel.x).sub(0.095).mul(11.0), 2.0).negate()));
-        const skin = prev.rgb.add(vec3(0.06, -0.02, -0.02).mul(cheek)).add(vec3(pores));
         const compCol = select(uSssMode.greaterThan(2.5), vec3(0.95, 0.22, 0.45), vec3(0.28, 0.68, 0.92));
-        return vec4(mix(skin, compCol, uComplexity), 1.0);
+        return vec4(mix(prev.rgb, compCol, uComplexity), 1.0);
       })(),
-      roughness: () => applySpecularAa(float(0.42), normalWorldGeometry, uSpecAa),
+      roughness: () => applySpecularAa(float(0.44), normalWorldGeometry, uSpecAa),
       // Callisto BRDF smooth terminator + G4 Subsurface Scattering (off / wrap / pre-integrated / Burley single-scatter)
       emissive: (prev) => Fn(() => {
         const Nn = normalWorldGeometry;
@@ -434,20 +404,20 @@ export function buildBatchG(
         const ndv = clamp(dot(Nn, V), 0.01, 1.0);
         const sunUp = smoothstep(-0.04, 0.16, L.y).mul(float(1.0).sub(uNight));
         // Callisto diffuse Fresnel + micro-retroreflection softening skin grazing edges
-        const diffFres = pow(float(1.0).sub(ndv), 3.5).mul(0.14);
+        const diffFres = pow(float(1.0).sub(ndv), 3.5).mul(0.11);
 
         // Mode 1: Wrap diffuse (Uncharted 4 two-line cheap SSS)
         const wrap = clamp(ndl.add(0.45).div(1.45), 0.0, 1.0).sub(max(ndl, 0.0));
-        const wrapCol = vec3(0.95, 0.26, 0.12).mul(max(wrap, 0.0)).mul(uSssMfp).mul(0.65);
+        const wrapCol = vec3(0.95, 0.26, 0.12).mul(max(wrap, 0.0)).mul(uSssMfp).mul(0.50);
 
         // Mode 2 & 3: Pre-integrated skin curvature terminator + Burley thin-slab backlit ear/nose transmission!
         const termBand = exp(pow(ndl.sub(0.04).mul(3.6), 2.0).negate());
-        const preInt = vec3(0.98, 0.24, 0.09).mul(termBand).mul(uSssMfp).mul(0.55);
+        const preInt = vec3(0.98, 0.24, 0.09).mul(termBand).mul(uSssMfp).mul(0.42);
         // Backlit thin-slab transmission (ears & nose tip glow crimson-amber when backlit by dusk sun)
         const back = pow(max(dot(V, L.negate()), 0.0), 3.0);
-        const rel = positionWorld.sub(vec3(bustOrigin.x, bustOrigin.y, bustOrigin.z));
-        const thinParts = smoothstep(0.14, 0.22, abs(rel.x)).add(float(1.0).sub(smoothstep(-0.27, -0.21, rel.z)).mul(0.65));
-        const trans = vec3(0.96, 0.18, 0.06).mul(back).mul(thinParts).mul(uSssMfp).mul(1.15);
+        const rel = positionWorld.sub(vec3(bustOrigin.x, bustOrigin.y + 0.56, bustOrigin.z));
+        const thinParts = smoothstep(0.12, 0.22, abs(rel.x)).add(float(1.0).sub(smoothstep(-0.24, -0.16, rel.z)).mul(0.65));
+        const trans = vec3(0.96, 0.18, 0.06).mul(back).mul(thinParts).mul(uSssMfp).mul(0.95);
 
         const sssTerm = select(
           uSssMode.lessThan(0.5),
@@ -458,24 +428,56 @@ export function buildBatchG(
       })(),
     },
   });
-  const bustMesh = new THREE.Mesh(bustGeo, bustMat);
-  bustMesh.position.copy(bustOrigin);
+  const bustMesh: THREE.Mesh<THREE.BufferGeometry, THREE.MeshPhysicalNodeMaterial> = new THREE.Mesh(fallbackHeadGeo as THREE.BufferGeometry, bustMat);
+  bustMesh.position.set(bustOrigin.x, bustOrigin.y + 0.52, bustOrigin.z);
+  bustMesh.rotation.y = Math.PI; // face looks cleanly along -Z toward viewer
   bustMesh.castShadow = bustMesh.receiveShadow = true;
   bustMesh.name = 'G3 character bust';
   group.add(bustMesh);
   csmMaterials.push(bustMat);
 
-  // Detailed Character Eyes (cornea tear layer specular + iris radial fibers + moving limbus + iris caustics)
-  const eyeGeo = new THREE.SphereGeometry(0.032, 20, 14);
+  let loadedBustGeo: THREE.BufferGeometry | null = null;
+  const gltfLoader = new GLTFLoader();
+  gltfLoader.load(
+    new URL('models/LeePerrySmith.glb', document.baseURI).href,
+    (gltf) => {
+      let scanned: THREE.BufferGeometry | null = null;
+      gltf.scene.traverse((obj) => {
+        if (!scanned && (obj as THREE.Mesh).isMesh) {
+          scanned = (obj as THREE.Mesh).geometry.clone();
+        }
+      });
+      if (!scanned) return;
+      const g = scanned as THREE.BufferGeometry;
+      g.computeBoundingBox();
+      const bb = g.boundingBox!;
+      const cx = (bb.min.x + bb.max.x) * 0.5;
+      const cz = (bb.min.z + bb.max.z) * 0.5;
+      const s = 0.098;
+      // Scale to gallery portrait scale (~0.78 m tall) and seat chest cleanly onto the bronze socle
+      g.translate(-cx, -bb.min.y, -cz);
+      g.scale(s, s, s);
+      g.computeVertexNormals();
+      loadedBustGeo = g;
+      bustMesh.geometry = g;
+      bustMesh.position.set(bustOrigin.x, bustOrigin.y + 0.145, bustOrigin.z);
+      fallbackHeadGeo.dispose();
+    },
+    undefined,
+    (err) => { console.warn('Could not load LeePerrySmith.glb, keeping fallback bust:', err); },
+  );
+
+  // Macro Anatomical Eye Study on a slender bronze stand beside the bust (cornea tear layer + iris radial fibers + moving limbus + iris caustics)
+  const eyeGeo = new THREE.SphereGeometry(0.088, 32, 24);
   const eyeMat = new THREE.MeshPhysicalNodeMaterial({
     color: 0xf4f0ea,
-    roughness: 0.04,
+    roughness: 0.025,
     metalness: 0.0,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.02,
+    clearcoatRoughness: 0.015,
     ior: 1.38,
   });
-  eyeMat.name = 'G3 eyes (iris caustics + tear coat)';
+  eyeMat.name = 'G3 eye study (iris caustics + tear coat)';
   fx(eyeMat).add({
     id: 'g3-eyes',
     slots: {
@@ -484,37 +486,40 @@ export function buildBatchG(
         const p = normalize(positionGeometry);
         const r = length(p.xy);
         const inFront = p.z.lessThan(0.0);
-        const isIris = inFront.and(r.lessThan(0.54));
-        const isPupil = inFront.and(r.lessThan(0.22));
+        const isIris = inFront.and(r.lessThan(0.50));
+        const isPupil = inFront.and(r.lessThan(0.20));
         const ang = p.y.atan(p.x);
-        const fibers = sin(ang.mul(28.0)).mul(0.5).add(0.5).mul(0.35).add(sin(ang.mul(62.0)).mul(0.15));
-        // Dark limbus ring around outer iris edge + vivid emerald-teal iris + sharp dark pupil
-        const limbus = smoothstep(0.42, 0.54, r);
-        const irisCol = mix(vec3(0.06, 0.34, 0.42), vec3(0.22, 0.54, 0.38), fibers).mul(float(1.0).sub(limbus.mul(0.82)));
+        const fibers = sin(ang.mul(32.0)).mul(0.5).add(0.5).mul(0.38).add(sin(ang.mul(68.0)).mul(0.16));
+        const limbus = smoothstep(0.38, 0.50, r);
+        const collarette = exp(pow(r.sub(0.26).mul(14.0), 2.0).negate());
+        const irisBase = mix(vec3(0.07, 0.30, 0.38), vec3(0.20, 0.52, 0.38), fibers);
+        const irisCol = mix(irisBase, vec3(0.48, 0.36, 0.16), collarette.mul(0.55)).mul(float(1.0).sub(limbus.mul(0.84)));
         const sclera = vec3(0.94, 0.91, 0.88);
-        return vec4(select(isPupil, vec3(0.01), select(isIris, irisCol, sclera)), 1.0);
+        return vec4(select(isPupil, vec3(0.012), select(isIris, irisCol, sclera)), 1.0);
       })(),
       emissive: (prev) => Fn(() => {
-        // Iris caustic crescent on opposite side of iris from incoming sun direction + crisp corneal catchlight
         const p = normalize(positionGeometry);
         const r = length(p.xy);
-        const inIris = p.z.lessThan(0.0).and(r.greaterThan(0.20)).and(r.lessThan(0.46));
+        const inIris = p.z.lessThan(0.0).and(r.greaterThan(0.20)).and(r.lessThan(0.44));
         const causticAlign = max(dot(normalize(vec2(p.x, p.y)), normalize(vec2(uSunDir.x.negate(), uSunDir.y.negate()))), 0.0);
         const caustic = pow(causticAlign, 3.0).mul(select(inIris, float(1.0), float(0.0)));
-        const glint = smoothstep(0.965, 0.995, dot(p, normalize(vec3(0.28, 0.32, -0.90)))).mul(1.8);
-        return prev.add(uSunCol.mul(vec3(0.32, 0.72, 0.68)).mul(caustic).mul(0.72).mul(float(1.0).sub(uNight))).add(vec3(glint));
+        const glint = smoothstep(0.972, 0.996, dot(p, normalize(vec3(0.26, 0.30, -0.91)))).mul(1.8);
+        return prev.add(uSunCol.mul(vec3(0.32, 0.72, 0.64)).mul(caustic).mul(0.75).mul(float(1.0).sub(uNight))).add(vec3(glint));
       })(),
     },
   });
-  const eyesMesh = new THREE.InstancedMesh(eyeGeo, eyeMat, 2);
-  const eyeMtx = new THREE.Matrix4();
-  [-0.068, 0.068].forEach((sx, idx) => {
-    eyeMtx.makeTranslation(bustOrigin.x + sx, bustOrigin.y + 0.582, bustOrigin.z - 0.192);
-    eyesMesh.setMatrixAt(idx, eyeMtx);
-  });
-  eyesMesh.instanceMatrix.needsUpdate = true;
-  eyesMesh.name = 'G3 eyes';
+  const eyesMesh = new THREE.Mesh(eyeGeo, eyeMat);
+  eyesMesh.position.set(0.06, PLAZA_TOP + 0.82 + 0.21, -6.58);
+  eyesMesh.rotation.y = -0.18;
+  eyesMesh.castShadow = true;
+  eyesMesh.name = 'G3 anatomical eye study';
   group.add(eyesMesh);
+
+  const eyeStandGeo = new THREE.CylinderGeometry(0.014, 0.048, 0.14, 16);
+  const eyeStand = new THREE.Mesh(eyeStandGeo, socleMat);
+  eyeStand.position.set(0.06, PLAZA_TOP + 0.82 + 0.07, -6.58);
+  eyeStand.name = 'G3 eye stand';
+  group.add(eyeStand);
 
   // Draped Cloth Swatch right beside the bust (Uncharted 4 micro-weave + Cloth BRDF selector: Charlie / Kajiya-Kay / Ready at Dawn / GGX)
   const clothGeo = buildClothGeometry();
@@ -777,8 +782,10 @@ export function buildBatchG(
       swatchGeo.dispose(); swatchMat.dispose();
       furnaceDome.geometry.dispose(); furnaceMat.dispose();
       layerGeo.dispose(); layerMat.dispose();
-      bustGeo.dispose(); bustMat.dispose();
-      eyeGeo.dispose(); eyeMat.dispose();
+      socleGeo.dispose(); socleMat.dispose();
+      fallbackHeadGeo.dispose(); loadedBustGeo?.dispose(); bustMat.dispose();
+      bustColTex.dispose(); bustNormTex.dispose();
+      eyeGeo.dispose(); eyeMat.dispose(); eyeStandGeo.dispose();
       clothGeo.dispose(); clothMat.dispose();
       eyeShineMergedGeo.dispose(); eyeShineMat.dispose();
       coreGeo.dispose(); coreMat.dispose();

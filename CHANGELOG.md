@@ -4,6 +4,13 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.0.5 — 2026-12-11
+Photorealistic Laser-Scanned Character Head, Organic Conifer Bough Trees & Mobile Touch Layout Polish (`src/materials-g.ts`, `src/post.ts`, `src/trees.ts`, `src/impostor.ts`, `src/touch-controls.ts`, `public/models/`):
+- **Real 3D Laser-Scanned Human Portrait Bust (`src/materials-g.ts`, `public/models/LeePerrySmith.glb`):** replaced the procedural Character Corner head with the 17.7k-triangle **Lee Perry-Smith / Infinite-Realities** laser-scanned human bust (CC-BY 3.0, via three.js examples) complete with real photographic skin albedo & micro-pore tangent normal maps on a turned dark-bronze socle, paired with a macro anatomical **Eye Study** stand showcasing iris stroma fibers, moving limbus, iris caustics, and tear-film clearcoat.
+- **Crisp Depth-Aware Burley SSS (`src/post.ts`):** tightened the 21-tap screen-space Burley diffusion radius and added per-tap depth-edge bilateral weighting so skin pores, eyelids, nostrils, and lips stay razor sharp while shadows glow with physical red-channel subsurface scattering.
+- **Organic Layered Alpine Conifer Trees (`src/trees.ts`, `src/impostor.ts`):** replaced the 5 stacked geometric cones with tall tapered bark trunks, woody lower limbs, 11 golden-angle whorls of 3D arched drooping pine bough fronds, and procedural feathered pine-needle silhouette cutouts shared identically between live LOD0/LOD1 meshes and the 8×8 hemi-octahedral distant forest impostor baker.
+- **Mobile Touch Pad Clearance (`src/touch-controls.ts`):** lifted the mobile virtual thumbstick and vertical flight buttons cleanly above the bottom tour bar and exhibit caption on narrow phone viewports.
+
 ## 1.0.4 — 2026-12-11
 iPadOS / Safari WebGPU Benchmark Crash Fix (`src/froxels.ts`, `src/post.ts`, `src/main.ts`, `index.html`):
 - **Eliminated nested `FroxelFogNode` WebGPU command encoder (`src/froxels.ts`, `src/post.ts`):** moved `FroxelFogNode`'s `injectRT` and `accumRT` passes out of the recursive `SMAANode → RTTNode → RTTNode → EnergyBloomNode → FroxelFogNode` `updateBefore()` stack into `froxelNode.render(renderer)` called from `post.update()` at nesting depth `0`, fixing the iPadOS Safari WebKit `RangeError: Range consisting of offset and length are out of bounds` crash in `GPUCommandEncoder.finish()` when switching presets during benchmarks.

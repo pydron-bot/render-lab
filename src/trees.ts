@@ -13,7 +13,7 @@ import { heightAt, LAKE, NO_DEPTH, PLAZA_HALF, streamInfoAt } from './world';
 import { hash2 } from './tex';
 import { TOPDOWN } from './topdown';
 import { fx } from './shaderfx';
-import { bayer4, buildOctImpostor, type OctImpostor } from './impostor';
+import { bayer4, buildOctImpostor, coniferFrondAlpha, type OctImpostor } from './impostor';
 import type { WindField } from './wind';
 import type { PbrLibrary } from './pbr-textures';
 
@@ -87,45 +87,146 @@ function scaleUv(g: THREE.BufferGeometry, sx: number, sy: number): void {
   for (let i = 0; i < u.count; i++) u.setXY(i, u.getX(i) * sx, u.getY(i) * sy);
 }
 
-/** Species 0: Alpine conifer with tapered grooved bark trunk & tiered organic drooping needle whorls. */
+/** Build one 3D tented/arched pine bough frond radiating along +Z (origin at trunk stem, drooping then upturning at tip). */
+function buildConiferBough(len: number, halfW: number, droop: number, upturn: number, withFin: boolean): THREE.BufferGeometry {
+  // 3 lengthwise cross-sections (v = 0, 0.52, 1.0) × 3 lateral points (left wing, raised central spine, right wing)
+  const pts: number[] = [];
+  const uvs: number[] = [];
+  const idx: number[] = [];
+  const rows: [number, number, number, number][] = [
+    [0.0,  0.0,   halfW * 0.42, 0.06],
+    [0.52, -droop * 0.65, halfW * 1.0,  0.14],
+    [1.0,  -droop + upturn, halfW * 0.28, 0.03],
+  ];
+  for (let r = 0; r < rows.length; r++) {
+    const [v, yMid, hw, tent] = rows[r];
+    const z = v * len;
+    // Left edge (droops gently below central spine), raised spine, right edge
+    pts.push(-hw, yMid - tent, z); uvs.push(0.0, v);
+    pts.push(0.0, yMid + tent * 0.55, z); uvs.push(0.5, v);
+    pts.push(hw,  yMid - tent, z); uvs.push(1.0, v);
+  }
+  for (let r = 0; r < 2; r++) {
+    const a = r * 3, b = (r + 1) * 3;
+    // Left wing + right wing quads
+    idx.push(a, b, a + 1, a + 1, b, b + 1);
+    idx.push(a + 1, b + 1, a + 2, a + 2, b + 1, b + 2);
+  }
+  // Vertical cross-fin along the bough spine gives full 3D needle volume when viewed strictly side-on!
+  if (withFin) {
+    const base = pts.length / 3;
+    const hFin = halfW * 0.52;
+    pts.push(0, -hFin * 0.35, 0.05 * len); uvs.push(0.15, 0.05);
+    pts.push(0, hFin * 0.65,  0.05 * len); uvs.push(0.85, 0.05);
+    pts.push(0, -droop * 0.65 - hFin * 0.55, 0.54 * len); uvs.push(0.05, 0.54);
+    pts.push(0, -droop * 0.65 + hFin * 0.62, 0.54 * len); uvs.push(0.95, 0.54);
+    pts.push(0, -droop + upturn - hFin * 0.16, 0.98 * len); uvs.push(0.32, 0.98);
+    pts.push(0, -droop + upturn + hFin * 0.24, 0.98 * len); uvs.push(0.68, 0.98);
+    idx.push(base, base + 2, base + 1, base + 1, base + 2, base + 3);
+    idx.push(base + 2, base + 4, base + 3, base + 3, base + 4, base + 5);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+/** Species 0: Realistic alpine Douglas fir / spruce with tapered bark trunk, wood limbs & organic radiating drooping needle bough whorls. */
 function buildConifer(detail: 0 | 1): THREE.BufferGeometry {
   const parts: THREE.BufferGeometry[] = [];
-  // Neutral-warm multipliers tuned so Nano Banana bark & spruce bough textures match deep alpine pine tones 1:1 with impostors.
-  const bark = new THREE.Color(0xc2b2a2);
-  const needles = [new THREE.Color(0x6c8a66), new THREE.Color(0x769670), new THREE.Color(0x82a47a), new THREE.Color(0x8eb286), new THREE.Color(0x98bc90)];
+  const bark = new THREE.Color(0xc0ae9c);
+  // Deep cool spruce shadow underside → sunlit alpine evergreen crown
+  const needles = [
+    new THREE.Color(0x526e4e),
+    new THREE.Color(0x5e7d58),
+    new THREE.Color(0x6c8d64),
+    new THREE.Color(0x7a9c70),
+    new THREE.Color(0x88aa7c),
+  ];
 
-  const trunk = new THREE.CylinderGeometry(0.08, 0.26, 6.2, detail === 0 ? 8 : 5, 1, true);
-  trunk.translate(0, 3.1, 0);
-  scaleUv(trunk, 2.0, 4.5);
-  parts.push(tagPart(trunk, bark, 0.16, 0, 10.5, 5.5, 2.5, true));
+  // 1. Tall tapered grooved pine trunk visible between lower boughs (with subtle organic curve)
+  const trunkH = 9.5;
+  const trunk = new THREE.CylinderGeometry(0.045, 0.28, trunkH, detail === 0 ? 8 : 5, detail === 0 ? 4 : 2, true);
+  const tp = trunk.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < tp.count; i++) {
+    const x = tp.getX(i), y = tp.getY(i), z = tp.getZ(i);
+    const h01 = (y + trunkH * 0.5) / trunkH;
+    // Slight natural root flare at base + gentle S-curve up the stem
+    const flare = 1 + Math.pow(Math.max(0, 1 - h01 * 5.5), 2) * 0.38;
+    const bendX = Math.sin(h01 * Math.PI) * 0.08;
+    const bendZ = Math.cos(h01 * Math.PI * 1.3) * 0.05 - 0.05;
+    tp.setXYZ(i, x * flare + bendX, y, z * flare + bendZ);
+  }
+  trunk.translate(0, trunkH * 0.5, 0);
+  trunk.computeVertexNormals();
+  scaleUv(trunk, 2.2, 6.0);
+  parts.push(tagPart(trunk, bark, 0.16, 0, 10.6, 5.4, 2.7, true));
   trunk.dispose();
 
-  const tiers = detail === 0 ? 5 : 2;
-  const segs = detail === 0 ? 11 : 6;
-  for (let i = 0; i < tiers; i++) {
-    const t = i / tiers;
-    const r = 2.45 * (1 - t * 0.72);
-    const h = (detail === 0 ? 2.55 : 4.5) * (1 - t * 0.22);
-    const yBase = 1.65 + i * (detail === 0 ? 1.55 : 3.0);
-    const cone = new THREE.ConeGeometry(r, h, segs, detail === 0 ? 2 : 1, true);
-    // Scallop the skirt rim slightly into organic drooping bough lobes so conifers don't look like plastic cones.
-    const cp = cone.attributes.position as THREE.BufferAttribute;
-    for (let v = 0; v < cp.count; v++) {
-      const vx = cp.getX(v), vy = cp.getY(v), vz = cp.getZ(v);
-      const rad = Math.hypot(vx, vz);
-      if (rad > 0.15) {
-        const ang = Math.atan2(vz, vx);
-        const lobe = 1 + 0.14 * Math.sin(ang * (detail === 0 ? 5 : 3) + i * 2.1);
-        const droop = -0.18 * (rad / r) * (1 - (vy + h * 0.5) / h);
-        cp.setXYZ(v, vx * lobe, vy + droop, vz * lobe);
+  // 2. Organic tiered bough whorls radiating at golden-angle offsets (no geometric cones!)
+  const whorls = detail === 0 ? 11 : 6;
+  const golden = 2.39996323;
+  let bIdx = 0;
+
+  for (let w = 0; w < whorls; w++) {
+    const t = w / (whorls - 1); // 0 = lowest sweeping boughs (~1.65 m), 1 = upper spire (~9.35 m)
+    const yBase = 1.65 + t * 7.65;
+    // Classic spruce silhouette: wide irregular lower skirt tapering organically to a feathery crown spire
+    const maxReach = (2.65 * Math.pow(1 - t * 0.84, 0.92)) + (hash2(w, 71) - 0.5) * 0.32;
+    const count = detail === 0
+      ? Math.max(4, Math.round(7 - t * 3.0))
+      : Math.max(3, Math.round(5 - t * 2.0));
+    const colIdx = Math.min(needles.length - 1, Math.floor(t * needles.length));
+
+    for (let j = 0; j < count; j++) {
+      bIdx++;
+      const az = (j / count) * Math.PI * 2 + w * golden + (hash2(bIdx, 11) - 0.5) * 0.38;
+      const len = Math.max(0.55, maxReach * (0.84 + hash2(bIdx, 17) * 0.34));
+      const halfW = len * (detail === 0 ? 0.56 : 0.78) * (0.9 + hash2(bIdx, 23) * 0.24);
+      // Lower boughs sag gracefully under needle weight & upturn at tips; upper crown boughs angle upward
+      const droop = len * (0.34 * (1 - t * 0.78));
+      const upturn = len * (0.14 + t * 0.22);
+      const yOff = (hash2(bIdx, 29) - 0.5) * 0.42;
+      const roll = (hash2(bIdx, 37) - 0.5) * 0.34;
+      const pitch = (0.16 - t * 0.52) + (hash2(bIdx, 41) - 0.5) * 0.14;
+
+      const bough = buildConiferBough(len, halfW, droop, upturn, detail === 0 && t < 0.78);
+      bough.rotateZ(roll);
+      bough.rotateX(pitch);
+      bough.rotateY(az);
+      // Embed root 6 cm inside trunk center so boughs connect solidly at all angles
+      bough.translate(Math.sin(az) * 0.04, yBase + yOff, Math.cos(az) * 0.04);
+      parts.push(tagPart(bough, needles[colIdx], 0.22, 1, 10.6, 5.4, 2.7, true));
+      bough.dispose();
+
+      // Add a short woody bark limb tucked beneath the heaviest lower boughs on LOD0
+      if (detail === 0 && t < 0.38 && j % 2 === 0) {
+        const limbLen = len * 0.55;
+        const limb = new THREE.CylinderGeometry(0.025, 0.06, limbLen, 4, 1, true);
+        limb.rotateX(Math.PI * 0.5 + 0.22);
+        limb.translate(0, -0.06, limbLen * 0.5);
+        limb.rotateY(az);
+        limb.translate(0, yBase + yOff - 0.06, 0);
+        parts.push(tagPart(limb, bark, 0.14, 0, 10.6, 5.4, 2.7, true));
+        limb.dispose();
       }
     }
-    cone.translate(0, yBase + h * 0.5, 0);
-    cone.computeVertexNormals();
-    scaleUv(cone, Math.max(2.2, r * 2.15), Math.max(1.4, h * 1.05));
-    parts.push(tagPart(cone, needles[Math.min(needles.length - 1, detail === 0 ? i : i * 2 + 1)], 0.20, 1, 10.5, 5.5, 2.5, true));
-    cone.dispose();
   }
+
+  // 3. Feathery vertical crown leader spire (3 crossed upright bough tips at 9.1 → 10.5 m)
+  const spireCount = detail === 0 ? 3 : 2;
+  for (let s = 0; s < spireCount; s++) {
+    const az = (s / spireCount) * Math.PI * 2 + 0.4;
+    const tip = buildConiferBough(1.45, 0.56, 0.05, 0.18, false);
+    tip.rotateX(-Math.PI * 0.44);
+    tip.rotateY(az);
+    tip.translate(0, 9.05, 0);
+    parts.push(tagPart(tip, needles[needles.length - 1], 0.18, 1, 10.6, 5.4, 2.7, true));
+    tip.dispose();
+  }
+
   const merged = mergeGeometries(parts)!;
   for (const p of parts) p.dispose();
   return merged;
@@ -349,8 +450,8 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
   // ---- Build 8×8 Hemi-Octahedral Impostors for both species (B4) using photographic bark & foliage maps
   const impostors: [OctImpostor, OctImpostor] = [
     buildOctImpostor({
-      name: 'conifer', sourceGeo: conifer0, leafMap: null, barkMap: pbr.bark.albedo, foliageMap: pbr.coniferBough.albedo,
-      radius: 5.5, centerY: 5.1, bleedColor: 0x2a4d2c, wind, maxInstances: Math.max(1, maxPerSpecies[0]), deciduous: false,
+      name: 'conifer', sourceGeo: conifer0, leafMap: null, barkMap: pbr.bark.albedo, foliageMap: pbr.coniferBough.albedo, coniferCutout: true,
+      radius: 5.6, centerY: 5.2, bleedColor: 0x264428, wind, maxInstances: Math.max(1, maxPerSpecies[0]), deciduous: false,
     }),
     buildOctImpostor({
       name: 'broadleaf', sourceGeo: broad0, leafMap: leafTex, barkMap: pbr.bark.albedo, foliageMap: null,
@@ -406,9 +507,10 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
           const u = uv();
           // Sample textures with explicit distance mip so WGSL control flow stays 100% uniform across Discard.
           const barkRgb = barkAlbNode.sample(u).level(mip).rgb;
+          const coniferUv = vec2(u.x.mul(1.5), u.y.mul(2.0));
           const cardSample = isBroad
             ? leafTexNode.sample(u).level(mip)
-            : vec4(coniferAlbNode.sample(u).level(mip).rgb, 1.0);
+            : vec4(coniferAlbNode.sample(coniferUv).level(mip).rgb, coniferFrondAlpha(u));
 
           // Strictly complementary Bayer 4×4 dither for smooth LOD cross-fade:
           // fade >= 0 (fading in, weight f) drops thr >= f (keeps thr < f); fade < 0 (fading out, -f) drops thr < f (keeps thr >= f).
@@ -417,11 +519,11 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
           const fadeAbs = abs(fade);
           const dropLod = select(fade.greaterThanEqual(0), fadeAbs.lessThanEqual(thr), fadeAbs.greaterThan(thr));
 
-          // Winter leaf drop + alpha test on broadleaf leaf cards (wood bark stays intact in Winter!).
-          const winterDrop = isBroad
+          // Winter leaf drop + alpha cutout on broadleaf leaf cards AND feathered pine-needle boughs (wood bark stays intact!).
+          const foliageDrop = isBroad
             ? isLeaf.and(uLeafPresence.lessThan(0.05).or(cardSample.a.lessThan(mix(float(0.95), float(0.38), uLeafPresence))))
-            : float(0).greaterThan(1);
-          Discard(dropLod.or(winterDrop));
+            : isLeaf.and(cardSample.a.lessThan(0.42));
+          Discard(dropLod.or(foliageDrop));
 
           // Seasonal foliage palette: vivid gold/orange/crimson per-tree variety on broadleaf maples in Autumn.
           const autumnCol = mix(vec3(1.18, 0.72, 0.16), vec3(0.96, 0.28, 0.14), aMeta.w);
@@ -444,7 +546,7 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
           const mip = clamp(log2(max(camDist.mul(0.035), 1.0)), 0.0, 2.0);
           const u = uv();
           const bN = barkNrmNode.sample(u).level(mip).xy.mul(2.0).sub(1.0);
-          const fN = isBroad ? vec2(0.0) : coniferNrmNode.sample(u).level(mip).xy.mul(2.0).sub(1.0);
+          const fN = isBroad ? vec2(0.0) : coniferNrmNode.sample(vec2(u.x.mul(1.5), u.y.mul(2.0))).level(mip).xy.mul(2.0).sub(1.0);
           const nXY = select(isLeaf, fN.mul(0.55), bN.mul(0.85)).mul(nFade);
           // Orthonormal cylindrical tangent frame built from normalWorldGeometry (never normalWorld!).
           const Nw = normalWorldGeometry;
