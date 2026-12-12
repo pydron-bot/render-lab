@@ -4,6 +4,12 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.1.7 — 2026-12-11
+GPU Frustum Culling & Zero-Upload Caching for Forest & Grass Foliage (`src/trees.ts`, `src/impostor.ts`, `src/grass.ts`):
+- **WebGPU Compute Impostor Frustum & Projected-Area Culler (`src/trees.ts`, `src/impostor.ts`):** on desktop WebGPU, distant 8×8 hemi-octahedral forest impostors now upload static tree poses once at startup and dispatch `Fn().compute(count)` per species to test frustum visibility and smooth Bayer LOD cross-fade bands directly into `StorageInstancedBufferAttribute`s on the GPU (zero per-frame CPU impostor loops or buffer uploads, with automatic CPU fallback on WebGL 2 and iOS/iPadOS).
+- **Camera/LOD Dirty Caching for Forest Instance Buffers (`src/trees.ts`):** skips all spatial-cell CPU traversal and GPU `instanceMatrix` / `metaAttr` uploads when camera pose and LOD settings are steady (`0` uploads on static frames!).
+- **GPU Per-Blade Frustum Culling for Grass (`src/grass.ts`):** tests each grass blade's root against the live camera clip frustum in the vertex stage, collapsing off-screen blades inside partially-visible `24 m` chunks to zero-area degenerate triangles before wind/width ALU and rasterization (works identically on WebGPU & WebGL 2).
+
 ## 1.1.6 — 2026-12-11
 GPU-Compressed KTX2 / Basis Universal Textures (BC7 / ASTC / ETC2) (`src/pbr-textures.ts`, `src/materials-g.ts`, `src/world.ts`, `src/main.ts`, `scripts/encode-ktx2.mjs`, `public/textures-ktx2/`, `public/basis/`):
 - **Pre-baked Basis Universal UASTC + Zstandard `.ktx2` library (`scripts/encode-ktx2.mjs`, `public/textures-ktx2/`, `public/basis/`):** encoded all 30 PBR albedo, Scharr normal, HRA (height/micro-AO/roughness), foliage, decal, pavilion interior, and Character Corner Lee Perry-Smith head textures into hardware-compressed `.ktx2` with full pre-generated mipmaps, bundled with Three's local Basis Universal WASM transcoder (`public/basis/`).

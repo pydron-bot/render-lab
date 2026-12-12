@@ -15,8 +15,8 @@
 import * as THREE from 'three/webgpu';
 import { skyLit } from './skylight';
 import {
-  attribute, cameraPosition, clamp, dot, float, Fn, fract, length, max, min, mix, normalize, positionGeometry,
-  positionWorld, pow, sin, smoothstep, sqrt, texture, uniform, uv, vec2, vec3, vec4,
+  abs, attribute, cameraPosition, clamp, dot, float, Fn, fract, If, length, max, min, mix, normalize, positionGeometry,
+  positionWorld, pow, select, sin, smoothstep, sqrt, texture, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
 import { fx } from './shaderfx';
 import { heightAt, LAKE, MUD, PLAZA_HALF, streamInfoAt } from './world';
@@ -112,6 +112,8 @@ export function buildGrass(wind: WindField, pbr: PbrLibrary): Grass {
 
   const uWindOn = uniform(1);
   const uDistLodOn = uniform(1);
+  const uCullOn = uniform(1);
+  const uCullViewProj = uniform(new THREE.Matrix4());
   const uSeasonCol = uniform(new THREE.Color(1, 1, 1));
   const uSunDir = uniform(new THREE.Vector3(0.5, 0.5, 0.5));
   const uSunCol = uniform(new THREE.Color(1, 0.9, 0.8));
@@ -121,31 +123,45 @@ export function buildGrass(wind: WindField, pbr: PbrLibrary): Grass {
   material.name = 'grass';
   const root = attribute<'vec3'>('grassRoot', 'vec3');
 
-  // B3 + B5: Unified wind field + width-compensated strand LOD (widens surviving distant blades by 1/√keptFrac).
+  // B3 + B5 + B7: GPU per-blade frustum culling + unified wind field + width-compensated strand LOD.
   fx(material).add({
     id: 'grass-wind',
     slots: {
       position: (p) => Fn(() => {
-        const tt = clamp(positionGeometry.y.div(0.64), 0, 1).toVar();
-        const toCam = cameraPosition.sub(root);
-        const dist = length(toCam).toVar();
+        const outPos = p.toVar();
+        // GPU-side per-blade clip-frustum culling: off-screen blades inside partially-visible 24 m chunks collapse
+        // to degenerate zero-area triangles immediately, skipping all wind/width ALU & rasterization!
+        const clip = uCullViewProj.mul(vec4(root, 1.0)).toVar();
+        const pad = float(1.15);
+        const inFrust = clip.w.greaterThan(-0.75)
+          .and(abs(clip.x).lessThanEqual(clip.w.mul(pad).add(1.2)))
+          .and(abs(clip.y).lessThanEqual(clip.w.mul(pad).add(1.4)));
+        const keep = uCullOn.lessThan(0.5).or(inFrust);
+        If(keep, () => {
+          const tt = clamp(positionGeometry.y.div(0.64), 0, 1).toVar();
+          const toCam = cameraPosition.sub(root);
+          const dist = length(toCam).toVar();
 
-        // Width compensation (Indiana Jones / Frostbite): widen surviving far blades smoothly to preserve coverage.
-        const lodFrac = mix(float(1), clamp(float(1).sub(max(float(0), dist.sub(18.0)).div(46.0)), 0.14, 1.0), uDistLodOn);
-        const wComp = min(float(2.15), float(1).div(sqrt(lodFrac)));
-        const minScreenW = clamp(dist.mul(0.022), 1.0, 2.2);
-        const widthBoost = max(wComp, minScreenW).sub(1.0);
-        // Push local X outward from blade spine (keeps root anchored, widens blade body smoothly).
-        const widen = p.sub(vec3(root.x, p.y, root.z)).mul(vec3(widthBoost.mul(0.45), float(0), widthBoost.mul(0.45)));
+          // Width compensation (Indiana Jones / Frostbite): widen surviving far blades smoothly to preserve coverage.
+          const lodFrac = mix(float(1), clamp(float(1).sub(max(float(0), dist.sub(18.0)).div(46.0)), 0.14, 1.0), uDistLodOn);
+          const wComp = min(float(2.15), float(1).div(sqrt(lodFrac)));
+          const minScreenW = clamp(dist.mul(0.022), 1.0, 2.2);
+          const widthBoost = max(wComp, minScreenW).sub(1.0);
+          // Push local X outward from blade spine (keeps root anchored, widens blade body smoothly).
+          const widen = p.sub(vec3(root.x, p.y, root.z)).mul(vec3(widthBoost.mul(0.45), float(0), widthBoost.mul(0.45)));
 
-        // Unified wind field (global scrolling gusts + camera/boat/vortex/G-gust motors) + fine blade flutter.
-        const wv = wind.windAt(root.xz).toVar();
-        const flutter = sin(wind.uTime.mul(5.1).add(root.x.mul(2.3)).add(root.z.mul(1.9))).mul(0.05).mul(wind.uStrength);
-        const bend = tt.mul(tt).mul(uWindOn);
-        const dx = wv.x.mul(0.28).add(flutter).mul(bend);
-        const dz = wv.y.mul(0.28).add(flutter.mul(-0.6)).mul(bend);
-        const droop = length(vec2(dx, dz)).mul(-0.34);
-        return p.add(widen).add(vec3(dx, droop, dz));
+          // Unified wind field (global scrolling gusts + camera/boat/vortex/G-gust motors) + fine blade flutter.
+          const wv = wind.windAt(root.xz).toVar();
+          const flutter = sin(wind.uTime.mul(5.1).add(root.x.mul(2.3)).add(root.z.mul(1.9))).mul(0.05).mul(wind.uStrength);
+          const bend = tt.mul(tt).mul(uWindOn);
+          const dx = wv.x.mul(0.28).add(flutter).mul(bend);
+          const dz = wv.y.mul(0.28).add(flutter.mul(-0.6)).mul(bend);
+          const droop = length(vec2(dx, dz)).mul(-0.34);
+          outPos.assign(p.add(widen).add(vec3(dx, droop, dz)));
+        }).Else(() => {
+          outPos.assign(root);
+        });
+        return outPos;
       })(),
     },
   });
@@ -272,6 +288,8 @@ export function buildGrass(wind: WindField, pbr: PbrLibrary): Grass {
     update(camera, o) {
       uWindOn.value = o.wind ? 1 : 0;
       uDistLodOn.value = o.distanceLod ? 1 : 0;
+      uCullOn.value = o.culling ? 1 : 0;
+      uCullViewProj.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
       uSeasonCol.value.setHex(GRASS_SEASON[o.season] ?? 0xffffff);
       uSunDir.value.copy(o.sunDir);
       uSunCol.value.copy(o.sunColor);

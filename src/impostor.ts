@@ -109,6 +109,8 @@ export interface ImpostorSpec {
   maxInstances: number;
   /** Whether seasonal colour tinting & winter leaf drop apply strongly (true for broadleaf). */
   deciduous: boolean;
+  /** When true (desktop WebGPU), allocate `poseAttr`/`metaAttr` as StorageInstancedBufferAttributes for GPU compute culling. */
+  gpuCompute?: boolean;
 }
 
 export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
@@ -252,10 +254,16 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
   quad.instanceCount = 0;
   const poseArr = new Float32Array(maxInstances * 4); // (x, y, z, scaleXZ)
   const metaArr = new Float32Array(maxInstances * 4); // (rotY, lodFade, seed, scaleY)
-  const poseAttr = new THREE.InstancedBufferAttribute(poseArr, 4);
-  const metaAttr = new THREE.InstancedBufferAttribute(metaArr, 4);
-  poseAttr.setUsage(THREE.DynamicDrawUsage);
-  metaAttr.setUsage(THREE.DynamicDrawUsage);
+  const poseAttr = spec.gpuCompute
+    ? new THREE.StorageInstancedBufferAttribute(poseArr, 4)
+    : new THREE.InstancedBufferAttribute(poseArr, 4);
+  const metaAttr = spec.gpuCompute
+    ? new THREE.StorageInstancedBufferAttribute(metaArr, 4)
+    : new THREE.InstancedBufferAttribute(metaArr, 4);
+  if (!spec.gpuCompute) {
+    poseAttr.setUsage(THREE.DynamicDrawUsage);
+    metaAttr.setUsage(THREE.DynamicDrawUsage);
+  }
   quad.setAttribute('aImpPose', poseAttr);
   quad.setAttribute('aImpMeta', metaAttr);
 
@@ -335,9 +343,11 @@ export function buildOctImpostor(spec: ImpostorSpec): OctImpostor {
     const topMask = smoothstep(0.0, 1.0, uv().y);
     const sway = vec3(wv.x, float(0), wv.y).mul(topMask.mul(topMask)).mul(0.28).mul(aPose.w);
 
-    const lx = positionGeometry.x.mul(aPose.w);
-    const ly = positionGeometry.y.mul(aMeta.w);
-    return center.add(right.mul(lx)).add(up.mul(ly)).add(sway);
+    // GPU-culled instances (aMeta.y == 0) collapse cleanly to degenerate 0-area triangles before rasterization!
+    const vis = select(abs(aMeta.y).greaterThan(1e-4), float(1), float(0));
+    const lx = positionGeometry.x.mul(aPose.w).mul(vis);
+    const ly = positionGeometry.y.mul(aMeta.w).mul(vis);
+    return center.add(right.mul(lx)).add(up.mul(ly)).add(sway.mul(vis));
   })();
 
   const cellUv = (cell: N, q: N) => cell.add(clamp(q, 0.02, 0.98)).div(GRID);

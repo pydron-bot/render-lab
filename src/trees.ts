@@ -5,8 +5,8 @@
  */
 import * as THREE from 'three/webgpu';
 import {
-  abs, attribute, cameraPosition, cameraViewMatrix, clamp, cross, Discard, dot, float, Fn, length, log2, max, mix,
-  normalWorldGeometry, normalize, positionWorld, pow, screenCoordinate, select, sin, smoothstep, texture, uniform, uv, vec2, vec3, vec4,
+  abs, attribute, cameraPosition, cameraViewMatrix, clamp, cross, Discard, dot, float, Fn, instanceIndex, length, log2, max, mix,
+  normalWorldGeometry, normalize, positionWorld, pow, screenCoordinate, select, sin, smoothstep, storage, texture, uniform, uv, vec2, vec3, vec4,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { heightAt, LAKE, NO_DEPTH, PLAZA_HALF, streamInfoAt } from './world';
@@ -449,17 +449,83 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
     cells.push({ sphere, indices });
   }
 
+  const isWebGPU = !(renderer.backend as unknown as { isWebGLBackend?: boolean })?.isWebGLBackend;
+  const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const gpuImpCull = isWebGPU && !isIOS;
+
   // ---- Build 8×8 Hemi-Octahedral Impostors for both species (B4) using photographic bark & foliage maps
   const impostors: [OctImpostor, OctImpostor] = [
     buildOctImpostor({
       name: 'conifer', sourceGeo: conifer0, leafMap: null, barkMap: pbr.bark.albedo, foliageMap: pbr.coniferBough.albedo, coniferCutout: true,
-      radius: 5.6, centerY: 5.2, bleedColor: 0x264428, wind, maxInstances: Math.max(1, maxPerSpecies[0]), deciduous: false,
+      radius: 5.6, centerY: 5.2, bleedColor: 0x264428, wind, maxInstances: Math.max(1, maxPerSpecies[0]), deciduous: false, gpuCompute: gpuImpCull,
     }),
     buildOctImpostor({
       name: 'broadleaf', sourceGeo: broad0, leafMap: leafTex, barkMap: pbr.bark.albedo, foliageMap: null,
-      radius: 5.2, centerY: 4.9, bleedColor: 0x5c8b3d, wind, maxInstances: Math.max(1, maxPerSpecies[1]), deciduous: true,
+      radius: 5.2, centerY: 4.9, bleedColor: 0x5c8b3d, wind, maxInstances: Math.max(1, maxPerSpecies[1]), deciduous: true, gpuCompute: gpuImpCull,
     }),
   ];
+
+  // ---- B7: WebGPU Compute Frustum & Projected-Area Culler for distant forest impostors (zero CPU uploads!)
+  const uCullViewProj = uniform(new THREE.Matrix4());
+  const uCullCamPos = uniform(new THREE.Vector3());
+  const uCullFovScale = uniform(1.92);
+  const uCullT12 = uniform(0.003);
+  const uCullBand = uniform(0.09);
+  const uCullOn = uniform(1);
+  const uCullImpOn = uniform(1);
+  const uCullLodOn = uniform(1);
+  const gpuImpCompute: (N | null)[] = [null, null];
+  const speciesCounts = [0, 0];
+
+  if (gpuImpCull) {
+    for (let sp = 0; sp < 2; sp++) {
+      const list = spots.filter((s) => s.species === sp);
+      const count = list.length;
+      speciesCounts[sp] = count;
+      if (count === 0) continue;
+      const imp = impostors[sp];
+      const pArr = imp.poseAttr.array as Float32Array;
+      const mArr = imp.metaAttr.array as Float32Array;
+      const srcArr = new Float32Array(count * 4); // (rotY, radius, seed, scaleY)
+      for (let i = 0; i < count; i++) {
+        const s = list[i];
+        const o4 = i * 4;
+        pArr[o4] = s.x; pArr[o4 + 1] = s.y; pArr[o4 + 2] = s.z; pArr[o4 + 3] = s.scaleXZ;
+        mArr[o4] = s.rotY; mArr[o4 + 1] = 0; mArr[o4 + 2] = s.seed; mArr[o4 + 3] = s.scaleY;
+        srcArr[o4] = s.rotY; srcArr[o4 + 1] = s.radius; srcArr[o4 + 2] = s.seed; srcArr[o4 + 3] = s.scaleY;
+      }
+      imp.poseAttr.needsUpdate = true;
+      imp.metaAttr.needsUpdate = true;
+      const srcAttr = new THREE.StorageBufferAttribute(srcArr, 4);
+      const poseBuf = storage(imp.poseAttr as THREE.StorageInstancedBufferAttribute, 'vec4', count);
+      const metaBuf = storage(imp.metaAttr as THREE.StorageInstancedBufferAttribute, 'vec4', count);
+      const srcBuf = storage(srcAttr, 'vec4', count);
+      gpuImpCompute[sp] = Fn(() => {
+        const i = instanceIndex;
+        const p = poseBuf.element(i);
+        const s = srcBuf.element(i); // x=rotY, y=radius, z=seed, w=scaleY
+        const center = vec3(p.x, p.y.add(4.0), p.z);
+        const clip = uCullViewProj.mul(vec4(center, 1.0));
+        const rClip = s.y.mul(1.65);
+        const inFrust = clip.w.greaterThan(rClip.negate())
+          .and(abs(clip.x).lessThanEqual(clip.w.add(rClip)))
+          .and(abs(clip.y).lessThanEqual(clip.w.add(rClip)));
+        const visFrust = select(uCullOn.greaterThan(0.5), inFrust, clip.w.greaterThan(-1e5));
+
+        const d = center.sub(uCullCamPos);
+        const dist2 = max(dot(d, d), float(4.0));
+        const proj = s.y.mul(s.y).div(dist2).mul(uCullFovScale);
+        const hi12 = uCullT12.mul(float(1.0).add(uCullBand));
+        const lo12 = uCullT12.mul(float(1.0).sub(uCullBand));
+        const inBand = proj.greaterThan(lo12).and(proj.lessThan(hi12));
+        const fBand = clamp(proj.sub(lo12).div(max(hi12.sub(lo12), float(1e-6))), 0.0, 1.0).negate();
+        const lodFade = select(proj.lessThanEqual(lo12), float(1.0), select(inBand, fBand, float(0.0)));
+        const active = uCullImpOn.greaterThan(0.5).and(uCullLodOn.greaterThan(0.5)).and(visFrust);
+        const fade = select(active, lodFade, float(0.0));
+        metaBuf.element(i).assign(vec4(s.x, fade, s.z, s.w));
+      })().compute(count);
+    }
+  }
 
   // ---- Build lit foliage node materials (B1/B2/B3/B5) via `shaderfx`
   const makeFoliageMat = (
@@ -639,6 +705,11 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
   let baked = false;
   let needRebake = false;
   pbr.ready.then(() => { needRebake = true; });
+  // Camera & LOD dirty cache: skips all CPU spatial-cell traversal and 6 GPU instance-buffer uploads when steady!
+  const lastCamPos = new THREE.Vector3(1e9, 1e9, 1e9);
+  const lastCamQuat = new THREE.Quaternion();
+  let lastOptHash = '';
+  let gpuImpComputeFailed = false;
 
   const savedTreeVis = [false, false, false, false, false, false, false];
   const restoreMirrorTrees = () => {
@@ -713,6 +784,7 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
       const fovScale = 1 / Math.tan(THREE.MathUtils.degToRad((persp.fov || 55) * 0.5));
 
       if (!o.instancing) {
+        lastOptHash = '';
         // Non-instanced demo mode: one draw call per nearby tree.
         for (const l of lod0Meshes) l.mesh.visible = false;
         for (const l of lod1Meshes) l.mesh.visible = false;
@@ -747,17 +819,47 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
 
       poolGroup.visible = false;
       projScreen.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
+
+      const t01 = o.lod ? 0.0085 / Math.max(0.35, o.deviceFactor) : 0;     // ~68 m for a 5 m radius tree at desktop
+      const t12 = o.impostors ? 0.0030 / Math.max(0.35, o.deviceFactor) : 0; // ~118 m
+      const band = o.smoothLod ? 0.09 : 0;
+
+      const optHash = `${o.culling ? 1 : 0}|${o.lod ? 1 : 0}|${o.smoothLod ? 1 : 0}|${o.impostors ? 1 : 0}|${o.deviceFactor.toFixed(2)}|${(persp.fov || 55).toFixed(1)}`;
+      const camMoved = cp.distanceToSquared(lastCamPos) > 4e-4 || Math.abs(camera.quaternion.dot(lastCamQuat)) < 0.999999;
+      if (!camMoved && optHash === lastOptHash) return;
+      lastCamPos.copy(cp);
+      lastCamQuat.copy(camera.quaternion);
+      lastOptHash = optHash;
+
+      // B7: Dispatch WebGPU compute frustum + projected-area culling for distant forest impostors (zero CPU uploads!).
+      let useGpuImp = gpuImpCull && !gpuImpComputeFailed;
+      if (useGpuImp) {
+        uCullViewProj.value.copy(projScreen);
+        uCullCamPos.value.copy(cp);
+        uCullFovScale.value = fovScale;
+        uCullT12.value = t12;
+        uCullBand.value = band;
+        uCullOn.value = o.culling ? 1 : 0;
+        uCullImpOn.value = o.impostors ? 1 : 0;
+        uCullLodOn.value = o.lod ? 1 : 0;
+        try {
+          for (let sp = 0; sp < 2; sp++) {
+            if (gpuImpCompute[sp]) renderer.compute(gpuImpCompute[sp]);
+            impostors[sp].geometry.instanceCount = o.impostors && o.lod ? speciesCounts[sp] : 0;
+            impMeshes[sp].visible = o.impostors && o.lod && speciesCounts[sp] > 0;
+          }
+        } catch (e) {
+          console.warn('[trees] GPU impostor culling fallback to CPU:', e);
+          gpuImpComputeFailed = true;
+          useGpuImp = false;
+        }
+      }
+
       frustum.setFromProjectionMatrix(projScreen);
 
       const c0 = [0, 0];
       const c1 = [0, 0];
       const c2 = [0, 0];
-
-      // Projected-area thresholds (one metric everywhere, scaled by deviceFactor; B5).
-      // Keep full LOD0 out to ~68 m so close/midground trees stay crisp without visible screen-door transitions.
-      const t01 = o.lod ? 0.0085 / Math.max(0.35, o.deviceFactor) : 0;     // ~68 m for a 5 m radius tree at desktop
-      const t12 = o.impostors ? 0.0030 / Math.max(0.35, o.deviceFactor) : 0; // ~118 m
-      const band = o.smoothLod ? 0.09 : 0;
 
       const push0 = (s: TreeSpot, fade: number) => {
         const sp = s.species;
@@ -782,6 +884,7 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
         bucket.metaArr[o4 + 3] = s.seed;
       };
       const pushImp = (s: TreeSpot, fade: number) => {
+        if (useGpuImp) return;
         const sp = s.species;
         const idx = c2[sp]++;
         const imp = impostors[sp];
@@ -849,10 +952,12 @@ export function buildForest(renderer: THREE.WebGPURenderer, wind: WindField, pbr
         lod1Meshes[sp].mesh.instanceMatrix.needsUpdate = true;
         lod1Meshes[sp].metaAttr.needsUpdate = true;
 
-        impostors[sp].geometry.instanceCount = c2[sp];
-        impMeshes[sp].visible = c2[sp] > 0;
-        impostors[sp].poseAttr.needsUpdate = true;
-        impostors[sp].metaAttr.needsUpdate = true;
+        if (!useGpuImp) {
+          impostors[sp].geometry.instanceCount = c2[sp];
+          impMeshes[sp].visible = c2[sp] > 0;
+          impostors[sp].poseAttr.needsUpdate = true;
+          impostors[sp].metaAttr.needsUpdate = true;
+        }
       }
     },
     dispose() {
