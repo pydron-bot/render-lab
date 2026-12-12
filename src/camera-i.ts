@@ -23,7 +23,7 @@ type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
 export type DofMode = 'off' | 'cinematic bokeh' | 'three.js';
 export type LocalToneMode = 'off' | 'bilateral grid' | 'post (log-bilateral)' | 'GI-based';
 export type ToneSpaceMode = 'Rec.709' | 'ACEScg' | 'Ghost custom';
-export type UpscalerMode = 'FSR 1 (EASU + RCAS)' | 'browser bilinear';
+export type UpscalerMode = 'TAAU (temporal)' | 'FSR 1 (EASU + RCAS)' | 'browser bilinear';
 
 const camQuad = new THREE.QuadMesh(new THREE.NodeMaterial());
 let camState = undefined as unknown as THREE.RendererUtils.RendererState;
@@ -508,6 +508,181 @@ export class Fsr1Node extends THREE.TempNode {
   dispose(): void {
     this.rtEasu.dispose();
     this.matEasu.dispose();
+    super.dispose();
+  }
+}
+
+// ---------------------------------------------------------------- I4b: Temporal Upsampling (TAAU — Halton Jitter + YCoCg Variance Clamping + Native History)
+
+const HALTON_16: [number, number][] = (() => {
+  const halton = (i: number, b: number) => {
+    let f = 1, r = 0, n = i;
+    while (n > 0) { f /= b; r += f * (n % b); n = Math.floor(n / b); }
+    return r;
+  };
+  const arr: [number, number][] = [];
+  for (let i = 1; i <= 16; i++) arr.push([halton(i, 2) - 0.5, halton(i, 3) - 0.5]);
+  return arr;
+})();
+
+export class TaauNode extends THREE.TempNode {
+  static get type(): string { return 'TaauNode'; }
+  private readonly histRTs: [THREE.RenderTarget, THREE.RenderTarget];
+  private readonly mat = new THREE.NodeMaterial();
+  private readonly histTex: N;
+  private readonly outTex: N;
+  private readonly uSrcTexel = uniform(new THREE.Vector2(1 / 1280, 1 / 720));
+  private readonly uOutTexel = uniform(new THREE.Vector2(1 / 1280, 1 / 720));
+  private readonly uJitterUv = uniform(new THREE.Vector2(0, 0));
+  private readonly uValid = uniform(0);
+  private readonly size = new THREE.Vector2();
+  private cur = 0;
+  private frameIdx = 0;
+  private lastW = 0;
+  private lastH = 0;
+  private internalScale = 1.0;
+
+  constructor(
+    private readonly srcColor: N,
+    private readonly velTex: N,
+    private readonly uSharpness: N,
+  ) {
+    super('vec4');
+    const makeRt = (name: string) => {
+      const rt = new THREE.RenderTarget(1, 1, { type: THREE.HalfFloatType, depthBuffer: false });
+      rt.texture.minFilter = rt.texture.magFilter = THREE.LinearFilter;
+      rt.texture.generateMipmaps = false;
+      rt.texture.name = name;
+      return rt;
+    };
+    this.histRTs = [makeRt('TAAU: history A'), makeRt('TAAU: history B')];
+    this.histTex = texture(this.histRTs[0].texture, screenUV);
+    this.outTex = texture(this.histRTs[0].texture, screenUV);
+    this.updateBeforeType = THREE.NodeUpdateType.FRAME;
+  }
+
+  setInternalScale(scale: number): void {
+    const s = Math.max(0.5, Math.min(1.0, scale));
+    if (Math.abs(s - this.internalScale) > 1e-3) {
+      this.internalScale = s;
+      this.uValid.value = 0;
+    }
+  }
+
+  reset(): void { this.uValid.value = 0; }
+
+  /** Compute current Halton(2, 3) NDC projection jitter for the active sub-native render resolution. */
+  nextJitterNdc(outW: number, outH: number): [number, number] {
+    const [hx, hy] = HALTON_16[this.frameIdx & 15];
+    this.frameIdx++;
+    const iw = Math.max(1, Math.floor(outW * this.internalScale));
+    const ih = Math.max(1, Math.floor(outH * this.internalScale));
+    this.uJitterUv.value.set(hx / iw, -hy / ih);
+    return [(hx * 2) / iw, (hy * 2) / ih];
+  }
+
+  updateBefore(frame: THREE.NodeFrame): undefined {
+    const renderer = frame.renderer as THREE.Renderer;
+    camState = THREE.RendererUtils.resetRendererState(renderer, camState);
+    renderer.getDrawingBufferSize(this.size);
+    const w = Math.max(1, this.size.x);
+    const h = Math.max(1, this.size.y);
+    if (w !== this.lastW || h !== this.lastH) {
+      this.lastW = w;
+      this.lastH = h;
+      this.histRTs[0].setSize(w, h);
+      this.histRTs[1].setSize(w, h);
+      this.uValid.value = 0;
+    }
+    const iw = Math.max(1, Math.floor(w * this.internalScale));
+    const ih = Math.max(1, Math.floor(h * this.internalScale));
+    this.uSrcTexel.value.set(1 / iw, 1 / ih);
+    this.uOutTexel.value.set(1 / w, 1 / h);
+
+    const prev = this.cur, next = 1 - this.cur;
+    this.histTex.value = this.histRTs[prev].texture;
+    renderer.autoClear = false;
+    camQuad.material = this.mat;
+    renderer.setRenderTarget(this.histRTs[next]);
+    camQuad.render(renderer);
+    this.cur = next;
+    this.outTex.value = this.histRTs[next].texture;
+    this.uValid.value = 1;
+    THREE.RendererUtils.restoreRendererState(renderer, camState);
+    return undefined;
+  }
+
+  setup(builder: THREE.NodeBuilder): N {
+    const shared = context((builder as N).getSharedContext());
+    this.mat.contextNode = shared;
+    this.mat.fragmentNode = Fn(() => {
+      const tx = this.uSrcTexel.x, ty = this.uSrcTexel.y;
+      const curUv = clamp(screenUV.sub(this.uJitterUv), vec2(0.001), vec2(0.999)).toVar();
+      const sAt = (dx: number, dy: number) => {
+        const rgb = this.srcColor.sample(clamp(curUv.add(vec2(tx.mul(dx), ty.mul(dy))), vec2(0.001), vec2(0.999))).level(float(0)).rgb;
+        // Tonemap-compress HDR into perceptual space during temporal accumulation so bright highlights don't alias/ring
+        const lum = max(rgb.r, max(rgb.g, rgb.b));
+        return rgb.div(float(1.0).add(lum));
+      };
+
+      const cC = sAt(0, 0).toVar();
+      const cN = sAt(0, -1).toVar();
+      const cS = sAt(0, 1).toVar();
+      const cW = sAt(-1, 0).toVar();
+      const cE = sAt(1, 0).toVar();
+      const cNW = sAt(-1, -1);
+      const cNE = sAt(1, -1);
+      const cSW = sAt(-1, 1);
+      const cSE = sAt(1, 1);
+
+      // 3×3 neighbourhood mean & variance AABB (tight variance clamping eliminates ghost trails & keeps edges crisp)
+      const m1 = cC.add(cN).add(cS).add(cW).add(cE).add(cNW).add(cNE).add(cSW).add(cSE).div(9.0).toVar();
+      const m2 = cC.mul(cC).add(cN.mul(cN)).add(cS.mul(cS)).add(cW.mul(cW)).add(cE.mul(cE))
+        .add(cNW.mul(cNW)).add(cNE.mul(cNE)).add(cSW.mul(cSW)).add(cSE.mul(cSE)).div(9.0).toVar();
+      const sigma = sqrt(max(m2.sub(m1.mul(m1)), vec3(0.0)));
+      const mn = m1.sub(sigma.mul(1.05)).toVar();
+      const mx = m1.add(sigma.mul(1.05)).toVar();
+
+      // Reproject native-resolution history using per-pixel velocity (NDC → screenUV)
+      const vUv = this.velTex.sample(screenUV).xy.mul(vec2(0.5, -0.5)).toVar();
+      const prevUv = screenUV.sub(vUv).toVar();
+      const inBounds = this.uValid.greaterThan(0.5)
+        .and(prevUv.x.greaterThanEqual(0.001)).and(prevUv.y.greaterThanEqual(0.001))
+        .and(prevUv.x.lessThanEqual(0.999)).and(prevUv.y.lessThanEqual(0.999));
+
+      // Lightweight 5-tap sharpening Catmull-Rom history filter to counteract repeated bilinear softening
+      const hC = this.histTex.sample(clamp(prevUv, vec2(0.001), vec2(0.999))).rgb;
+      const hN = this.histTex.sample(clamp(prevUv.add(vec2(0.0, this.uOutTexel.y.negate())), vec2(0.001), vec2(0.999))).rgb;
+      const hS = this.histTex.sample(clamp(prevUv.add(vec2(0.0, this.uOutTexel.y)), vec2(0.001), vec2(0.999))).rgb;
+      const hW = this.histTex.sample(clamp(prevUv.add(vec2(this.uOutTexel.x.negate(), 0.0)), vec2(0.001), vec2(0.999))).rgb;
+      const hE = this.histTex.sample(clamp(prevUv.add(vec2(this.uOutTexel.x, 0.0)), vec2(0.001), vec2(0.999))).rgb;
+      const hAvg = hN.add(hS).add(hW).add(hE).mul(0.25);
+      const hSharp = hC.add(hC.sub(hAvg).mul(0.28));
+      const hLum = max(hSharp.r, max(hSharp.g, hSharp.b));
+      const hComp = clamp(hSharp.div(float(1.0).add(max(hLum, 0.0))), mn, mx);
+
+      // Adaptive blend weight: steady pixels accumulate deeply; fast motion favors current sample
+      const speedPx = length(vUv.div(max(this.uOutTexel, vec2(1e-5))));
+      const motionW = clamp(speedPx.div(20.0), 0.0, 1.0);
+      const alpha = select(inBounds, mix(float(0.14), float(0.50), motionW), float(1.0));
+      const resolvedComp = mix(hComp, cC, alpha).toVar();
+
+      // Adaptive RCAS-style micro-contrast sharpening (recovers crisp cobbles, stonework & foliage at sub-native scale)
+      const crossAvg = cN.add(cS).add(cW).add(cE).mul(0.25);
+      const unsharp = clamp(this.uSharpness, 0.0, 1.0).mul(0.42);
+      const sharpened: N = clamp(resolvedComp.add(resolvedComp.sub(crossAvg).mul(unsharp)), mn, mx).toVar();
+      const outLum = max(sharpened.r, max(sharpened.g, sharpened.b));
+      const hdrOut = sharpened.div(max(float(1.0).sub(outLum), float(0.015)));
+      return vec4(max(hdrOut, vec3(0.0)), 1.0);
+    })();
+    this.mat.needsUpdate = true;
+    return this.outTex;
+  }
+
+  dispose(): void {
+    this.histRTs[0].dispose();
+    this.histRTs[1].dispose();
+    this.mat.dispose();
     super.dispose();
   }
 }

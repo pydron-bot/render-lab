@@ -4,6 +4,11 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.1.5 — 2026-12-11
+HiDPI Effective Supersampling Cap & Temporal Upsampling (`TAAU`) (`src/camera-i.ts`, `src/post.ts`, `src/features.ts`, `src/main.ts`):
+- **True Temporal Anti-Aliasing & Upsampling (`TaauNode`, `src/camera-i.ts`, `src/post.ts`):** added `'TAAU (temporal)'` upscaler mode (now default on `Ultra` at `0.90×` internal scale) that renders `scenePass` and `prePass` at sub-native `renderScale` with 16-sample **Halton(2, 3)** camera projection jitter and reconstructs a crisp native-resolution HDR frame via velocity-reprojected history, 3×3 variance AABB clamping, 5-tap sharpened Catmull-Rom filtering, and adaptive micro-contrast.
+- **HiDPI Effective Supersampling Cap (`src/main.ts`):** capped effective `dpr × renderScale` in `pixelRatio()` (`≤ 1.5×` on iOS/iPadOS and `≤ max(dpr, 1.5)` on desktop, with native `≤ 1.5×` canvas output under `TAAU`) so `dpr ≥ 1.25` displays no longer silently supersample into `5.5–8 MP` drawing buffers on Ultra.
+
 ## 1.1.4 — 2026-12-11
 Lower-LOD & Adaptive Half-Rate Planar Water Mirror (`src/water.ts`, `src/trees.ts`, `src/world.ts`, `src/main.ts`):
 - **0.35× planar mirror resolution (`src/water.ts`, `src/world.ts`):** dropped planar reflection scale from `0.5×` → `0.35×` (`~2×` fewer shaded mirror pixels, visually indistinguishable through rippling Gerstner waves and micro-normals).

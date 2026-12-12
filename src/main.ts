@@ -329,8 +329,15 @@ let suppressPostRebuild = false;
 let resizeRebuildTimer = 0;
 
 function pixelRatio(): number {
-  // Cap DPR at 1.5 on iOS/iPadOS so Retina tablets (2388×1668) stay well inside WebKit's GPU memory cap.
-  return Math.min(devicePixelRatio, isIOS ? 1.5 : 2) * scale;
+  // Cap DPR at 1.5 on iOS/iPadOS and prevent HiDPI displays (dpr 1.25–2.0) from accidentally supersampling to 5–8 MP.
+  // When TAAU is active, keep the canvas at native resolution while scenePass/prePass render at sub-native `scale`.
+  const baseDpr = Math.min(devicePixelRatio, isIOS ? 1.5 : 2);
+  if (s.upscaler === 'TAAU (temporal)' && s.aa !== 'MSAA 4×' && s.view === 'final') {
+    return Math.min(baseDpr, isIOS ? 1.5 : 1.5);
+  }
+  const raw = baseDpr * scale;
+  const maxRatio = isIOS ? 1.5 : Math.max(baseDpr, 1.5);
+  return Math.min(raw, maxRatio);
 }
 
 function resize(fromWindow = false): void {
@@ -349,6 +356,7 @@ function resize(fromWindow = false): void {
   (nodes.ssr as { history?: { reset(): void } } | null)?.history?.reset();
   (nodes.vol as { history?: { reset(): void } } | null)?.history?.reset();
   (nodes.clouds as { reset?: () => void } | null)?.reset?.();
+  (nodes.taau as { reset?: () => void } | null)?.reset?.();
   // On browser window resizes (not dynRes steps), debounce-rebuild the post chain so WebGPU TRAANode's internal
   // history/depth copies and prePass/scenePass targets never get stuck out of sync after a resize.
   if (fromWindow) {

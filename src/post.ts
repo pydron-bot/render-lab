@@ -36,7 +36,7 @@ import type { ExtraLights } from './lights-e';
 import { evalInteriorVolumeTsl, ScreenSpaceGiNode, type GiSystem } from './gi';
 import { buildBatchHDebugNode, SoftwareVrsNode, type BatchHSystem } from './perf-h';
 import {
-  applyColourSpaceAndWb, buildTaaRejectionView, CinematicDofNode, Fsr1Node, kelvinWhiteBalanceGain, LocalTonemapNode,
+  applyColourSpaceAndWb, buildTaaRejectionView, CinematicDofNode, Fsr1Node, kelvinWhiteBalanceGain, LocalTonemapNode, TaauNode,
 } from './camera-i';
 import type { ComputeGpuSystem } from './compute-gpu';
 
@@ -513,8 +513,9 @@ export function buildPost(
   const ptMode = ptRefView ? 'full screen' : String(s.pathTraceRef ?? 'off');
   const dofMode = s.dof === true ? 'cinematic bokeh' : s.dof === false ? 'off' : String(s.dof ?? 'off');
   const localToneMode = String(s.localTonemap ?? 'off');
+  const taauOn = s.upscaler === 'TAAU (temporal)' && final && s.aa !== 'MSAA 4×';
   const fsrOn = (s.upscaler === 'FSR 1 (EASU + RCAS)' && final) || upscaleAnalysisView;
-  const taaOn = s.aa === 'TAA';
+  const taaOn = s.aa === 'TAA' && !taauOn;
   const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
   const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
   const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView && !cocTilesView && !baseDetailView && !upscaleAnalysisView && !taaRejectionView && !albedoView && !roughView && !velView) || view === 'AO only';
@@ -523,7 +524,7 @@ export function buildPost(
   const motionOn = !!s.motionBlur && final;
   const extraLightsOn = !!batchE && ((s.festoonLights !== 'off' || !!s.areaLights) && final || lightCellView);
   const needNormal = aoOn || ssrOn || giOn || view === 'normals' || roughView || extraLightsOn;
-  const needVelocity = taaOn || motionOn || taaRejectionView || velView;
+  const needVelocity = taaOn || taauOn || motionOn || taaRejectionView || velView;
   const volOn = !!s.volumetric && final;
   const volHistory = volOn && s.volQuality !== 'full res, every frame';
   const cloudsOn = !!clouds && ((s.clouds === 'volumetric' && final) || cloudCostView);
@@ -539,6 +540,8 @@ export function buildPost(
   const own = <T>(n: T): T => { if (typeof (n as { dispose?: unknown })?.dispose === 'function') owned.push(n as unknown as { dispose(): void }); return n; };
   const scenePass = own(pass(scene, camera, { samples: s.aa === 'MSAA 4×' ? 4 : 0 }));
   (scenePass as N).diagName = 'scene pass';
+  const taauScale = taauOn ? Math.max(0.5, Math.min(1.0, Number(s.renderScale ?? 0.9))) : 1.0;
+  if (taauOn && taauScale < 0.999) scenePass.setResolutionScale(taauScale);
   if (needVelocity) scenePass.setMRT(mrt({ output, velocity }));
   // Depth, normals and reflectivity for the screen-space effects come from a pre-pass that leaves out the NO_DEPTH
   // layer (sky, water, impostor cards, stars, dust, distant lights, flare), as v0.5.0's depth pre-pass did. In the
@@ -555,6 +558,7 @@ export function buildPost(
   if (needDepth && !skipPrePass) {
     prePass = own(pass(scene, camera));
     (prePass as N).diagName = needNormal ? 'normals pre-pass' : 'depth pre-pass';
+    if (taauOn && taauScale < 0.999) prePass.setResolutionScale(taauScale);
     // The pre-pass renders through its own copy of the camera (it needs different layers), and three redraws live
     // shadow maps once per frame for each camera: every shadow was drawn twice. It only writes normals/depth, so it
     // holds them all while it draws.
@@ -1157,9 +1161,15 @@ export function buildPost(
     })();
   }
 
-  // ---- temporal anti-aliasing: three's TRAA (jitters the camera itself), on the lit, fogged HDR frame.
+  // ---- temporal anti-aliasing / temporal upsampling (TAAU): Halton jitter + native-resolution velocity history
   let taaNode: ReturnType<typeof traa> | null = null;
-  if (taaOn) {
+  let taauNode: TaauNode | null = null;
+  if (taauOn) {
+    const taauSrc: N = color?.isTextureNode ? color : typeof color?.getTextureNode === 'function' ? color.getTextureNode() : own(convertToTexture(color));
+    taauNode = own(new TaauNode(taauSrc, vel!, uFsrSharp));
+    taauNode.setInternalScale(taauScale);
+    color = taauNode as N;
+  } else if (taaOn) {
     // three's helpers wrap their input in a texture copy that nothing disposes: make it here, owned.
     taaNode = own(traa(own(convertToTexture(color)), scenePass.getTextureNode('depth'), vel!, camera));
     // Tighter velocity rejection (default 128 px kept ~65% stale history on 40 px pans at ultrawide/4K) and stricter
@@ -1393,12 +1403,12 @@ export function buildPost(
   pipeline.outputColorTransform = false;
 
   const sunNdc = new THREE.Vector3(), fwd = new THREE.Vector3(), fogA = new THREE.Color(), fogB = new THREE.Color();
-  const ahead = new THREE.Vector3(), viewProj = new THREE.Matrix4(), lastViewProj = new THREE.Matrix4();
+  const ahead = new THREE.Vector3(), viewProj = new THREE.Matrix4(), lastViewProj = new THREE.Matrix4(), taauBufSize = new THREE.Vector2();
   let first = true;
   return {
     pipeline,
     scenePass,
-    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, gi: giNode, vrs: vrsNode, dof: cinDofNode, localTone: localToneNode, fsr: fsrNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, clouds: cloudsNode, froxel: froxelNode, renderOutput, vec4, vec3, float }; },
+    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, gi: giNode, vrs: vrsNode, dof: cinDofNode, localTone: localToneNode, fsr: fsrNode, taa: taaNode, taau: taauNode, bloom: thresholdBloom, vol: volNode, volShadow, clouds: cloudsNode, froxel: froxelNode, renderOutput, vec4, vec3, float }; },
     update(f) {
       uProj.value.copy(camera.projectionMatrix);
       uViewMat.value.copy(camera.matrixWorldInverse);
@@ -1495,13 +1505,37 @@ export function buildPost(
       // Execute prePass and depth-only screen-space passes sequentially at nesting depth 0 before RenderPipeline
       // so WebGPU command encoders stay flat (critical for Safari / iPadOS WebGPU stability!).
       frameSeq++;
-      if (runPrePassDepthZero) {
-        runPrePassDepthZero(renderer);
-        contactNode?.render(renderer);
-        cloudsNode?.render(renderer);
-        godRaysNode?.render(renderer);
+      // When TAAU is active, apply 16-sample Halton(2, 3) sub-pixel projection jitter for scene/prePass, then restore.
+      const savedM8 = camera.projectionMatrix.elements[8];
+      const savedM9 = camera.projectionMatrix.elements[9];
+      if (taauNode) {
+        const sc = Math.max(0.5, Math.min(1.0, Number(s.renderScale ?? 0.9)));
+        taauNode.setInternalScale(sc);
+        scenePass.setResolutionScale(sc);
+        prePass?.setResolutionScale(sc);
+        renderer.getDrawingBufferSize(taauBufSize);
+        const [jx, jy] = taauNode.nextJitterNdc(taauBufSize.x, taauBufSize.y);
+        camera.projectionMatrix.elements[8] = savedM8 + jx;
+        camera.projectionMatrix.elements[9] = savedM9 + jy;
+        camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+        uProj.value.copy(camera.projectionMatrix);
+        uProjInv.value.copy(camera.projectionMatrixInverse);
       }
-      pipeline.render();
+      try {
+        if (runPrePassDepthZero) {
+          runPrePassDepthZero(renderer);
+          contactNode?.render(renderer);
+          cloudsNode?.render(renderer);
+          godRaysNode?.render(renderer);
+        }
+        pipeline.render();
+      } finally {
+        if (taauNode) {
+          camera.projectionMatrix.elements[8] = savedM8;
+          camera.projectionMatrix.elements[9] = savedM9;
+          camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+        }
+      }
     },
     dispose() {
       dropRenderObjects(renderer, owned);
