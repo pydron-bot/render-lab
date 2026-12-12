@@ -3,13 +3,14 @@
  * you've seen it, and what it costs. Settings live in one flat object.
  */
 
-export type Kind = 'toggle' | 'select' | 'slider';
+export type Kind = 'toggle' | 'select' | 'slider' | 'action';
 
 export interface Control {
   key: string;
   label: string;
   kind: Kind;
   options?: string[];
+  actionLabel?: string;
   min?: number;
   max?: number;
   step?: number;
@@ -371,6 +372,13 @@ export const GROUPS: Group[] = [
         what: 'Three velvet/silk heraldic banners hanging between the colonnade bays simulated by a WebGPU compute Verlet solver (858 particles, 6 Jacobi structural/shear/bend passes, colonnade pillar collision, camera wake & G gust blasts, 1 merged draw call; automatic CPU Verlet fallback on WebGL 2 & iOS).',
         seen: 'Unreal Chaos Cloth, Frostbite cloth, Assassin\'s Creed banners.', cost: 'low',
         costWhy: '1 draw call + < 0.05 ms GPU compute (zero CPU vertex uploads on WebGPU).' },
+      { key: 'characterMode', label: 'Reactive IK & ragdoll', kind: 'select', options: ['reactive IK', 'idle reactive', 'ragdoll', 'off'],
+        what: 'Articulated 17-joint humanoid explorer on the northern plaza: **reactive IK** walks a patrol loop with analytic 2-bone foot-planted leg IK, spring-damped head look-at tracking toward the camera or sailboat, proximity wave/flinch reactions & wind bracing; **ragdoll** runs a live Velocity-Verlet/PBD physics skeleton with anatomical joint limits and real pillar/bench/plaza collisions. Click directly on the character or press F to push him; switch back to reactive IK (or Shift+F) to watch him smoothly stand up!',
+        seen: 'Euphoria (GTA IV/RDR2), Uncharted 4 procedural IK & active ragdoll, Half-Life 2.', cost: 'free',
+        costWhy: '5 draw calls total (2 InstancedMeshes + sculpted torso/head/collar) and < 0.05 ms CPU.' },
+      { key: 'characterPush', label: 'Push / Stand up', kind: 'action', actionLabel: 'Push ragdoll (F)',
+        what: 'Applies a directional physics impulse from the camera toward the plaza character, launching him into full Verlet ragdoll physics (or press Shift+F / switch back to reactive IK to smoothly stand up). You can also click directly on any limb in 3D!',
+        seen: 'Interactive ragdoll playgrounds, Euphoria physics demos.', cost: 'free' },
       { key: 'water', label: 'Water', kind: 'select', options: ['waves (Crest)', 'flat planar', 'cheap'],
         what: 'Multi-resolution Crest water: 28 fetch-limited Gerstner waves across 4 camera-focused 256² cascades (16–128 m) combined coarse-to-fine onto a single geomorphed clipmap mesh, with central-difference wave normals, Jacobian crest whitecaps, animated shore foam, Beer-Lambert depth absorption over refracted lakebed, sun-facing subsurface scatter glow, and half-res planar reflections. "Flat planar" keeps the older flat mirror; "cheap" uses only the sky\'s reflection.',
         seen: 'Crest Ocean System (SIGGRAPH 2017/2019), Sea of Thieves, Assassin\'s Creed, Horizon Forbidden West.', cost: 'high',
@@ -516,7 +524,7 @@ export const DEFAULTS: Settings = {
   fog: true, froxelFog: true, froxelPhase: 'Cornette-Shanks', campfireSmoke: true, fluidSmoke: true, smokeShadows: 'moment', volumetric: false, volQuality: 'half res + history', godrays: true, flare: true,
   normalMaps: true, pom: true, pomShadows: true, tilingMode: 'hex-tiling', terrainVt: false, terrainLod: 'quadtree LOD', decals: true, detailNormals: true, interiorGlass: true,
   clearcoat: true, transmission: true, sheen: true, multiScatter: 'HDRP', whiteFurnace: false, pathTraceRef: 'off', layerCoverage: 0.68, layerThickness: 0.55, layerCollapse: false, thinFilm: true, clothBrdf: 'Charlie', sssMode: 'screen-space (Burley)', sssMfp: 0.65, specAa: 'both', aniso: 'max', mipmaps: true,
-  instancing: true, lod: true, smoothLod: true, impostors: true, lodColours: false, grass: 0.7, grassLod: true, culling: true, windAnim: true, clothSim: true,
+  instancing: true, lod: true, smoothLod: true, impostors: true, lodColours: false, grass: 0.7, grassLod: true, culling: true, windAnim: true, clothSim: true, characterMode: 'reactive IK',
   water: 'waves (Crest)', waterCaustics: true, boat: 'auto sail', stream: true, wetCaustics: true, particles: true, computeSwarm: true, drawStress: 'off', oitMode: 'weighted blended OIT', mud: true,
   toneMap: 'AgX', toneSpace: 'Rec.709', whiteBalance: 6500, localTonemap: 'bilateral grid', localContrast: 0.45, exposure: 1, autoExposure: true, nightLook: 'Purkinje', bloom: 'energy-conserving', ssr: false, ssrQuality: 'refined', dof: 'off', dofFstop: 2.8, dofBlades: '7', dofFocusBoat: false, motionBlur: false, grade: 'warm', lens: true,
   aa: 'SMAA', renderScale: 1, upscaler: 'browser bilinear', fsrSharpness: 0.55, dynRes: false, mobileBandwidth: false, softwareVrs: false, vrsRecon: 'edge search',
@@ -528,21 +536,21 @@ export const PRESETS: Record<string, Settings> = {
   Phone: { probe: 'sky only', volumetric: false, shadows: 'hard', csm: false, ao: false, giMode: 'off', probeRefit: false, lampShadows: 'off', godrays: false, pom: false, pomShadows: false, tilingMode: 'tile hiding', terrainVt: true, terrainLod: 'quadtree LOD', decals: false, detailNormals: false, transmission: false,
     atmosphere: 'physical (Hillaire)', froxelFog: false, campfireSmoke: false, fluidSmoke: false, terrainShadows: false, contactShadows: false, areaLights: false, festoonLights: 'off', autoExposure: true,
     sssMode: 'wrap', specAa: 'Kaplanyan curvature', thinFilm: false,
-    grass: 0.25, smoothLod: false, clothSim: false, water: 'cheap', waterCaustics: false, boat: 'off', stream: false, wetCaustics: false, ssr: false, dof: 'off', localTonemap: 'off', computeSwarm: false, motionBlur: false, bloom: 'energy-conserving', lens: false, aa: 'FXAA', renderScale: 0.7, upscaler: 'FSR 1 (EASU + RCAS)', dynRes: true, mobileBandwidth: true, softwareVrs: false, clouds: 'flat', cloudShadows: false, fog: true },
+    grass: 0.25, smoothLod: false, clothSim: false, characterMode: 'off', water: 'cheap', waterCaustics: false, boat: 'off', stream: false, wetCaustics: false, ssr: false, dof: 'off', localTonemap: 'off', computeSwarm: false, motionBlur: false, bloom: 'energy-conserving', lens: false, aa: 'FXAA', renderScale: 0.7, upscaler: 'FSR 1 (EASU + RCAS)', dynRes: true, mobileBandwidth: true, softwareVrs: false, clouds: 'flat', cloudShadows: false, fog: true },
   Low: { probe: 'sky only', volumetric: false, shadows: 'hard', csm: false, ao: false, giMode: 'off', probeRefit: false, lampShadows: 'off', godrays: false, pom: false, pomShadows: false, tilingMode: 'tile hiding', terrainVt: true, terrainLod: 'quadtree LOD', decals: false, detailNormals: false, transmission: false,
     atmosphere: 'Preetham', froxelFog: false, campfireSmoke: false, fluidSmoke: false, terrainShadows: false, contactShadows: false, areaLights: false, festoonLights: 'off', autoExposure: false,
     sssMode: 'wrap', specAa: 'off', thinFilm: false,
-    grass: 0.35, smoothLod: true, clothSim: false, water: 'cheap', waterCaustics: false, boat: 'off', stream: false, wetCaustics: false, ssr: false, dof: 'off', localTonemap: 'off', computeSwarm: false, motionBlur: false, clouds: 'off', cloudShadows: false, bloom: 'off', lens: false, aa: 'FXAA', renderScale: 0.85, upscaler: 'FSR 1 (EASU + RCAS)', dynRes: true, mobileBandwidth: true, softwareVrs: false },
+    grass: 0.35, smoothLod: true, clothSim: false, characterMode: 'off', water: 'cheap', waterCaustics: false, boat: 'off', stream: false, wetCaustics: false, ssr: false, dof: 'off', localTonemap: 'off', computeSwarm: false, motionBlur: false, clouds: 'off', cloudShadows: false, bloom: 'off', lens: false, aa: 'FXAA', renderScale: 0.85, upscaler: 'FSR 1 (EASU + RCAS)', dynRes: true, mobileBandwidth: true, softwareVrs: false },
   Medium: { probe: 'scene, baked', volumetric: false, shadows: 'soft (PCF)', csm: false, ao: false, giMode: 'probes only', probeRefit: true, lampShadows: 'off', godrays: true, pom: true, pomShadows: true, tilingMode: 'hex-tiling', terrainVt: true, terrainLod: 'quadtree LOD', decals: true, detailNormals: true, transmission: true,
     atmosphere: 'physical (Hillaire)', froxelFog: true, campfireSmoke: true, fluidSmoke: false, terrainShadows: true, contactShadows: false, areaLights: true, festoonLights: 'clustered', autoExposure: true,
     sssMode: 'pre-integrated', specAa: 'both', thinFilm: true,
-    grass: 0.55, smoothLod: true, clothSim: true, water: 'waves (Crest)', waterCaustics: true, boat: 'auto sail', stream: true, wetCaustics: true, ssr: false, dof: 'off', localTonemap: 'off', computeSwarm: true, bloom: 'energy-conserving', clouds: 'volumetric', cloudShadows: true, lens: true, aa: 'SMAA', renderScale: 1, upscaler: 'browser bilinear', dynRes: false, mobileBandwidth: false, softwareVrs: false },
+    grass: 0.55, smoothLod: true, clothSim: true, characterMode: 'reactive IK', water: 'waves (Crest)', waterCaustics: true, boat: 'auto sail', stream: true, wetCaustics: true, ssr: false, dof: 'off', localTonemap: 'off', computeSwarm: true, bloom: 'energy-conserving', clouds: 'volumetric', cloudShadows: true, lens: true, aa: 'SMAA', renderScale: 1, upscaler: 'browser bilinear', dynRes: false, mobileBandwidth: false, softwareVrs: false },
   High: { probe: 'scene, baked', volumetric: false, shadows: 'soft (PCF)', csm: true, lampShadows: 'one lamp, baked', cascadeStagger: true, ao: true, giMode: 'SSGI + probes', probeRefit: true, godrays: true, pom: true, pomShadows: true, tilingMode: 'hex-tiling', terrainVt: false, terrainLod: 'quadtree LOD', decals: true, detailNormals: true, transmission: true,
     atmosphere: 'physical (Hillaire)', froxelFog: true, campfireSmoke: true, fluidSmoke: true, terrainShadows: true, contactShadows: true, areaLights: true, festoonLights: 'ReSTIR DI', autoExposure: true,
     sssMode: 'screen-space (Burley)', specAa: 'both', thinFilm: true,
-    grass: 0.8, smoothLod: true, clothSim: true, water: 'waves (Crest)', waterCaustics: true, boat: 'auto sail', stream: true, wetCaustics: true, ssr: false, dof: 'off', localTonemap: 'bilateral grid', computeSwarm: true, bloom: 'energy-conserving', clouds: 'volumetric', cloudShadows: true, lens: true, aa: 'SMAA', renderScale: 1, upscaler: 'browser bilinear', dynRes: false, mobileBandwidth: false, softwareVrs: false },
+    grass: 0.8, smoothLod: true, clothSim: true, characterMode: 'reactive IK', water: 'waves (Crest)', waterCaustics: true, boat: 'auto sail', stream: true, wetCaustics: true, ssr: false, dof: 'off', localTonemap: 'bilateral grid', computeSwarm: true, bloom: 'energy-conserving', clouds: 'volumetric', cloudShadows: true, lens: true, aa: 'SMAA', renderScale: 1, upscaler: 'browser bilinear', dynRes: false, mobileBandwidth: false, softwareVrs: false },
   Ultra: { probe: 'scene, live (1 face/frame)', volumetric: true, shadows: 'soft (PCF)', csm: true, ao: true, giMode: 'SSGI + probes', probeRefit: true, lampShadows: 'all lamps, baked', cascadeStagger: true, godrays: true, pom: true, pomShadows: true, tilingMode: 'hex-tiling', terrainVt: false, terrainLod: 'quadtree LOD', decals: true, detailNormals: true, transmission: true,
     atmosphere: 'physical (Hillaire)', froxelFog: true, campfireSmoke: true, fluidSmoke: true, terrainShadows: true, contactShadows: true, areaLights: true, festoonLights: 'ReSTIR DI', autoExposure: true,
     sssMode: 'screen-space (Burley)', specAa: 'both', thinFilm: true,
-    grass: 1, smoothLod: true, clothSim: true, water: 'waves (Crest)', waterCaustics: true, boat: 'auto sail', stream: true, wetCaustics: true, ssr: true, dof: 'off', localTonemap: 'bilateral grid', computeSwarm: true, motionBlur: false, clouds: 'volumetric', cloudShadows: true, aa: 'TAA', renderScale: 0.9, upscaler: 'TAAU (temporal)', dynRes: false, mobileBandwidth: false, softwareVrs: false },
+    grass: 1, smoothLod: true, clothSim: true, characterMode: 'reactive IK', water: 'waves (Crest)', waterCaustics: true, boat: 'auto sail', stream: true, wetCaustics: true, ssr: true, dof: 'off', localTonemap: 'bilateral grid', computeSwarm: true, motionBlur: false, clouds: 'volumetric', cloudShadows: true, aa: 'TAA', renderScale: 0.9, upscaler: 'TAAU (temporal)', dynRes: false, mobileBandwidth: false, softwareVrs: false },
 };

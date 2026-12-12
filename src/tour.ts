@@ -41,12 +41,19 @@ export function buildTour(
   getBoatPos: () => THREE.Vector3,
   onSplitChange: (enabled: boolean) => void,
   onStopAutoRotate: () => void,
+  getCharPos?: () => THREE.Vector3,
 ): TourController {
   const stops: TourStop[] = [
     { id: 'plaza',      label: 'Plaza',           title: 'Main plaza overview — cobbles, colonnade, lake & alpine range',             pos: [9, 5.5, -19],          target: [0, 1.6, 4] },
     { id: 'puddles',    label: 'Wet Cobbles',     title: 'POM cobblestones, Lagarde rain ripples, oil sheen & Refined SSR',           pos: [8.6, 1.45, -1.8],      target: [-1.5, 0.85, 9.2] },
     { id: 'showcase',   label: 'Glass & Knot',    title: 'Clearcoat torus knot, refractive crystal sphere, soap bubble & neon',       pos: [2.4, 2.5, -4.6],       target: [1.2, 2.0, 1.8] },
     { id: 'character',  label: 'Character',       title: 'Character Corner — 21-tap Burley SSS bust, eyes & micro-weave cloth',       pos: [1.5, 2.3, -9.2],       target: [-0.2, 1.65, -6.3] },
+    { id: 'ragdoll',    label: 'IK & Ragdoll',    title: 'Reactive 2-bone IK explorer & Verlet ragdoll — click him or press F to push', pos: [-0.8, 2.3, 1.2],     target: [-0.8, 1.35, 5.6],
+      dynamic: () => {
+        const p = getCharPos ? getCharPos() : new THREE.Vector3(-0.8, 1.4, 5.6);
+        return { pos: [p.x + 1.8, Math.max(1.8, p.y + 0.9), p.z - 4.2], target: [p.x, p.y - 0.1, p.z] };
+      },
+    },
     { id: 'fur',        label: 'Fur & Layers',    title: '2,200 Marschner fur strands, hair cards & Substrate layered bronze',        pos: [7.5, 2.25, -8.6],      target: [6.4, 1.45, -5.8] },
     { id: 'orrery',     label: 'Orrery',          title: 'Kinetic Brass Orrery — per-object motion vectors & bokeh DoF target',       pos: [7.0, 2.3, -10.5],      target: [9.4, 1.85, -7.8] },
     { id: 'furnace',    label: 'PBR Chart',       title: 'Multiscattering PBR chart, White Furnace row & Compute Path Tracer',        pos: [-7.0, 2.3, -5.8],      target: [-7.0, 1.0, -1.4] },

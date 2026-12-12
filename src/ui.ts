@@ -160,7 +160,7 @@ export function buildUi(
   const small = window.matchMedia(SMALL).matches;
   if (small) panel.classList.add('hidden');
   toggle.onclick = () => panel.classList.toggle('hidden');
-  panel.innerHTML = `<div id="td-help">Flip anything and watch the image and the numbers up top. Tap ⓘ for what a technique is, where games use it and what it costs.<br><span style="opacity:.85">Move: left-drag orbit at cursor · right-drag pan · double-click focus · WASD/Arrows fly · Q/E up/down · Shift boost · R reset · G gust<br>Touch: left joystick move · right ▲/▼ up/down · ↺ reset · 1-finger orbit · 2-finger pinch/pan</span></div>`;
+  panel.innerHTML = `<div id="td-help">Flip anything and watch the image and the numbers up top. Tap ⓘ for what a technique is, where games use it and what it costs.<br><span style="opacity:.85">Move: left-drag orbit at cursor · right-drag pan · double-click focus · WASD/Arrows fly · Q/E up/down · Shift boost · R reset · G gust · F push ragdoll (click character)<br>Touch: left joystick move · right ▲/▼ up/down · ↺ reset · 1-finger orbit · 2-finger pinch/pan</span></div>`;
   document.body.appendChild(panel);
 
   const refreshers: (() => void)[] = [];
@@ -213,6 +213,15 @@ export function buildUi(
       i.onchange = () => { s[c.key] = i.checked; onChange(c.key); };
       refreshers.push(() => { i.checked = !!s[c.key]; });
       input = i;
+    } else if (c.kind === 'action') {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = id;
+      btn.className = 'td-btn';
+      btn.style.cssText = 'padding:3px 9px;font-size:11px;border-color:rgba(127,182,255,.45);';
+      btn.textContent = c.actionLabel ?? 'Trigger';
+      btn.onclick = () => onChange(c.key);
+      input = btn;
     } else if (c.kind === 'select') {
       const sel = document.createElement('select');
       sel.id = id;

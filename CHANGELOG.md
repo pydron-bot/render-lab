@@ -4,6 +4,13 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.7.0 — 2026-12-12
+Intelligent Reactive Character Animation & Interactive Ragdoll Physics (`src/character-ik.ts`, `src/main.ts`, `src/features.ts`, `src/ui.ts`, `src/tour.ts`):
+- **Articulated 17-joint explorer (`src/character-ik.ts`):** patrolling humanoid figure on the northern plaza rendered in **5 draw calls total** (instanced limb capsules + instanced satin-titanium joints + sculpted ergonomic torso jacket + sculpted head/visor + dynamic AI status collar), enabled on `Medium`/`High`/`Ultra`.
+- **Reactive Procedural Animation & Analytic 2-Bone IK:** zero-slide ground-planted leg IK matching exact plaza/terrain height, spring-damped head & upper-chest look-at tracking toward the camera (or moving sailboat), friendly proximity greeting wave, rapid camera-swoop defensive flinch, wind-lean bracing, and `G`-key gust stagger.
+- **Interactive Verlet/PBD Ragdoll Physics:** click directly on any limb/torso, press **`F`**, or tap **`Push ragdoll (F)`** in the panel to blast him into full 17-particle Velocity-Verlet ragdoll physics with structural ribcage rigidity, anatomical knee/elbow hinge limits, Coulomb ground friction, and real collisions against the plaza, 8 colonnade pillars, pedestals, benches & gallery plinths. Switch back to `reactive IK` (or **`Shift+F`**) for a smooth procedural stand-up blend right where he landed.
+- **Tour & UI:** added dynamic **`IK & Ragdoll`** Tour stop (`src/tour.ts`) and `'action'` button controls in `src/ui.ts`.
+
 ## 1.6.0 — 2026-12-11
 Triangle BVH Ray Tracing in WebGPU Compute (`src/bvh-rt.ts`, `src/compute-gpu.ts`, `src/post.ts`, `src/main.ts`, `src/features.ts`):
 - **Binned-SAH Stackless Preorder Triangle BVH (`src/bvh-rt.ts`, `src/compute-gpu.ts`):** upgraded the WebGPU Compute Progressive Path Tracer from analytic proxy spheres to a real Surface Area Heuristic (8-bin SAH) binary Triangle BVH covering the plaza colonnade, travertine pedestals, benches, lakeside stone pavilion, triangulated clearcoat torus knot, glowing emissive neon ring, and ceremonial banners (~2,600 triangles, built in < 6 ms).

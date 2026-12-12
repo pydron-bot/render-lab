@@ -23,6 +23,7 @@ import { buildComputeGpu, type PathTraceMode } from './compute-gpu';
 import { buildFluid3D } from './fluid3d';
 import { buildVirtualShadowMap } from './vsm-pages';
 import { buildClothSystem } from './cloth';
+import { buildCharacterSystem, type CharacterMode } from './character-ik';
 import { buildSoundscape } from './audio';
 import { buildTour } from './tour';
 import { buildUi } from './ui';
@@ -169,6 +170,7 @@ const computeGpu = buildComputeGpu(renderer, scene, isWebGPU);
 const fluid3d = buildFluid3D(isWebGPU);
 const vsmPages = buildVirtualShadowMap();
 const cloth = buildClothSystem(scene, isWebGPU);
+const character = buildCharacterSystem(scene);
 world.notInMirror.push(computeGpu.swarmMesh);
 const forest = buildForest(renderer, world.wind, world.pbr);
 scene.add(forest.group);
@@ -289,9 +291,23 @@ renderer.domElement.addEventListener('pointermove', (e) => {
 });
 const endOrbit = (e: PointerEvent) => {
   if (!orbitDragging || e.pointerId !== orbitPointerId) return;
+  const wasClick = orbitMoved < 5;
   orbitDragging = false;
   orbitPointerId = -1;
   try { renderer.domElement.releasePointerCapture(e.pointerId); } catch { /* ignore */ }
+  // Direct click on the reactive IK character applies a localized physics impulse into ragdoll!
+  if (wasClick && character.activeMode !== 'off') {
+    const r = renderer.domElement.getBoundingClientRect();
+    pickNdc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
+    pickRay.setFromCamera(pickNdc, camera);
+    const hits = pickRay.intersectObjects(character.pickMeshes, true);
+    if (hits.length > 0) {
+      character.applyImpulse(pickRay.ray.direction, 8.8, hits[0].point);
+      s.characterMode = 'ragdoll';
+      ui.refresh();
+      save();
+    }
+  }
 };
 renderer.domElement.addEventListener('pointerup', endOrbit);
 renderer.domElement.addEventListener('pointercancel', endOrbit);
@@ -329,6 +345,7 @@ const tour = buildTour(
       save();
     }
   },
+  () => character.worldPos,
 );
 
 let post: Post | null = null;
@@ -738,6 +755,15 @@ function apply(key: string): void {
     case 'mud':
       mud.setEnabled(!!v);
       break;
+    case 'characterPush': {
+      if (s.characterMode === 'off') s.characterMode = 'reactive IK';
+      const pushDir = character.worldPos.clone().sub(camera.position);
+      pushDir.y = Math.max(0.18, pushDir.y * 0.25 + 0.28);
+      character.applyImpulse(pushDir, 9.2);
+      s.characterMode = 'ragdoll';
+      ui.refresh();
+      break;
+    }
     // Wind is read every frame (grass.update); the post chain's settings rebuild it (CHAIN_KEYS) or are read in
     // post.update.
   }
@@ -870,6 +896,24 @@ addEventListener('keydown', (e) => {
     const gx = -15.2 - controls.target.x, gz = 13.8 - controls.target.z;
     fluid3d.triggerGust(gx || 1, gz || 0.5, 7.5);
     cloth.triggerGust(0 - controls.target.x, 10.5 - controls.target.z, 22.0);
+    character.triggerGust(controls.target.x, controls.target.z, 16.0);
+    return;
+  }
+  if (k === 'f' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (e.shiftKey) {
+      s.characterMode = 'reactive IK';
+      character.standUp();
+      ui.refresh();
+      save();
+    } else {
+      if (s.characterMode === 'off') s.characterMode = 'reactive IK';
+      const pushDir = character.worldPos.clone().sub(camera.position);
+      pushDir.y = Math.max(0.18, pushDir.y * 0.25 + 0.28);
+      character.applyImpulse(pushDir, 9.2);
+      s.characterMode = 'ragdoll';
+      ui.refresh();
+      save();
+    }
     return;
   }
   if (k === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1241,6 +1285,11 @@ function frame(): void {
     hide: [grass.group, world.particles, world.gi.probeVis, computeGpu.swarmMesh],
   });
   cloth.update(renderer, camera, { dt, time, wind: effWind, enabled: !!s.clothSim });
+  character.update(camera, {
+    dt, time, wind: effWind,
+    mode: String(s.characterMode ?? 'reactive IK') as CharacterMode,
+    boatPos: world.boat.group.position,
+  });
   world.boat.updateWake(renderer);
   world.crestWater.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night);
   world.clouds.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night, {
@@ -1372,4 +1421,4 @@ try {
 renderer.setAnimationLoop(frame);
 
 // A handle for poking from the console.
-Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, wao, mud, forest, grass, tour, soundscape, computeGpu, backend: backendName, bench: runBenchmark, get post() { return post; }, get csm() { return csm; }, get diag() { return diag; } } });
+Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, wao, mud, forest, grass, tour, soundscape, computeGpu, character, backend: backendName, bench: runBenchmark, get post() { return post; }, get csm() { return csm; }, get diag() { return diag; } } });
