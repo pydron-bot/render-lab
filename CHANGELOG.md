@@ -4,6 +4,13 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.21.0 — 2026-12-11
+World & Visual Realism Polish Pass + Procedural Spatial Audio (`src/world-polish.ts`, `src/audio.ts`, `src/world.ts`, `src/ui.ts`, `src/main.ts`):
+- **Distant Snow-Capped Alpine Mountain Ring (`src/world-polish.ts`):** 28 faceted granite peaks encircling the far horizon (`540–730 m` radius, `118–233 m` tall) in `1` merged draw call, with dynamic elevation/slope snowlines responding to live **Snow cover** and catching golden-hour alpenglow.
+- **Lakeshore Reeds, Cattails & Alpine Meadow Wildflowers (`src/world-polish.ts`):** `420` swaying shoreline reed/cattail clusters + `520` multi-coloured alpine meadow wildflowers (buttercups, lupines, daisies, gentians) nodding in the live wind field (`2` instanced draw calls, hidden from mirrors/probes/volumetric shadows, wildflowers shed cleanly in Winter).
+- **Upgraded Sailboat Mast, Rigging & Billowing Canvas Sails (`src/world-polish.ts`):** attached cedar mast, boom, rudder, stays, and wind-billowing cream canvas mainsail + triangular jib (with shader wind flutter & warm backlit canvas translucency) directly to the buoyant lake boat (`2` merged draws).
+- **Procedural Spatial Web Audio Soundscape (`src/audio.ts`, `src/ui.ts`):** muted by default with a top-bar `🔇`/`🔊 Audio` toggle synthesizing real-time valley wind, spatial mountain stream rapids, lapping lake waves, crackling campfire embers, rain patter, and automatic `380 Hz` underwater acoustic muffling when submerged (`0` external audio downloads).
+
 ## 0.20.0 — 2026-12-11
 True WebGPU Compute Upgrades (`🧮` Track) & Mobile Version Badge (`src/compute-gpu.ts`, `src/ui.ts`, `src/post.ts`, `src/features.ts`, `src/main.ts`):
 - **Progressive WebGPU Compute Path-Tracer Reference (`src/compute-gpu.ts`):** real 3-bounce Monte Carlo GGX + Lambert path tracer running in a WebGPU compute shader (`512×288` = 147,456 threads/frame) writing to a 32-bit float `StorageBufferAttribute` progressive accumulator and `StorageTexture` output (with automatic ping-pong fragment fallback on WebGL 2). Ray-traces our exact PBR Material Chart & White Furnace Studio so you can compare ground-truth multi-scattering BRDFs in `split screen` or `full screen` (`Compute path-trace ref` / `Show → path trace reference`).

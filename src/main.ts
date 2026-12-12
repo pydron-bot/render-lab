@@ -19,6 +19,7 @@ import type { ClothBrdfMode, MultiScatterMode, SpecAaMode, SssMode } from './mat
 import type { GiMode } from './gi';
 import type { DrawStressMode, OitMode } from './perf-h';
 import { buildComputeGpu, type PathTraceMode } from './compute-gpu';
+import { buildSoundscape } from './audio';
 import { buildUi } from './ui';
 import { buildTouchControls } from './touch-controls';
 import { buildMud } from './mud';
@@ -265,7 +266,8 @@ world.clouds.addShadowsTo(grass.material);
 let waoBaked = false;
 const fxPanel = buildFxPanel(renderer, scene, camera);
 // The reflection probe leaves out the small and see-through things (as RDR2's does).
-const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask, world.gi.probeVis, world.batchH.stressGroup, computeGpu.swarmMesh]);
+const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask, world.gi.probeVis, world.batchH.stressGroup, world.polish.floraGroup, computeGpu.swarmMesh]);
+const soundscape = buildSoundscape();
 
 let post: Post | null = null;
 let scale = Number(s.renderScale);
@@ -302,7 +304,7 @@ function resize(fromWindow = false): void {
 
 function rebuildPost(): void {
   post?.dispose();
-  post = buildPost(renderer, scene, camera, s, [grass.group, world.gi.probeVis, world.batchH.stressGroup, computeGpu.swarmMesh], wao.fallback, world.clouds, {
+  post = buildPost(renderer, scene, camera, s, [grass.group, world.gi.probeVis, world.batchH.stressGroup, world.polish.floraGroup, computeGpu.swarmMesh], wao.fallback, world.clouds, {
     terrainShadow: world.terrainShadow,
     extraLights: world.extraLights,
     gi: world.gi,
@@ -690,7 +692,7 @@ const ui = buildUi(s, (key) => {
   resize();
   ui.refresh();
   save();
-}, () => openDiagnostics(), () => runBenchmark(), () => touchPad.toggle(), touchPad.isVisible());
+}, () => openDiagnostics(), () => runBenchmark(), () => touchPad.toggle(), touchPad.isVisible(), () => soundscape.toggle());
 ui.setBackend(backendName, backendWhy);
 if (urlPreset && PRESETS[urlPreset]) ui.setActivePreset(urlPreset);
 else if (phone && !localStorage.getItem(STORE)) ui.setActivePreset('Phone');
@@ -1037,6 +1039,26 @@ function frame(): void {
   });
 
   world.boat.step(dt, time, effWind);
+  world.polish.update({
+    time,
+    wind: s.windAnim ? effWind : 0,
+    snow: effSnow,
+    season,
+    sunDir: world.sunDir,
+    sunColor: world.sun.color,
+    night: world.night,
+    boatActive: s.boat !== 'off',
+  });
+  soundscape.update({
+    cameraPos: camera.position,
+    wind: effWind,
+    rain: effRain,
+    fireIntensity: world.campfire.fireIntensity,
+    campfireOn: !!s.campfireSmoke,
+    streamOn: !!s.stream,
+    underwater,
+    time,
+  });
   world.wind.update(dt, time, s.windAnim ? effWind : 0, camera, world.boat.motor);
   world.stream.update(time, effWind, world.sunDir, world.sun.color, world.night);
   mud.update(dt, effRain);

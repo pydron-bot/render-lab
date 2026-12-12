@@ -25,6 +25,7 @@ export function buildUi(
   onBenchmark?: () => void,
   onTouchPadToggle?: () => boolean,
   touchPadInitial = false,
+  onAudioToggle?: () => boolean,
 ): Ui {
   const style = document.createElement('style');
   style.textContent = `
@@ -40,6 +41,7 @@ export function buildUi(
     #td-stats { font: 11px/1.35 ui-monospace, monospace; background: #0008; border-radius: 6px; padding: 4px 8px; white-space: nowrap;
       min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     #td-touch-toggle { margin-left: auto; flex: none; }
+    #td-audio-toggle { flex: none; }
     #td-toggle { flex: none; }
     #td-stats { cursor: pointer; }
     #td-stats:not(.full) .td-tap { display: none; }
@@ -78,19 +80,20 @@ export function buildUi(
       #td-presets { order: 1; gap: 3px; }
       #td-presets .td-btn { padding: 5px 7px; }
       #td-touch-toggle { order: 2; margin-left: auto; }
+      #td-audio-toggle { order: 2; margin-left: 0; }
       #td-toggle { order: 2; margin-left: 0; }
       #td-backend { order: 3; }
       #td-stats { order: 4; font-size: 10px; flex: 0 1 auto; max-width: calc(100% - 120px); cursor: pointer; }
       #td-stats:not(.full) .td-more { display: none; }
       #td-stats.full { white-space: normal; }
-      #td-toggle .td-label, #td-touch-toggle .td-label { display: none; }
+      #td-toggle .td-label, #td-touch-toggle .td-label, #td-audio-toggle .td-label { display: none; }
     }
     /* Narrow portrait phones (360–440 px): keep all 5 presets + move-pad + settings cleanly on row 1. */
     @media (max-width: 440px) {
       #td-bar { gap: 4px; font-size: 11px; }
       #td-presets { gap: 2px; }
       #td-presets .td-btn { padding: 4px 5px; }
-      #td-touch-toggle, #td-toggle { padding: 4px 6px; }
+      #td-touch-toggle, #td-audio-toggle, #td-toggle { padding: 4px 5px; }
     }
     /* Portrait phones: the panel is a sheet over the bottom half. */
     @media (max-width: 760px) {
@@ -137,6 +140,19 @@ export function buildUi(
       tBtn.classList.toggle('on', shown);
     };
     bar.insertBefore(tBtn, toggle);
+  }
+  if (onAudioToggle) {
+    const aBtn = document.createElement('button');
+    aBtn.className = 'td-btn';
+    aBtn.id = 'td-audio-toggle';
+    aBtn.innerHTML = '🔇<span class="td-label"> Audio</span>';
+    aBtn.title = 'Toggle procedural spatial soundscape (wind, stream rapids, lake waves, campfire & rain)';
+    aBtn.onclick = () => {
+      const on = onAudioToggle();
+      aBtn.classList.toggle('on', on);
+      aBtn.innerHTML = `${on ? '🔊' : '🔇'}<span class="td-label"> Audio</span>`;
+    };
+    bar.insertBefore(aBtn, toggle);
   }
 
   const panel = document.createElement('div');
