@@ -27,13 +27,10 @@ export interface Probe {
 }
 
 export function buildProbe(world: World, hide: THREE.Object3D[]): Probe {
-  // Faces are drawn in full float: the sun's highlight in a near-mirror puddle is far past half-float's 65504 and
-  // would be infinite, which the prefilter smears into white glare and black NaN holes. Each face is then copied,
-  // clamped, into the half-float cube the prefilter reads (the main view has the same clamp in its post chain).
-  // Nearest filtering: the copy is texel-for-texel, and linear filtering of 32-bit float textures is an optional
-  // feature (WebGPU's float32-filterable, WebGL's OES_texture_float_linear) that some GPUs lack.
+  // Use HalfFloatType (rgba16float): universally renderable & filterable on Safari/iPadOS WebGPU (without
+  // float32-filterable) and WebGL 2 (without EXT_color_buffer_float), while clampMat still rejects Inf/NaN cleanly.
   const rawRT = new THREE.CubeRenderTarget(SIZE, {
-    type: THREE.FloatType, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
+    type: THREE.HalfFloatType, generateMipmaps: false, minFilter: THREE.NearestFilter, magFilter: THREE.NearestFilter,
   });
   rawRT.texture.name = 'probe: scene';
   const cubeRT = new THREE.CubeRenderTarget(SIZE, { type: THREE.HalfFloatType, generateMipmaps: false });

@@ -273,9 +273,9 @@ export function buildBatchH(scene: THREE.Scene): BatchHSystem {
   }
   setOitMode('weighted blended OIT');
 
-  // ---- H6: Decoupled 64×64 Particle Light Atlas (8×8 spatial plaza/lake light cells)
-  const atlasData = new Float32Array(ATLAS_SIZE * ATLAS_SIZE * 4);
-  const particleAtlasTex = new THREE.DataTexture(atlasData, ATLAS_SIZE, ATLAS_SIZE, THREE.RGBAFormat, THREE.FloatType);
+  // ---- H6: Decoupled 64×64 Particle Light Atlas (8×8 spatial plaza/lake light cells — HalfFloatType for Safari WebGPU/Metal compatibility)
+  const atlasData = new Uint16Array(ATLAS_SIZE * ATLAS_SIZE * 4);
+  const particleAtlasTex = new THREE.DataTexture(atlasData, ATLAS_SIZE, ATLAS_SIZE, THREE.RGBAFormat, THREE.HalfFloatType);
   particleAtlasTex.minFilter = THREE.NearestFilter;
   particleAtlasTex.magFilter = THREE.NearestFilter;
   particleAtlasTex.generateMipmaps = false;
@@ -351,10 +351,10 @@ export function buildBatchH(scene: THREE.Scene): BatchHSystem {
             const px = cx * ATLAS_CELL + tx;
             const py = cy * ATLAS_CELL + ty;
             const o = (py * ATLAS_SIZE + px) * 4;
-            atlasData[o] = r;
-            atlasData[o + 1] = g;
-            atlasData[o + 2] = b;
-            atlasData[o + 3] = 1.0;
+            atlasData[o] = THREE.DataUtils.toHalfFloat(Math.min(60000, r));
+            atlasData[o + 1] = THREE.DataUtils.toHalfFloat(Math.min(60000, g));
+            atlasData[o + 2] = THREE.DataUtils.toHalfFloat(Math.min(60000, b));
+            atlasData[o + 3] = THREE.DataUtils.toHalfFloat(1.0);
           }
         }
       }

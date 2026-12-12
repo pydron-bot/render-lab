@@ -4,6 +4,12 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.0.1 — 2026-12-11
+iPadOS / Safari WebGPU Black-Screen Fix & Crash-Proof Safe-Mode Recovery (`src/gi.ts`, `src/perf-h.ts`, `src/probe.ts`, `src/compute-gpu.ts`, `src/main.ts`, `index.html`):
+- **Eliminated all 32-bit `FloatType` (`rgba32float`) textures (`src/gi.ts`, `src/perf-h.ts`, `src/probe.ts`):** converted the Batch F SH probe grid (`gridTex`), Batch H particle light atlas (`particleAtlasTex`), and local reflection probe cube target (`rawRT`) from `FloatType` to universally filterable & renderable `HalfFloatType` (`rgba16float`). Safari/WebKit WebGPU on iPadOS does not enable `float32-filterable` by default, so binding `FloatType` textures under `DEFAULTS`/`Medium`/`High`/`Ultra` failed WebGPU bind-group validation and blacked out the screen (while iPhone 15 Pro escaped because `Phone` preset disabled GI & scene probes).
+- **Proper iPadOS detection & Retina VRAM cap (`src/main.ts`):** detects iPadOS in Desktop Website Mode (`MacIntel` + `maxTouchPoints > 1`), defaults fresh iPads to a tuned `Medium` preset (`renderScale: 0.85`, `computeSwarm: false`), caps iOS/iPadOS DPR to `1.5` to stay well inside WebKit's tab GPU memory limit, and disables `trackTimestamp` on iOS/iPadOS.
+- **Automatic WebGPU → WebGL 2 fallback & on-screen fatal diagnostics (`src/main.ts`, `src/compute-gpu.ts`, `index.html`):** automatically falls back to WebGL 2 if WebGPU `renderer.init()` fails, guards GPU compute dispatches against driver quirks, surfaces `device.lost`, `webglcontextlost`, or runtime errors with a 1-tap **Reload in Safe Mode (`?backend=webgl&preset=Phone&reset=1`)** recovery button instead of a silent black screen.
+
 ## 1.0.0 — 2026-12-11
 Render Lab 1.0 — Guided Camera Showcase Tour, Interactive Before/After Split-Screen Wipe, RDR2 G-Buffer & Per-Object Motion Blur (`src/tour.ts`, `src/world-polish.ts`, `src/post.ts`, `src/features.ts`, `src/main.ts`):
 - **Guided Camera Tour Bar (`src/tour.ts`):** sleek frosted-glass bottom pill strip with 10 curated camera destinations (`Plaza`, `Clouds`, `Sailboat`, `Underwater`, `Rapids`, `Character`, `GI Bounce`, `OIT Glass`, `Pavilion`, `PBR Chart`) that smoothly cubic-ease the camera and orbit target straight to each exhibit, plus an optional `▶ Tour` auto-tour mode.

@@ -278,7 +278,7 @@ export const evalInteriorVolumeTsl = Fn(([p]: [N]) => {
 // ---------------------------------------------------------------- Public GI System
 
 export interface GiSystem {
-  /** 64×12 RGBA FloatType DataTexture holding all 192 probes (SH0/SHx/SHy/SHz + Chebyshev moments + skyVis + variance). */
+  /** 64×12 RGBA HalfFloatType DataTexture holding all 192 probes (SH0/SHx/SHy/SHz + Chebyshev moments + skyVis + variance). */
   gridTex: THREE.DataTexture;
   /** F7 debug mesh: 192 instanced SH-shaded probe spheres (hidden unless view === 'GI probes' or 'probe variance'). */
   probeVis: THREE.InstancedMesh;
@@ -309,8 +309,9 @@ export interface GiSystem {
 }
 
 export function buildGiSystem(scene: THREE.Scene): GiSystem {
-  const data = new Float32Array(TEX_W * TEX_H * 4);
-  const gridTex = new THREE.DataTexture(data, TEX_W, TEX_H, THREE.RGBAFormat, THREE.FloatType);
+  // HalfFloatType (rgba16float) is universally filterable on WebGPU (including Safari/Metal without float32-filterable) and WebGL 2!
+  const data = new Uint16Array(TEX_W * TEX_H * 4);
+  const gridTex = new THREE.DataTexture(data, TEX_W, TEX_H, THREE.RGBAFormat, THREE.HalfFloatType);
   gridTex.minFilter = THREE.NearestFilter;
   gridTex.magFilter = THREE.NearestFilter;
   gridTex.generateMipmaps = false;
@@ -398,7 +399,10 @@ export function buildGiSystem(scene: THREE.Scene): GiSystem {
     const baseRow = iy * 4;
     const put = (row: number, r: number, g: number, b: number, a: number) => {
       const o = ((baseRow + row) * TEX_W + col) * 4;
-      data[o] = r; data[o + 1] = g; data[o + 2] = b; data[o + 3] = a;
+      data[o] = THREE.DataUtils.toHalfFloat(Math.max(-60000, Math.min(60000, r)));
+      data[o + 1] = THREE.DataUtils.toHalfFloat(Math.max(-60000, Math.min(60000, g)));
+      data[o + 2] = THREE.DataUtils.toHalfFloat(Math.max(-60000, Math.min(60000, b)));
+      data[o + 3] = THREE.DataUtils.toHalfFloat(Math.max(-60000, Math.min(60000, a)));
     };
     put(0, p.sh0[0], p.sh0[1], p.sh0[2], p.meanDist);
     put(1, p.shx[0], p.shx[1], p.shx[2], p.distVar);

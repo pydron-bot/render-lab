@@ -449,6 +449,7 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
   let samples = 0;
   let dispatchedThreads = 0;
   let lastCamHash = '';
+  let computeFailed = false;
   const tmpRight = new THREE.Vector3(), tmpUp = new THREE.Vector3(), tmpFwd = new THREE.Vector3();
 
   function resetPathTracer(): void {
@@ -479,17 +480,28 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
       uViewProj.value.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
 
       // 1. WebGPU Compute Swarm + Frustum Culler
-      const swarmActive = isWebGPU && opts.computeSwarm && !opts.whiteFurnace;
+      const swarmActive = isWebGPU && !computeFailed && opts.computeSwarm && !opts.whiteFurnace;
       swarmGroup.visible = swarmActive;
       if (swarmActive && swarmComputeNode) {
-        r.compute(swarmComputeNode);
-        dispatchedThreads += SWARM_COUNT;
+        try {
+          r.compute(swarmComputeNode);
+          dispatchedThreads += SWARM_COUNT;
+        } catch (e) {
+          console.warn('WebGPU compute swarm disabled on this GPU/browser:', e);
+          computeFailed = true;
+          swarmGroup.visible = false;
+        }
       }
 
       // 2. WebGPU Compute 192-probe SDF radiance pass
-      if (isWebGPU && probeComputeNode && opts.computeSwarm) {
-        r.compute(probeComputeNode);
-        dispatchedThreads += PROBE_COUNT;
+      if (isWebGPU && !computeFailed && probeComputeNode && opts.computeSwarm) {
+        try {
+          r.compute(probeComputeNode);
+          dispatchedThreads += PROBE_COUNT;
+        } catch (e) {
+          console.warn('WebGPU compute probe pass disabled on this GPU/browser:', e);
+          computeFailed = true;
+        }
       }
 
       // 3. Progressive Monte Carlo Path Tracer (only dispatches when path-trace comparison is active!)
@@ -520,9 +532,14 @@ export function buildComputeGpu(renderer: THREE.WebGPURenderer, scene: THREE.Sce
       samples++;
       uFrameIdx.value = samples;
 
-      if (isWebGPU && ptComputeNode) {
-        r.compute(ptComputeNode);
-        dispatchedThreads += PT_W * PT_H;
+      if (isWebGPU && !computeFailed && ptComputeNode) {
+        try {
+          r.compute(ptComputeNode);
+          dispatchedThreads += PT_W * PT_H;
+        } catch (e) {
+          console.warn('WebGPU compute path-tracer failed on this GPU/browser:', e);
+          computeFailed = true;
+        }
       } else if (ptRtA && ptRtB && ptFallbackMat) {
         // WebGL 2 fragment ping-pong fallback
         const srcRt = ptFlip === 0 ? ptRtA : ptRtB;

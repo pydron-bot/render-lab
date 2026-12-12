@@ -30,18 +30,31 @@ import { buildFxPanel } from './fxpanel';
 const STORE = 'techdemo.settings.v1';
 
 // ---- settings: saved ones, else a preset for the device
+const params = new URLSearchParams(location.search);
+if (params.get('reset') === '1') {
+  try { localStorage.removeItem(STORE); } catch { /* ignore */ }
+}
 const s: Settings = { ...DEFAULTS };
-const phone = matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 900;
+const isIPad = /iPad/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isIOS = /iPhone|iPod/.test(navigator.userAgent) || isIPad;
+const phone = !isIPad && matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 900;
 try {
   const saved = JSON.parse(localStorage.getItem(STORE) || 'null');
   if (saved) Object.assign(s, saved);
   else if (phone) Object.assign(s, PRESETS.Phone);
+  else if (isIPad) Object.assign(s, PRESETS.Medium, { renderScale: 0.85, computeSwarm: false });
 } catch {
   if (phone) Object.assign(s, PRESETS.Phone);
+  else if (isIPad) Object.assign(s, PRESETS.Medium, { renderScale: 0.85, computeSwarm: false });
 }
-const params = new URLSearchParams(location.search);
 const urlPreset = params.get('preset');
 if (urlPreset && PRESETS[urlPreset]) Object.assign(s, PRESETS[urlPreset]);
+
+const showFatal = (msg: string) => {
+  const fn = (window as unknown as { __tdShowFatal?: (m: string) => void }).__tdShowFatal;
+  if (fn) fn(msg);
+  else loading.textContent = msg;
+};
 
 // ---- renderer: WebGPU where the browser has it, else three's WebGL 2 backend of the same renderer.
 // ?backend=webgl forces the fallback, to compare the two on one machine.
@@ -71,14 +84,37 @@ if (!forceWebGL && 'gpu' in navigator) {
   } catch { /* fall back to default limits */ }
 }
 
-const renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance', forceWebGL, trackTimestamp: true, requiredLimits });
+let renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance', forceWebGL, trackTimestamp: !isIOS, requiredLimits });
 try {
   await renderer.init();
 } catch (e) {
-  loading.textContent = `Could not start the renderer: ${(e as Error).message ?? e}`;
-  throw e;
+  if (!forceWebGL) {
+    console.warn('WebGPU init failed; retrying automatically with WebGL 2 backend:', e);
+    try { renderer.dispose(); } catch { /* ignore */ }
+    renderer = new THREE.WebGPURenderer({ antialias: false, powerPreference: 'high-performance', forceWebGL: true, trackTimestamp: false });
+    try {
+      await renderer.init();
+    } catch (e2) {
+      showFatal(`Could not start WebGPU or WebGL 2 renderer:\n${(e2 as Error).message ?? e2}`);
+      throw e2;
+    }
+  } else {
+    showFatal(`Could not start WebGL 2 renderer:\n${(e as Error).message ?? e}`);
+    throw e;
+  }
 }
 const isWebGPU = !!(renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend;
+// Surface GPU device loss or WebGL context loss immediately instead of leaving a silent black screen
+if (isWebGPU) {
+  const dev = (renderer.backend as unknown as { device?: { lost?: Promise<{ reason?: string; message?: string }> } }).device;
+  dev?.lost?.then((info: { reason?: string; message?: string }) => {
+    if (info.reason !== 'destroyed') showFatal(`WebGPU device lost (${info.reason}): ${info.message || 'GPU memory/driver reset'}`);
+  });
+}
+renderer.domElement.addEventListener('webglcontextlost', (ev) => {
+  ev.preventDefault();
+  showFatal('WebGL 2 context lost (browser reclaimed GPU memory). Try Safe Mode below.');
+});
 // Track actual per-stage texture/sampler capacity so strict 16-unit mobile GPUs safely cap point-light shadows
 // instead of failing terrain/plaza pipeline creation under Ultra (`all lamps` + CSM).
 const stageBindingLimit = (() => {
@@ -291,7 +327,8 @@ let suppressPostRebuild = false;
 let resizeRebuildTimer = 0;
 
 function pixelRatio(): number {
-  return Math.min(devicePixelRatio, 2) * scale;
+  // Cap DPR at 1.5 on iOS/iPadOS so Retina tablets (2388×1668) stay well inside WebKit's GPU memory cap.
+  return Math.min(devicePixelRatio, isIOS ? 1.5 : 2) * scale;
 }
 
 function resize(fromWindow = false): void {
@@ -713,6 +750,7 @@ const ui = buildUi(s, (key) => {
 ui.setBackend(backendName, backendWhy);
 if (urlPreset && PRESETS[urlPreset]) ui.setActivePreset(urlPreset);
 else if (phone && !localStorage.getItem(STORE)) ui.setActivePreset('Phone');
+else if (isIPad && !localStorage.getItem(STORE)) ui.setActivePreset('Medium');
 
 /** Settings → Diagnostics, or ?diag in the URL: the per-pass timing card and the sweep (diagnostics.ts). */
 let diag: Diagnostics | null = null;
@@ -1175,7 +1213,13 @@ function frame(): void {
   scheduleShadows();
   // Shadow maps are drawn inside the scene pass, so 'main' includes them.
   gpu.begin('main');
-  post!.render();
+  try {
+    post!.render();
+  } catch (e) {
+    renderer.setAnimationLoop(null);
+    showFatal(`Render frame error (${backendName}):\n${(e as Error).stack ?? (e as Error).message ?? e}`);
+    return;
+  }
   gpu.end();
   // Reflections & top-down SSR fallback colour: recaptured when the sun has moved about a degree, or a setting changed.
   // Done after the frame so the shadow maps it drew are there for a probe to see.
