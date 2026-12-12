@@ -33,6 +33,7 @@ import { CLOUD_BASE, VolumetricCloudsNode, type CloudSystem } from './clouds';
 import { campfireSmokeMarch, FroxelFogNode, type FroxelUniforms, type TerrainShadowMap } from './froxels';
 import { TERRAIN_HALF, TERRAIN_SIZE } from './terrain-lod';
 import type { ExtraLights } from './lights-e';
+import { evalInteriorVolumeTsl, ScreenSpaceGiNode, type GiSystem } from './gi';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -80,7 +81,7 @@ export interface Post {
 }
 
 /** The settings that change which passes are in the chain (anything else is a uniform). */
-export const CHAIN_KEYS = ['aa', 'ao', 'ssr', 'ssrQuality', 'dof', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'sssMode', 'nightLook', 'motionBlur', 'grade', 'lens', 'view'];
+export const CHAIN_KEYS = ['aa', 'ao', 'giMode', 'ssr', 'ssrQuality', 'dof', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'sssMode', 'nightLook', 'motionBlur', 'grade', 'lens', 'view'];
 
 const GRADES: Record<string, { lift: number[]; gamma: number[]; gain: number[]; sat: number; contrast: number }> = {
   off: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 1, contrast: 1 },
@@ -435,6 +436,7 @@ class SurfaceSsrNode extends THREE.Node {
 export interface BatchEPostDeps {
   terrainShadow: TerrainShadowMap;
   extraLights: ExtraLights;
+  gi?: GiSystem;
 }
 
 export function buildPost(
@@ -444,21 +446,24 @@ export function buildPost(
 ): Post {
   // Show → shader features is an overlay panel, world occlusion / water cascades / clusters / LOD error / terrain VT & LOD /
   // energy loss / material complexity are drawn by the materials themselves, and history length replaces the finished image at the end.
-  const view = ['shader features', 'history length', 'world occlusion', 'water cascades', 'clusters', 'LOD error', 'terrain VT pages', 'terrain LOD', 'energy loss', 'material complexity'].includes(String(s.view)) ? 'final' : String(s.view);
+  const view = ['shader features', 'history length', 'world occlusion', 'GI probes', 'probe variance', 'water cascades', 'clusters', 'LOD error', 'terrain VT pages', 'terrain LOD', 'energy loss', 'material complexity'].includes(String(s.view)) ? 'final' : String(s.view);
   // Show → SSR hits / SSR steps: the refined trace's debug output, whatever the SSR settings.
   const ssrDebug: SSRDebug = view === 'SSR hits' ? 'hits' : view === 'SSR steps' ? 'steps' : 'off';
   const cloudCostView = view === 'cloud cost';
   const froxelSliceView = view === 'froxel slices';
   const lightCellView = view === 'lights per cell';
   const sssSamplesView = view === 'SSS samples';
+  const giSourceView = view === 'GI source';
+  const giVolumesView = view === 'GI volumes';
   const final = view === 'final';
   const taaOn = s.aa === 'TAA';
   const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
   const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
-  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !sssSamplesView) || view === 'AO only';
+  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !sssSamplesView && !giSourceView && !giVolumesView) || view === 'AO only';
+  const giOn = !!batchE?.gi && ((s.giMode !== 'off' && final) || giSourceView || giVolumesView);
   const motionOn = !!s.motionBlur && final;
   const extraLightsOn = !!batchE && ((s.festoonLights !== 'off' || !!s.areaLights) && final || lightCellView);
-  const needNormal = aoOn || ssrOn || view === 'normals' || extraLightsOn;
+  const needNormal = aoOn || ssrOn || giOn || view === 'normals' || extraLightsOn;
   const needVelocity = taaOn || motionOn;
   const volOn = !!s.volumetric && final;
   const volHistory = volOn && s.volQuality !== 'full res, every frame';
@@ -480,7 +485,7 @@ export function buildPost(
   // layer (sky, water, impostor cards, stars, dust, distant lights, flare), as v0.5.0's depth pre-pass did. In the
   // scene pass the dust motes and stars would write their depth and normals over what is behind them, and GTAO
   // turned every mote into a black block.
-  const needDepth = needNormal || final || cloudCostView || froxelSliceView || lightCellView || sssSamplesView || view === 'depth' || view === 'quad utilisation';
+  const needDepth = needNormal || final || cloudCostView || froxelSliceView || lightCellView || sssSamplesView || giSourceView || giVolumesView || view === 'depth' || view === 'quad utilisation';
   let prePass: ReturnType<typeof pass> | null = null;
   if (needDepth) {
     prePass = own(pass(scene, camera));
@@ -535,6 +540,7 @@ export function buildPost(
   const uSmokeOn = uniform(1), uSmokeMoment = uniform(1), uTerrainShOn = uniform(1), uPurkinje = uniform(0);
   const uFroxelLog = uniform(0.78), uFroxelPhase = uniform(1);
   const uSssMfp = uniform(0.65), uBustPos = uniform(new THREE.Vector3(-0.42, 1.72, -6.4));
+  const uProbeRefit = uniform(s.probeRefit === false ? 0 : 1);
   const vu: VolUniforms = { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos, sunDir: uSunDir, sunCol: uSunCol, density: uDensity, volMat: uVolMat, strength: uVolStrength };
   const fu: FroxelUniforms = {
     uProjInv, uCamWorld, uCamPos, uSunDir, uSunCol, uFogCol, uTime, uRain, uNight: uUnderNight, uSnow,
@@ -601,7 +607,30 @@ export function buildPost(
     aoNode.thickness.value = 1;
     aoNode.scale.value = 1.2;
     const aoValue = (own(new BilateralAoNode(aoNode.getTextureNode(), depthOf(), normal!, uProjInv, uCamWorld, uUnderWater)) as N).r;
-    color = view === 'AO only' ? vec4(vec3(aoValue), 1) : vec4(color.rgb.mul(aoValue), color.a);
+    if (view === 'AO only') {
+      color = vec4(vec3(aoValue), 1);
+    } else if (batchE?.gi) {
+      // F5: CoD WWII coloured multi-bounce interreflection AO A / (1 − ρ(1 − A)) + Uncharted 4 cone-intersection specular occlusion
+      const c = color;
+      const uAoMod = batchE.gi.uniforms.uAoModel;
+      const uSpecO = batchE.gi.uniforms.uSpecOcc;
+      color = Fn(() => {
+        const a = aoValue.toVar();
+        const c0 = c.rgb.toVar();
+        // Estimate diffuse reflectance ρ from local lit colour (capped so interreflection never amplifies energy)
+        const rho = clamp(c0.div(max(max(c0.r, max(c0.g, c0.b)), float(0.85))).mul(0.72), vec3(0.08), vec3(0.72));
+        const multiBounce = vec3(a).div(max(vec3(1.0).sub(rho.mul(float(1.0).sub(a))), vec3(0.28)));
+        const aoTint = mix(vec3(a), clamp(multiBounce, vec3(0.18), vec3(1.0)), uAoMod);
+        // Directional cone-intersection specular occlusion tightens grazing specular inside dark crevices
+        const specCone = clamp(pow(a, float(1.45)), 0.15, 1.0);
+        const luma = dot(c0, vec3(0.2126, 0.7152, 0.0722));
+        const hiSpec = smoothstep(0.65, 2.2, luma).mul(uSpecO);
+        const occ = mix(aoTint, vec3(specCone), hiSpec.mul(0.55));
+        return vec4(c0.mul(occ), c.a);
+      })();
+    } else {
+      color = vec4(color.rgb.mul(aoValue), color.a);
+    }
   }
   if (view === 'normals') color = vec4(normal!.rgb.mul(0.5).add(0.5), 1);
   // B5 debug: Show → quad utilisation visualizes 2×2 pixel quad depth/edge density (blue = efficient large surfaces,
@@ -674,6 +703,43 @@ export function buildPost(
       });
       if (lightCellView) return vec4(mix(c.rgb.mul(0.35), extra as N, 0.72) as N, 1.0);
       return select(isSky, c, vec4(c.rgb.add(extra.mul(float(1.0).sub(uUnderWater))), c.a));
+    })();
+  }
+
+  // ---- Batch F (F1–F8): Indirect Lighting — Half-res Screen-Space GI + 8×3×8 SH Probe Grid + Global SDF fallback + F6 Probe Refit
+  let giNode: ScreenSpaceGiNode | null = null;
+  if (giOn && batchE?.gi) {
+    const giSys = batchE.gi;
+    const giDebug = giSourceView ? 'source' : giVolumesView ? 'volumes' : 'off';
+    giNode = own(new ScreenSpaceGiNode(
+      giSys, sceneColor, depthOf(), normal!,
+      uProj, uProjInv, uViewMat, uCamWorld, uCamPos, uSkyCol, uSunDir, uSunCol, uTime, uUnderWater,
+      giDebug,
+    ));
+    const c = color;
+    const giOut = giNode as N;
+    color = giDebug !== 'off' ? vec4(giOut.rgb, 1.0) : Fn(() => {
+      const d0 = depthOf().r.toVar();
+      const isSky = d0.greaterThanEqual(0.9995);
+      const vp0 = getViewPosition(screenUV, select(isSky, float(0.9999), d0), uProjInv).toVar();
+      const wp0 = uCamWorld.mul(vec4(vp0, 1.0)).xyz.toVar();
+      const g = giOut.toVar();
+      const dry = float(1.0).sub(uUnderWater);
+      // Approximate local diffuse albedo for energy-balanced multi-bounce injection (warm cobbles, red knot, travertine)
+      const c0 = c.rgb.toVar();
+      const l0 = max(max(c0.r, max(c0.g, c0.b)), float(0.18));
+      const estAlb = clamp(c0.div(l0).mul(0.58), vec3(0.12), vec3(0.75));
+      // Fade GI gracefully past 85 m where far hills transition to atmospheric aerial perspective
+      const distFade = float(1.0).sub(smoothstep(55.0, 95.0, vp0.z.negate()));
+      const bounce = g.rgb.mul(estAlb).mul(0.46).mul(distFade).mul(dry);
+      // F6: Reflection probe irradiance re-fit under the colonnade / pavilion interior volumes (localIrr / plazaProbeIrr)
+      const localLuma = dot(g.rgb, vec3(0.2126, 0.7152, 0.0722));
+      const irrRatio = clamp(localLuma.div(max(giSys.uniforms.uPlazaIrr, float(0.08))), 0.42, 1.15);
+      const intMask = evalInteriorVolumeTsl(wp0).mul(uProbeRefit).mul(dry);
+      const refitMul = mix(float(1.0), irrRatio, intMask.mul(0.52));
+      // Combine F5 local hemispherical occlusion (g.a), F6 interior probe re-fit, and F1/F4 multi-bounce indirect radiance
+      const lit = c0.mul(mix(float(1.0), g.a, distFade.mul(dry).mul(0.45))).mul(refitMul).add(bounce);
+      return select(isSky, c, vec4(lit, c.a));
     })();
   }
 
@@ -1069,7 +1135,7 @@ export function buildPost(
   return {
     pipeline,
     scenePass,
-    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, clouds: cloudsNode, froxel: froxelNode, renderOutput, vec4, vec3, float }; },
+    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, gi: giNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, clouds: cloudsNode, froxel: froxelNode, renderOutput, vec4, vec3, float }; },
     update(f) {
       uProj.value.copy(camera.projectionMatrix);
       uViewMat.value.copy(camera.matrixWorldInverse);
@@ -1112,6 +1178,7 @@ export function buildPost(
       uPurkinje.value = f.nightLook === 'Purkinje' ? 1 : 0;
       if (f.sssMfp !== undefined) uSssMfp.value = f.sssMfp;
       if (f.bustWorldPos) uBustPos.value.copy(f.bustWorldPos);
+      uProbeRefit.value = s.probeRefit === false ? 0 : 1;
       if (volShadow) {
         // The air's shadow map: centred ~45 m ahead of the camera, where shafts are seen.
         camera.getWorldDirection(ahead);

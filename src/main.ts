@@ -16,6 +16,7 @@ import { CLOUD_PRESETS } from './clouds';
 import type { AtmosphereMode, RayleighSpace, WeatherMode } from './atmosphere';
 import type { FestoonMode } from './lights-e';
 import type { ClothBrdfMode, MultiScatterMode, SpecAaMode, SssMode } from './materials-g';
+import type { GiMode } from './gi';
 import { buildUi } from './ui';
 import { buildTouchControls } from './touch-controls';
 import { buildMud } from './mud';
@@ -260,7 +261,7 @@ world.clouds.addShadowsTo(grass.material);
 let waoBaked = false;
 const fxPanel = buildFxPanel(renderer, scene, camera);
 // The reflection probe leaves out the small and see-through things (as RDR2's does).
-const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask]);
+const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask, world.gi.probeVis]);
 
 let post: Post | null = null;
 let scale = Number(s.renderScale);
@@ -297,9 +298,10 @@ function resize(fromWindow = false): void {
 
 function rebuildPost(): void {
   post?.dispose();
-  post = buildPost(renderer, scene, camera, s, [grass.group], wao.fallback, world.clouds, {
+  post = buildPost(renderer, scene, camera, s, [grass.group, world.gi.probeVis], wao.fallback, world.clouds, {
     terrainShadow: world.terrainShadow,
     extraLights: world.extraLights,
+    gi: world.gi,
   });
 }
 
@@ -586,6 +588,21 @@ function apply(key: string): void {
       break;
     case 'worldAo':
       wao.uniforms.uWaoOn.value = v ? 1 : 0;
+      break;
+    case 'giMode':
+      world.gi.uniforms.uGiMode.value = v === 'off' ? 0 : v === 'sky visibility' ? 1 : v === 'probes only' ? 2 : 3;
+      break;
+    case 'giEncoding':
+      world.gi.uniforms.uGiEncoding.value = v === 'ambient cube' ? 1 : 0;
+      break;
+    case 'giLeak':
+      world.gi.uniforms.uGiLeak.value = v === 'trilinear only' ? 0 : 1;
+      break;
+    case 'aoModel':
+      world.gi.uniforms.uAoModel.value = v === 'classic' ? 0 : 1;
+      break;
+    case 'specOcc':
+      world.gi.uniforms.uSpecOcc.value = v === 'scalar' ? 0 : 1;
       break;
     case 'view':
       wao.uniforms.uWaoDebug.value = v === 'world occlusion' ? 1 : 0;
@@ -973,6 +990,20 @@ function frame(): void {
     sunCol: world.sun.color,
     night: world.night,
     windStrength: effWind,
+  });
+
+  // Batch F: Priority-relit 8×3×8 SH probe grid (F1–F3, F7, F8)
+  world.gi.update({
+    sunDir: world.sunDir,
+    sunColor: world.sun.color,
+    skyZenith: world.atmosphere.zenithColor,
+    skyHorizon: world.atmosphere.horizonColor,
+    night: world.night,
+    lampsOn: !!s.lamps,
+    fireIntensity: world.campfire.fireIntensity,
+    mode: (String(s.giMode ?? 'SSGI + probes') as GiMode),
+    frozen: !!s.giFrozen,
+    debugView: String(s.view),
   });
 
   world.boat.step(dt, time, effWind);

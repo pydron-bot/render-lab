@@ -193,7 +193,7 @@ Controls: coverage, type, wind, quality (steps, resolution, trace rate). Budget 
     - **Deformable snow:** the existing `mud.ts` stamp map applied to snow. Footprints, the boat at the shore and the wake stamp into a camera-centred top-down target, and the snow surface reads it with **POM that writes depth** (`gl_FragDepth`), so trees, shadows and the camera meet the deformed surface. **Show: deformation target**. [TLOU2]
     - **Weather scheduler:** a set of weather states per region, chosen by chance but constrained by time of day (no morning cumulus), lerped over 10–30 s, with an override for set pieces. The C1 cloud map, fog, wetness and wind all read the current state. [Nubis 2017]
 
-## Batch F: indirect lighting
+## Batch F: indirect lighting ✅ v0.17.0
 
 Render Lab has one probe for the whole world. The talks agree on what replaces it without ray tracing: a probe grid relit over frames, with screen-space rays in front of it.
 
