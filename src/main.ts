@@ -24,6 +24,7 @@ import { buildFluid3D } from './fluid3d';
 import { buildVirtualShadowMap } from './vsm-pages';
 import { buildClothSystem } from './cloth';
 import { buildCharacterSystem, type CharacterMode } from './character-ik';
+import { buildCarShowcase, type CarPaintMode } from './car-showcase';
 import { buildSoundscape } from './audio';
 import { buildTour } from './tour';
 import { buildUi } from './ui';
@@ -171,7 +172,8 @@ const fluid3d = buildFluid3D(isWebGPU);
 const vsmPages = buildVirtualShadowMap();
 const cloth = buildClothSystem(scene, isWebGPU);
 const character = buildCharacterSystem(scene);
-world.notInMirror.push(computeGpu.swarmMesh);
+const carShowcase = buildCarShowcase(scene);
+world.notInMirror.push(computeGpu.swarmMesh, carShowcase.galleryGroup, carShowcase.carGroup);
 const forest = buildForest(renderer, world.wind, world.pbr);
 scene.add(forest.group);
 const grass = buildGrass(world.wind, world.pbr);
@@ -1290,6 +1292,12 @@ function frame(): void {
     mode: String(s.characterMode ?? 'reactive IK') as CharacterMode,
     boatPos: world.boat.group.position,
   });
+  carShowcase.update({
+    time, sunDir: world.sunDir, sunColor: world.sun.color, night: world.night,
+    paintMode: String(s.carPaint ?? 'metamaterial flop') as CarPaintMode,
+    showGallery: !!s.textureGallery,
+    showCar: !!s.carExhibit,
+  });
   world.boat.updateWake(renderer);
   world.crestWater.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night);
   world.clouds.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night, {
@@ -1421,4 +1429,4 @@ try {
 renderer.setAnimationLoop(frame);
 
 // A handle for poking from the console.
-Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, wao, mud, forest, grass, tour, soundscape, computeGpu, character, backend: backendName, bench: runBenchmark, get post() { return post; }, get csm() { return csm; }, get diag() { return diag; } } });
+Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, wao, mud, forest, grass, tour, soundscape, computeGpu, character, carShowcase, backend: backendName, bench: runBenchmark, get post() { return post; }, get csm() { return csm; }, get diag() { return diag; } } });

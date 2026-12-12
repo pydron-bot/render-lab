@@ -858,6 +858,29 @@ export function buildWorld(preloadedPbr?: PbrLibrary, ktx2?: KTX2Loader | null):
   flare.addElement(new LensflareElement(ring, 130, 0.9, new THREE.Color(1, 0.8, 0.5)));
   flare.addElement(new LensflareElement(glowTex, 80, 1.0, new THREE.Color(0.5, 1, 0.7)));
   const flareAnchor = new THREE.Object3D();
+  const flareNdc = new THREE.Vector3();
+  const flareVp = new THREE.Vector4();
+  const origFlareBeforeRender = flare.onBeforeRender.bind(flare);
+  flare.onBeforeRender = (r, sc, cam, geo, mat, grp) => {
+    // Guard Three r186 LensflareMesh bug: it multiplies getViewport() by pixelRatio even when rendering into
+    // a sub-resolution RenderTarget (e.g. TAAU 0.9x), causing CopyTextureToTexture to exceed the RT width/height!
+    const rt = r.getRenderTarget();
+    if (rt) {
+      r.getViewport(flareVp);
+      flareVp.multiplyScalar(r.getPixelRatio()).floor();
+      flareNdc.setFromMatrixPosition(flare.matrixWorld).project(cam);
+      const px = flareVp.x + (flareNdc.x * 0.5 + 0.5) * flareVp.z - 8;
+      const pyBottom = flareVp.y + (flareNdc.y * 0.5 + 0.5) * flareVp.w - 8;
+      const pyTop = flareVp.y + (0.5 - flareNdc.y * 0.5) * flareVp.w - 8;
+      if (
+        flareNdc.z < -1 || flareNdc.z > 1 ||
+        px < 2 || px + 18 > rt.width ||
+        pyBottom < 2 || pyBottom + 18 > rt.height ||
+        pyTop < 2 || pyTop + 18 > rt.height
+      ) return;
+    }
+    origFlareBeforeRender(r, sc, cam, geo, mat, grp);
+  };
   flareAnchor.add(flare);
   flare.layers.set(NO_DEPTH);
   notInMirror.push(flare, lodLights, particles);
@@ -957,9 +980,13 @@ export function buildWorld(preloadedPbr?: PbrLibrary, ktx2?: KTX2Loader | null):
       // The knot turns; the bubble bobs.
       knot.rotation.y += dt * 0.3;
       bubbleMesh.position.y = PLAZA_TOP + 2.6 + Math.sin(time * 0.8) * 0.25;
-      // The flare's anchor: far along the sun's direction (hidden when submerged so dry-air flare ghosts never appear underwater).
+      // The flare's anchor: far along the sun's direction (hidden when submerged or within 10% of the viewport edge
+      // so Three's LensflareMesh 16x16 CopyTextureToTexture never touches outside the WebGPU texture bounds!).
       flareAnchor.position.copy(ctr).addScaledVector(sunDir, 3000);
-      flare.visible = el > -0.02 && w.night < 0.5 && ctr.y > WATER_Y - 0.05;
+      camera.updateMatrixWorld();
+      flareNdc.copy(flareAnchor.position).project(camera);
+      const flareInBounds = flareNdc.z >= -1 && flareNdc.z <= 1 && Math.abs(flareNdc.x) < 0.90 && Math.abs(flareNdc.y) < 0.90;
+      flare.visible = el > -0.02 && w.night < 0.5 && ctr.y > WATER_Y - 0.05 && flareInBounds;
     },
   };
   return w;

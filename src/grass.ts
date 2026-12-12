@@ -210,8 +210,14 @@ export function buildGrass(wind: WindField, pbr: PbrLibrary): Grass {
         if (r > REACH) continue;
         if (Math.abs(x) < PLAZA_HALF + 0.6 && Math.abs(z) < PLAZA_HALF + 0.6) continue;
         if (Math.abs(x - MUD.x) < MUD.half - 0.3 && Math.abs(z - MUD.z) < MUD.half - 0.3) continue;
-        // Skip under the B8 hero rock outcrop around (15, 22) as well as the lake & stream.
+        // Skip under the B8 hero rock outcrop around (15, 22), the v1.8.0 car exhibition pad, as well as the lake & stream.
         if (Math.hypot(x - 15, z - 22) < 4.8) continue;
+        {
+          const dxC = x - 16.8, dzC = z + 8.6;
+          const ca = Math.cos(-0.58), sa = Math.sin(-0.58);
+          const lxC = dxC * ca - dzC * sa, lzC = dxC * sa + dzC * ca;
+          if (Math.abs(lxC) < 3.25 && Math.abs(lzC) < 5.0) continue;
+        }
         const h = heightAt(x, z);
         if (h < -0.35 || Math.hypot(x - LAKE.x, (z - LAKE.z) * 0.8) < LAKE.r - 2) continue;
         if (x > 10 && x < 66 && z > -2 && z < 50) {

@@ -4,6 +4,15 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.8.0 — 2026-12-12
+Simple-Model Texturing Showcase & Metamaterial / Retroreflective Sports Car (`src/car-showcase.ts`, `src/grass.ts`, `src/main.ts`, `src/features.ts`, `src/tour.ts`):
+- **Simple-Model Texturing Gallery (`textureGallery`, 6 draw calls):** five clean geometric primitives on the south plaza terrace showcasing procedural PBR shading in TSL — triplanar 3D domain-warped Carrara marble (beveled cube), brushed anisotropic machined aluminum (cylinder), 2×2 twill woven carbon fiber with lacquer clearcoat (torus), curvature-worn oxidized verdigris copper (hex prism), and diamond-quilted stitched saddle leather (pillow dome).
+- **Metamaterial & Retroreflective Sports Coupe (`carExhibit`, 8 draw calls):** sculpted GT/rally coupe parked on a dedicated dark asphalt exhibition bay beside the south-east plaza combining:
+  - **Photonic Metamaterial Chameleon Paint (`carPaint`):** thin-film Bragg structural color flop (emerald-teal → cobalt → violet → copper-gold grazing) + 3D metallic micro-flake sparkle under clearcoat (selectable with `retro-rally white` and `liquid obsidian`).
+  - **True Optical Retroreflection:** custom TSL corner-cube / glass-microbead cat's-eye BRDF peaking sharply back toward the sun (`dot(V, L)^48`) and coaxial camera headlamp with diamond-prism micro-facets on the rally safety stripes, rear bumper reflectors, license plates, and bay corner road studs.
+  - **2×2 Twill Carbon-Fiber Aero Kit, Anisotropic Forged 5-Spoke Alloy Wheels, Polarized Dichroic Glass & LED DRL/Tail Lightbar.**
+- **Tour Stops:** added **`Tex Gallery`** and **`Meta Car`** stops to the bottom guided tour strip.
+
 ## 1.7.0 — 2026-12-12
 Intelligent Reactive Character Animation & Interactive Ragdoll Physics (`src/character-ik.ts`, `src/main.ts`, `src/features.ts`, `src/ui.ts`, `src/tour.ts`):
 - **Articulated 17-joint explorer (`src/character-ik.ts`):** patrolling humanoid figure on the northern plaza rendered in **5 draw calls total** (instanced limb capsules + instanced satin-titanium joints + sculpted ergonomic torso jacket + sculpted head/visor + dynamic AI status collar), enabled on `Medium`/`High`/`Ultra`.

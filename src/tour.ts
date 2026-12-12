@@ -55,6 +55,8 @@ export function buildTour(
       },
     },
     { id: 'fur',        label: 'Fur & Layers',    title: '2,200 Marschner fur strands, hair cards & Substrate layered bronze',        pos: [7.5, 2.25, -8.6],      target: [6.4, 1.45, -5.8] },
+    { id: 'textures',   label: 'Tex Gallery',     title: 'Simple-model PBR gallery — marble, brushed alloy, carbon, patina & leather', pos: [0.5, 2.25, -14.9],    target: [-0.3, 1.02, -10.1] },
+    { id: 'car',        label: 'Meta Car',        title: 'Metamaterial chameleon coupe, 3D flakes, carbon aero & retroreflection',     pos: [12.2, 2.0, -13.0],     target: [16.8, 0.82, -8.6] },
     { id: 'orrery',     label: 'Orrery',          title: 'Kinetic Brass Orrery — per-object motion vectors & bokeh DoF target',       pos: [7.0, 2.3, -10.5],      target: [9.4, 1.85, -7.8] },
     { id: 'furnace',    label: 'PBR Chart',       title: 'Multiscattering PBR chart, White Furnace row & Compute Path Tracer',        pos: [-7.0, 2.3, -5.8],      target: [-7.0, 1.0, -1.4] },
     { id: 'oit',        label: 'OIT Glass',       title: 'Overlapping Order-Independent Transparency stained-glass gallery',          pos: [-10.4, 2.2, 0.6],      target: [-13.8, 1.5, 4.2] },
