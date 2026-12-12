@@ -130,6 +130,8 @@ export interface BatchGSystem {
   uSpecAa: N & { value: number };
   /** White furnace sky dome (visible only when White furnace test is ON). */
   furnaceDome: THREE.Mesh;
+  /** Thin micro-geometry (fur strands, hair cards, night eye-shine) excluded from normals pre-pass. */
+  prePassSkip: THREE.Object3D[];
   update(opts: BatchGState & { time: number; sunDir: THREE.Vector3; sunCol: THREE.Color; night: number; windStrength: number }): void;
   dispose(): void;
 }
@@ -757,6 +759,7 @@ export function buildBatchG(
     bustWorldPos,
     uSpecAa,
     furnaceDome,
+    prePassSkip: [furMesh, cardMesh, eyeShineGroup],
     update(opts) {
       uMsMode.value = opts.multiScatter === 'HDRP' ? 1 : opts.multiScatter === 'WWII' ? 2 : 0;
       uFurnace.value = opts.whiteFurnace ? 1 : 0;

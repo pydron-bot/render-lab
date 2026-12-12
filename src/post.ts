@@ -441,12 +441,22 @@ class SurfaceSsrNode extends THREE.Node {
   }
 }
 
+export interface PrePassCullConfig {
+  /** Thin/emissive micro-geometry always skipped in pre-pass (reeds, wildflowers, festoon bulbs, fur strands). */
+  skip: THREE.Object3D[];
+  /** Mid/small exhibits skipped in normals pre-pass once beyond their screen-space AO/SSR/SSGI distance. */
+  distCull: { obj: THREE.Object3D; anchor: THREE.Vector3; maxDist: number }[];
+  /** Per-chunk grass distance culler (skips far grass chunks backed by terrain in pre-pass). */
+  grassCull?: (camPos: THREE.Vector3, maxDist: number) => () => void;
+}
+
 export interface BatchEPostDeps {
   terrainShadow: TerrainShadowMap;
   extraLights: ExtraLights;
   gi?: GiSystem;
   batchH?: BatchHSystem;
   computeGpu?: ComputeGpuSystem;
+  prePassCull?: PrePassCullConfig;
 }
 
 export function buildPost(
@@ -524,9 +534,37 @@ export function buildPost(
     // shadow maps once per frame for each camera: every shadow was drawn twice. It only writes normals/depth, so it
     // holds them all while it draws.
     const draw = prePass.updateBefore.bind(prePass);
+    const cull = view !== 'depth' ? batchE?.prePassCull : undefined;
+    const savedSkip: boolean[] = cull ? new Array(cull.skip.length) : [];
+    const savedDist: boolean[] = cull ? new Array(cull.distCull.length) : [];
+    const grassPreDist = dofMode !== 'off' ? 24 : 18;
     prePass.updateBefore = (frame: THREE.NodeFrame) => {
       const restore = holdShadows(scene);
-      try { return draw(frame); } finally { restore(); }
+      let restoreGrass: (() => void) | null = null;
+      if (cull) {
+        const cp = camera.position;
+        for (let i = 0; i < cull.skip.length; i++) {
+          const o = cull.skip[i];
+          savedSkip[i] = o.visible;
+          o.visible = false;
+        }
+        for (let i = 0; i < cull.distCull.length; i++) {
+          const d = cull.distCull[i];
+          savedDist[i] = d.obj.visible;
+          if (d.obj.visible && cp.distanceToSquared(d.anchor) > d.maxDist * d.maxDist) d.obj.visible = false;
+        }
+        if (cull.grassCull) restoreGrass = cull.grassCull(cp, grassPreDist);
+      }
+      try {
+        return draw(frame);
+      } finally {
+        restoreGrass?.();
+        if (cull) {
+          for (let i = 0; i < cull.distCull.length; i++) cull.distCull[i].obj.visible = savedDist[i];
+          for (let i = 0; i < cull.skip.length; i++) cull.skip[i].visible = savedSkip[i];
+        }
+        restore();
+      }
     };
     // Exclude NO_DEPTH and TRANSMISSIVE (stream water, glass sphere, soap bubble) and render opaque geometry only:
     // drawing transmissive/transparent meshes in the pre-pass triggered full-screen framebuffer copies of normalView

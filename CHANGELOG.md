@@ -4,6 +4,10 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.1.0 — 2026-12-11
+Distance-Culled `normals pre-pass` Optimization (`src/post.ts`, `src/grass.ts`, `src/materials-g.ts`, `src/main.ts`):
+- **Pre-pass micro-geometry & far-chunk culling (`src/post.ts`, `src/grass.ts`, `src/materials-g.ts`, `src/main.ts`):** added a zero-allocation `prePassCull` pass inside `prePass.updateBefore` that skips thin/emissive micro-geometry (wildflowers, lakeside reeds, festoon cables/bulbs, 2,200 instanced fur strands, hair cards, night eye-shine, compute swarm), distance-culls grass chunks beyond `18 m` (`24 m` when DoF is active — terrain right beneath provides smooth normals & depth), and distance-culls small plaza/boat exhibits once beyond screen-space AO/SSR/SSGI fade range (`45–65 m`), while leaving `Show → depth` and all shadow/scene passes untouched.
+
 ## 1.0.5 — 2026-12-11
 Photorealistic Laser-Scanned Character Head, Organic Conifer Bough Trees & Mobile Touch Layout Polish (`src/materials-g.ts`, `src/post.ts`, `src/trees.ts`, `src/impostor.ts`, `src/touch-controls.ts`, `public/models/`):
 - **Real 3D Laser-Scanned Human Portrait Bust (`src/materials-g.ts`, `public/models/LeePerrySmith.glb`):** replaced the procedural Character Corner head with the 17.7k-triangle **Lee Perry-Smith / Infinite-Realities** laser-scanned human bust (CC-BY 3.0, via three.js examples) complete with real photographic skin albedo & micro-pore tangent normal maps on a turned dark-bronze socle, paired with a macro anatomical **Eye Study** stand showcasing iris stroma fibers, moving limbus, iris caustics, and tear-film clearcoat.

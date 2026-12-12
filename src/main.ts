@@ -355,6 +355,26 @@ function resize(fromWindow = false): void {
   }
 }
 
+const prePassAnchorPlaza = new THREE.Vector3(0, PLAZA_TOP, 0);
+const prePassAnchorMud = new THREE.Vector3(-19.5, 0.2, 0);
+const prePassCullConfig = {
+  skip: [
+    world.polish.floraGroup,
+    world.extraLights.group,
+    ...world.batchG.prePassSkip,
+    world.gi.probeVis,
+    computeGpu.swarmMesh,
+  ],
+  distCull: [
+    { obj: world.batchG.group, anchor: prePassAnchorPlaza, maxDist: 48 },
+    { obj: world.polish.orrery, anchor: prePassAnchorPlaza, maxDist: 48 },
+    { obj: world.batchH.group, anchor: prePassAnchorPlaza, maxDist: 55 },
+    { obj: mud.wheel, anchor: prePassAnchorMud, maxDist: 45 },
+    { obj: world.boat.group, anchor: world.boat.group.position, maxDist: 65 },
+  ],
+  grassCull: (camPos: THREE.Vector3, maxDist: number) => grass.prePassCull(camPos, maxDist),
+};
+
 function rebuildPost(): void {
   post?.dispose();
   post = buildPost(renderer, scene, camera, s, [grass.group, world.gi.probeVis, world.batchG.group, world.batchH.group, world.extraLights.group, world.polish.floraGroup, world.polish.orrery, computeGpu.swarmMesh], wao.fallback, world.clouds, {
@@ -363,6 +383,7 @@ function rebuildPost(): void {
     gi: world.gi,
     batchH: world.batchH,
     computeGpu,
+    prePassCull: prePassCullConfig,
   });
 }
 

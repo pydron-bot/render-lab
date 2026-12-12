@@ -99,6 +99,8 @@ export interface Grass {
   group: THREE.Group;
   material: THREE.MeshLambertNodeMaterial;
   update(camera: THREE.Camera, o: GrassOptions): void;
+  /** Temporarily hide far grass chunks (> maxDist from camera) during normals/depth pre-pass; returns restore callback. */
+  prePassCull(camPos: THREE.Vector3, maxDist: number): () => void;
   total(): number;
 }
 
@@ -245,10 +247,28 @@ export function buildGrass(wind: WindField, pbr: PbrLibrary): Grass {
     }
   }
 
+  const savedVis: boolean[] = new Array(chunks.length);
+  const restoreVis = () => {
+    for (let i = 0; i < chunks.length; i++) chunks[i].mesh.visible = savedVis[i];
+  };
+
   return {
     group,
     material,
     total: () => chunks.reduce((a, c) => a + (c.mesh.visible ? c.mesh.count : 0), 0),
+    prePassCull(camPos, maxDist) {
+      const r2 = maxDist > 0 ? (maxDist + CHUNK * 0.72) ** 2 : -1;
+      for (let i = 0; i < chunks.length; i++) {
+        const c = chunks[i];
+        savedVis[i] = c.mesh.visible;
+        if (c.mesh.visible) {
+          const dx = c.centre.x - camPos.x;
+          const dz = c.centre.z - camPos.z;
+          if (r2 < 0 || dx * dx + dz * dz > r2) c.mesh.visible = false;
+        }
+      }
+      return restoreVis;
+    },
     update(camera, o) {
       uWindOn.value = o.wind ? 1 : 0;
       uDistLodOn.value = o.distanceLod ? 1 : 0;
