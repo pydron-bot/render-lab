@@ -4,6 +4,7 @@ Index of Render Lab's feature plans. Each plan lists its source, what is done (w
 
 | Plan | Source | Status |
 | --- | --- | --- |
+| [Knowledge Base](kb/README.md) | Reusable engineering playbooks for future games (all 51 modules) | ✅ Complete (v1.0.5) — 8 domain playbooks covering WebGPU/TSL traps, water, terrain/foliage, sky/clouds, lighting/GI, materials/characters, post/AA & profiling/QA |
 | [RDR2](RDR2.md) | Red Dead Redemption 2 frame study | ✅ Complete (v0.3.0–v1.0.0) — Batches 1–2 + G-buffer views, per-object motion vectors & OIT glass all shipped |
 | [WebGPU](WEBGPU.md) | Port to `WebGPURenderer` + TSL (WebGL 2 fallback built in) | ✅ Done (v0.6.0) — all 5 stages shipped, legacy GLSL removed, benchmark mode & perf pass included |
 | [Retrospective](RETROSPECTIVE.md) | Post-Batch-G comprehensive audit & lessons learned | ✅ Updated (v0.15.3) — what went right, what went wrong & hardened engineering best practices |
