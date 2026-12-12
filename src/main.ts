@@ -20,6 +20,7 @@ import type { ClothBrdfMode, MultiScatterMode, SpecAaMode, SssMode } from './mat
 import type { GiMode } from './gi';
 import type { DrawStressMode, OitMode } from './perf-h';
 import { buildComputeGpu, type PathTraceMode } from './compute-gpu';
+import { buildFluid3D } from './fluid3d';
 import { buildSoundscape } from './audio';
 import { buildTour } from './tour';
 import { buildUi } from './ui';
@@ -163,6 +164,7 @@ const { pbr: preloadedPbr, ktx2: ktx2Loader } = await buildPbrLibraryAsync(rende
 const world = buildWorld(preloadedPbr, ktx2Loader);
 const scene = world.scene;
 const computeGpu = buildComputeGpu(renderer, scene, isWebGPU);
+const fluid3d = buildFluid3D(isWebGPU);
 world.notInMirror.push(computeGpu.swarmMesh);
 const forest = buildForest(renderer, world.wind, world.pbr);
 scene.add(forest.group);
@@ -395,6 +397,7 @@ function rebuildPost(): void {
     gi: world.gi,
     batchH: world.batchH,
     computeGpu,
+    fluid3d,
     prePassCull: prePassCullConfig,
   });
 }
@@ -855,7 +858,12 @@ addEventListener('keydown', (e) => {
   const tag = (e.target as HTMLElement | null)?.tagName;
   if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
   const k = e.key.toLowerCase();
-  if (k === 'g') { world.wind.triggerGust(controls.target.x, controls.target.z); return; }
+  if (k === 'g') {
+    world.wind.triggerGust(controls.target.x, controls.target.z);
+    const gx = -15.2 - controls.target.x, gz = 13.8 - controls.target.z;
+    fluid3d.triggerGust(gx || 1, gz || 0.5, 7.5);
+    return;
+  }
   if (k === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
     resetCamera();
     return;
@@ -1213,6 +1221,10 @@ function frame(): void {
     ptMode: (String(s.pathTraceRef ?? 'off') as PathTraceMode),
     ptView: s.view === 'path trace reference',
     computeSwarm: !!s.computeSwarm,
+  });
+  fluid3d.update(renderer, {
+    dt, time, wind: effWind, fireIntensity: world.campfire.fireIntensity,
+    enabled: (!!s.campfireSmoke && !!s.fluidSmoke) || s.view === 'fluid velocity',
   });
   world.boat.updateWake(renderer);
   world.crestWater.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night);

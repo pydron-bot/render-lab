@@ -4,6 +4,11 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.3.0 — 2026-12-11
+3D Compute Fluid Wind & Vorticity Smoke (Stam Navier-Stokes) (`src/fluid3d.ts`, `src/froxels.ts`, `src/post.ts`, `src/main.ts`, `src/features.ts`):
+- **WebGPU Compute 3D Stam Eulerian Fluid Solver (`src/fluid3d.ts`):** added a live `24×28×24` (`16,128`-voxel) 3D Navier-Stokes fluid volume around the lakeside campfire (`3D compute fluid smoke`, default on `High` & `Ultra`) running 4 GPU compute kernels per frame (`Fn().compute(16128)`): semi-Lagrangian back-trace advection, thermal buoyancy, 3D curl vorticity confinement, divergence + 4-iteration Jacobi pressure projection, and packing into a `192×84` `StorageTexture` slice atlas for 2-tap hardware-trilinear ray marching (automatic CPU solver fallback on WebGL 2 & iOS).
+- **Interactive Gust Vortex Injection & `Show → fluid velocity` (`src/froxels.ts`, `src/post.ts`, `src/main.ts`):** pressing `G` blasts a directional 3D velocity impulse through the fluid volume so the smoke column shears and curls into swirling eddies; `Show → fluid velocity` visualizes the live 3D velocity and buoyancy field directly in world space.
+
 ## 1.2.0 — 2026-12-11
 ReSTIR DI Spatiotemporal Reservoir Resampling (`src/lights-e.ts`, `src/post.ts`, `src/features.ts`):
 - **`RestirDiNode` (`src/lights-e.ts`, `src/post.ts`):** implemented Bitterli et al. (SIGGRAPH 2020) **ReSTIR DI** for the 96-bulb plaza festoon array (`Festoon lights → ReSTIR DI`, default on `Ultra`):

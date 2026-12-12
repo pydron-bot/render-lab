@@ -39,6 +39,7 @@ import {
   applyColourSpaceAndWb, buildTaaRejectionView, CinematicDofNode, Fsr1Node, kelvinWhiteBalanceGain, LocalTonemapNode, TaauNode,
 } from './camera-i';
 import type { ComputeGpuSystem } from './compute-gpu';
+import type { Fluid3DSystem } from './fluid3d';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -478,6 +479,7 @@ export interface BatchEPostDeps {
   gi?: GiSystem;
   batchH?: BatchHSystem;
   computeGpu?: ComputeGpuSystem;
+  fluid3d?: Fluid3DSystem;
   prePassCull?: PrePassCullConfig;
 }
 
@@ -495,6 +497,7 @@ export function buildPost(
   const froxelSliceView = view === 'froxel slices';
   const lightCellView = view === 'lights per cell';
   const restirDebugView = view === 'ReSTIR reservoirs';
+  const fluidVelocityView = view === 'fluid velocity';
   const sssSamplesView = view === 'SSS samples';
   const giSourceView = view === 'GI source';
   const giVolumesView = view === 'GI volumes';
@@ -519,7 +522,7 @@ export function buildPost(
   const taaOn = s.aa === 'TAA' && !taauOn;
   const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
   const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
-  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !restirDebugView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView && !cocTilesView && !baseDetailView && !upscaleAnalysisView && !taaRejectionView && !albedoView && !roughView && !velView) || view === 'AO only';
+  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !restirDebugView && !fluidVelocityView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView && !cocTilesView && !baseDetailView && !upscaleAnalysisView && !taaRejectionView && !albedoView && !roughView && !velView) || view === 'AO only';
   const giOn = !!batchE?.gi && ((s.giMode !== 'off' && final) || giSourceView || giVolumesView);
   const vrsOn = !!batchE?.batchH && ((!!s.softwareVrs && final) || vrsRateView);
   const motionOn = !!s.motionBlur && final;
@@ -549,7 +552,7 @@ export function buildPost(
   // layer (sky, water, impostor cards, stars, dust, distant lights, flare), as v0.5.0's depth pre-pass did. In the
   // scene pass the dust motes and stars would write their depth and normals over what is behind them, and GTAO
   // turned every mote into a black block.
-  const needDepth = needNormal || final || cloudCostView || froxelSliceView || lightCellView || sssSamplesView || giSourceView || giVolumesView || vrsRateView || tileShaderView || hwSwRasterView || cocTilesView || taaRejectionView || view === 'depth' || view === 'quad utilisation';
+  const needDepth = needNormal || final || cloudCostView || froxelSliceView || lightCellView || fluidVelocityView || sssSamplesView || giSourceView || giVolumesView || vrsRateView || tileShaderView || hwSwRasterView || cocTilesView || taaRejectionView || view === 'depth' || view === 'quad utilisation';
   // H2: Mobile / iGPU bandwidth pass — when normals/SSR/GI/MSAA are all off and mobileBandwidth is enabled,
   // drop the redundant depth pre-pass and read `scenePass.getTextureNode('depth')` directly (~35% fewer draws!).
   const skipPrePass = !!s.mobileBandwidth && !needNormal && s.aa !== 'MSAA 4×' && dofMode !== 'three.js' && view !== 'depth';
@@ -1051,9 +1054,10 @@ export function buildPost(
     })();
   }
 
-  // ---- E3 + E4: Lakeside campfire volumetric smoke plume (tight AABB march, Moment vs Beer self-shadowing)
-  if (final) {
+  // ---- E3 + E4 + v1.3.0: Lakeside campfire volumetric smoke plume (3D Stam Compute Fluid or analytic, Moment vs Beer)
+  if (final || fluidVelocityView) {
     const c = color;
+    const f3d = batchE?.fluid3d ?? null;
     color = Fn(() => {
       const d = depthOf().r.toVar();
       const isSky = d.greaterThanEqual(0.9995);
@@ -1065,10 +1069,15 @@ export function buildPost(
       const sceneDist = select(isSky, float(2000.0), rawDist);
       const sm = campfireSmokeMarch({
         camPos: uCamPos, dir, sceneDist, sunDir: uSunDir, sunCol: uSunCol, skyCol: uSkyCol,
-        time: uTime, wind: uWind, enabled: uSmokeOn.mul(float(1.0).sub(uUnderWater)),
+        time: uTime, wind: uWind,
+        enabled: fluidVelocityView ? float(1.0) : uSmokeOn.mul(float(1.0).sub(uUnderWater)),
         momentShadow: uSmokeMoment, fireIntensity: uFireIntensity, screenUv: screenUV,
+        fluidAtlas: f3d?.atlasTex ?? null,
+        fluidEnabled: f3d ? (fluidVelocityView ? float(1.0) : f3d.uEnabled) : float(0.0),
+        fluidDebug: fluidVelocityView,
       }).toVar();
-      return vec4(c.rgb.mul(sm.a).add(sm.rgb), c.a);
+      const baseRgb = fluidVelocityView ? c.rgb.mul(0.28) : c.rgb;
+      return vec4(baseRgb.mul(sm.a).add(sm.rgb), c.a);
     })();
   }
 

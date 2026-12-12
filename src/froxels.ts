@@ -17,6 +17,7 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { fxNoise } from './shaderfx';
 import { heightAt, LAKE, NO_DEPTH } from './world';
 import { TERRAIN_HALF, TERRAIN_SIZE, type TerrainMaps } from './terrain-lod';
+import { FLUID_MAX_OFF, FLUID_MIN_OFF, FLUID_SIZE, sampleFluid3D } from './fluid3d';
 import type { CloudSystem } from './clouds';
 
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -395,16 +396,23 @@ export function campfireSmokeMarch(params: {
   momentShadow: N;
   fireIntensity: N;
   screenUv: N;
+  fluidAtlas?: THREE.Texture | null;
+  fluidEnabled?: N;
+  fluidDebug?: boolean;
 }): N {
-  const { camPos, dir, sceneDist, sunDir, sunCol, skyCol, time, wind, enabled, momentShadow, fireIntensity, screenUv } = params;
+  const {
+    camPos, dir, sceneDist, sunDir, sunCol, skyCol, time, wind, enabled, momentShadow, fireIntensity, screenUv,
+    fluidAtlas, fluidEnabled, fluidDebug,
+  } = params;
   return Fn(() => {
     const outCol = vec3(0.0).toVar();
     const outTrans = float(1.0).toVar();
 
     If(enabled.greaterThan(0.5), () => {
-      // Plume AABB around CAMPFIRE_POS, widened slightly downwind
-      const bMin = vec3(CAMPFIRE_POS.x - 4.5, CAMPFIRE_POS.y - 0.2, CAMPFIRE_POS.z - 4.5);
-      const bMax = vec3(CAMPFIRE_POS.x + 6.5, CAMPFIRE_POS.y + 13.5, CAMPFIRE_POS.z + 6.5);
+      // Plume AABB around CAMPFIRE_POS, widened slightly downwind (matches Fluid3D 24×28×24 volume)
+      const bMin = vec3(CAMPFIRE_POS.x + FLUID_MIN_OFF.x, CAMPFIRE_POS.y + FLUID_MIN_OFF.y, CAMPFIRE_POS.z + FLUID_MIN_OFF.z);
+      const bMax = vec3(CAMPFIRE_POS.x + FLUID_MAX_OFF.x, CAMPFIRE_POS.y + FLUID_MAX_OFF.y, CAMPFIRE_POS.z + FLUID_MAX_OFF.z);
+      const invBox = vec3(1.0 / FLUID_SIZE.x, 1.0 / FLUID_SIZE.y, 1.0 / FLUID_SIZE.z);
       const invD = vec3(1.0).div(select(abs(dir).lessThan(1e-5), vec3(1e-5), dir));
       const t0 = bMin.sub(camPos).mul(invD);
       const t1 = bMax.sub(camPos).mul(invD);
@@ -415,7 +423,7 @@ export function campfireSmokeMarch(params: {
 
       If(tExit.greaterThan(tEnter), () => {
         const span = tExit.sub(tEnter).toVar();
-        const steps = 14;
+        const steps = fluidAtlas ? 16 : 14;
         const stepLen = span.div(steps).toVar();
         // IGN jitter hides step slicing cleanly
         const px = screenUv.mul(vec2(1280.0, 720.0)).add(fract(time.mul(13.7)).mul(5.588238));
@@ -430,50 +438,95 @@ export function campfireSmokeMarch(params: {
             const wp = camPos.add(dir.mul(t)).toVar();
             const rel = wp.sub(baseOrigin).toVar();
             const h = rel.y.toVar();
-            If(h.greaterThan(0.0).and(h.lessThan(13.0)), () => {
-              const hNorm = clamp(h.div(12.5), 0.0, 1.0).toVar();
-              // Wind bends the smoke plume horizontally as it rises
-              const centerXZ = windDrift.mul(h.mul(h).mul(0.055).add(h.mul(0.16)));
-              const rHoriz = length(rel.xz.sub(centerXZ)).toVar();
-              const plumeRad = float(0.42).add(hNorm.mul(2.35)).toVar();
+            If(h.greaterThan(0.0).and(h.lessThan(13.6)), () => {
+              const dens = float(0.0).toVar();
+              const flameMask = float(0.0).toVar();
+              const velVis = vec3(0.0).toVar();
+              const centerXZ = windDrift.mul(h.mul(h).mul(0.055).add(h.mul(0.16))).toVar();
 
-              // Rising animated 3D billow erosion (two octaves of scrolling noise)
-              const p1 = wp.xz.sub(centerXZ).mul(0.55).add(vec2(h.mul(0.28).sub(time.mul(0.65)), time.mul(0.22)));
-              const p2 = wp.xz.sub(centerXZ).mul(1.25).add(vec2(time.mul(-0.4), h.mul(0.62).sub(time.mul(1.35))));
-              const billow = fxNoise(p1).mul(0.65).add(fxNoise(p2).mul(0.35)).toVar();
+              const runAnalytic = () => {
+                const hNorm = clamp(h.div(12.5), 0.0, 1.0);
+                const rHoriz = length(rel.xz.sub(centerXZ)).toVar();
+                const plumeRad = float(0.42).add(hNorm.mul(2.35)).toVar();
+                const p1 = wp.xz.sub(centerXZ).mul(0.55).add(vec2(h.mul(0.28).sub(time.mul(0.65)), time.mul(0.22)));
+                const p2 = wp.xz.sub(centerXZ).mul(1.25).add(vec2(time.mul(-0.4), h.mul(0.62).sub(time.mul(1.35))));
+                const billow = fxNoise(p1).mul(0.65).add(fxNoise(p2).mul(0.35)).toVar();
+                const radial = float(1.0).sub(smoothstep(plumeRad.mul(0.18), plumeRad, rHoriz.add(billow.sub(0.5).mul(plumeRad.mul(0.55)))));
+                const vertFade = smoothstep(0.0, 0.65, h).mul(float(1.0).sub(smoothstep(7.0, 12.8, h)));
+                dens.assign(radial.mul(vertFade).mul(smoothstep(0.24, 0.72, billow)).mul(0.85));
+                flameMask.assign(
+                  float(1.0).sub(smoothstep(0.08, 0.44, rHoriz.add(billow.sub(0.5).mul(0.22))))
+                    .mul(float(1.0).sub(smoothstep(0.15, 1.18, h)))
+                    .mul(smoothstep(0.32, 0.68, billow)),
+                );
+              };
 
-              const radial = float(1.0).sub(smoothstep(plumeRad.mul(0.18), plumeRad, rHoriz.add(billow.sub(0.5).mul(plumeRad.mul(0.55)))));
-              const vertFade = smoothstep(0.0, 0.65, h).mul(float(1.0).sub(smoothstep(7.0, 12.8, h)));
-              const dens = radial.mul(vertFade).mul(smoothstep(0.24, 0.72, billow)).mul(0.85).toVar();
+              if (fluidAtlas && fluidEnabled) {
+                If(fluidEnabled.greaterThan(0.5), () => {
+                  // v1.3.0: Sample live 3D Stam Eulerian fluid volume (smoke density, blackbody heat, velocity field)
+                  const uvw = wp.sub(bMin).mul(invBox).toVar();
+                  const fs = sampleFluid3D(fluidAtlas, uvw).toVar();
+                  // Sub-voxel curl billow erosion keeps smoke wisps sculpted & textured even at close inspection
+                  const m1 = fxNoise(wp.xz.mul(0.75).add(vec2(h.mul(0.35).sub(time.mul(0.95)), time.mul(0.32))));
+                  const m2 = fxNoise(wp.xz.mul(1.85).add(vec2(time.mul(-0.55), h.mul(0.8).sub(time.mul(1.6)))));
+                  const micro = m1.mul(0.62).add(m2.mul(0.38));
+                  dens.assign(clamp(fs.r.mul(smoothstep(0.16, 0.78, micro)).mul(1.15), 0.0, 1.15));
+                  const lowFlame = float(1.0).sub(smoothstep(0.45, 1.55, h));
+                  flameMask.assign(clamp(fs.g.mul(lowFlame).mul(smoothstep(0.22, 0.72, micro)).mul(1.25), 0.0, 1.0));
+                  velVis.assign(vec3(
+                    abs(fs.b.sub(0.5)).mul(2.4),
+                    clamp(fs.a.sub(0.22).mul(1.8), 0.0, 1.0),
+                    clamp(fs.r.mul(1.4), 0.0, 1.0),
+                  ));
+                }).Else(() => {
+                  runAnalytic();
+                });
+              } else {
+                runAnalytic();
+              }
 
-              // Bright flickering blackbody campfire flame core right above the logs (h < 1.15 m)
-              const flameMask = float(1.0).sub(smoothstep(0.08, 0.44, rHoriz.add(billow.sub(0.5).mul(0.22))))
-                .mul(float(1.0).sub(smoothstep(0.15, 1.18, h)))
-                .mul(smoothstep(0.32, 0.68, billow));
-              const flameCol = mix(vec3(1.0, 0.22, 0.02), vec3(1.0, 0.85, 0.36), clamp(float(1.0).sub(h.div(0.95)), 0.0, 1.0))
+              const flameCol = mix(vec3(1.0, 0.22, 0.02), vec3(1.0, 0.85, 0.36), clamp(float(1.0).sub(h.div(1.25)), 0.0, 1.0))
                 .mul(fireIntensity.mul(14.0));
 
               If(dens.greaterThan(0.004).or(flameMask.greaterThan(0.01)), () => {
-                // E4: Moment shadow map approximation (softer multi-scattering transmittance variance) vs raw Beer shadow
-                const sunStep = wp.add(sunDir.mul(0.95));
-                const sRel = sunStep.sub(baseOrigin);
-                const sRad = float(0.42).add(clamp(sRel.y.div(12.5), 0.0, 1.0).mul(2.35));
-                const sOcc = float(1.0).sub(smoothstep(sRad.mul(0.15), sRad, length(sRel.xz.sub(centerXZ))));
-                const beerSh = exp(sOcc.negate().mul(2.4));
-                // Moment shadow softens hard exponential falloff via Chebyshev multi-scatter tail
-                const momentSh = max(beerSh, exp(sOcc.negate().mul(0.75)).mul(0.68));
-                const selfShadow = mix(beerSh, momentSh, momentShadow);
+                if (fluidDebug) {
+                  // Show → fluid velocity: R = horizontal shear/wind, G = buoyant updraft, B = advected smoke density
+                  const stepT = exp(dens.negate().mul(stepLen).mul(1.5));
+                  outCol.addAssign(outTrans.mul(velVis.mul(2.2).mul(float(1.0).sub(stepT))));
+                  outTrans.mulAssign(stepT);
+                } else {
+                  // E4: Moment shadow map approximation vs raw Beer shadow
+                  const sunStep = wp.add(sunDir.mul(0.95));
+                  const sOcc = float(0.0).toVar();
+                  if (fluidAtlas && fluidEnabled) {
+                    If(fluidEnabled.greaterThan(0.5), () => {
+                      const sUvw = sunStep.sub(bMin).mul(invBox);
+                      sOcc.assign(sampleFluid3D(fluidAtlas, sUvw).r.mul(1.2));
+                    }).Else(() => {
+                      const sRel = sunStep.sub(baseOrigin);
+                      const sRad = float(0.42).add(clamp(sRel.y.div(12.5), 0.0, 1.0).mul(2.35));
+                      sOcc.assign(float(1.0).sub(smoothstep(sRad.mul(0.15), sRad, length(sRel.xz.sub(centerXZ)))));
+                    });
+                  } else {
+                    const sRel = sunStep.sub(baseOrigin);
+                    const sRad = float(0.42).add(clamp(sRel.y.div(12.5), 0.0, 1.0).mul(2.35));
+                    sOcc.assign(float(1.0).sub(smoothstep(sRad.mul(0.15), sRad, length(sRel.xz.sub(centerXZ)))));
+                  }
+                  const beerSh = exp(sOcc.negate().mul(2.4));
+                  const momentSh = max(beerSh, exp(sOcc.negate().mul(0.75)).mul(0.68));
+                  const selfShadow = mix(beerSh, momentSh, momentShadow);
 
-                // Warm fire uplight illuminating the underside of the smoke column
-                const fireUp = vec3(1.0, 0.45, 0.12).mul(fireIntensity.mul(1.8).div(h.mul(h).add(0.85)));
-                const sunUp = smoothstep(-0.04, 0.14, sunDir.y);
-                const smokeCol = vec3(0.42, 0.43, 0.46)
-                  .mul(skyCol.mul(0.85).add(sunCol.mul(selfShadow.mul(1.4).mul(sunUp))))
-                  .add(fireUp);
+                  // Warm fire uplight illuminating the underside of the curling smoke column
+                  const fireUp = vec3(1.0, 0.45, 0.12).mul(fireIntensity.mul(1.8).div(h.mul(h).add(0.85)));
+                  const sunUp = smoothstep(-0.04, 0.14, sunDir.y);
+                  const smokeCol = vec3(0.42, 0.43, 0.46)
+                    .mul(skyCol.mul(0.85).add(sunCol.mul(selfShadow.mul(1.4).mul(sunUp))))
+                    .add(fireUp);
 
-                const stepT = exp(dens.negate().mul(stepLen).mul(1.45));
-                outCol.addAssign(outTrans.mul(smokeCol.mul(float(1.0).sub(stepT)).add(flameCol.mul(flameMask).mul(stepLen))));
-                outTrans.mulAssign(stepT);
+                  const stepT = exp(dens.negate().mul(stepLen).mul(1.45));
+                  outCol.addAssign(outTrans.mul(smokeCol.mul(float(1.0).sub(stepT)).add(flameCol.mul(flameMask).mul(stepLen))));
+                  outTrans.mulAssign(stepT);
+                }
               });
             });
           });
