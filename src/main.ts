@@ -6,6 +6,7 @@ import './gpu-leaks';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { CSMShadowNode } from 'three/examples/jsm/csm/CSMShadowNode.js';
 import { DEFAULTS, PRESETS, type Settings } from './features';
+import { buildPbrLibraryAsync } from './pbr-textures';
 import { buildWorld, heightAt, LAKE, NO_DEPTH, TRANSMISSIVE, PLAZA_HALF, PLAZA_TOP, WATER_Y } from './world';
 import { evalWaterHeight } from './water';
 import { buildForest, type Season } from './trees';
@@ -157,8 +158,9 @@ controls.autoRotateSpeed = 0.35;
 // Mouse left-drag uses our cursor-raycast pivot orbit below (keeping touch, right-drag pan & zoom-to-cursor on OrbitControls).
 controls.mouseButtons.LEFT = null as unknown as THREE.MOUSE;
 
-// ---- the world
-const world = buildWorld();
+// ---- the world (pre-load GPU-compressed KTX2 BC7/ASTC textures when supported, falling back cleanly to WebP)
+const { pbr: preloadedPbr, ktx2: ktx2Loader } = await buildPbrLibraryAsync(renderer);
+const world = buildWorld(preloadedPbr, ktx2Loader);
 const scene = world.scene;
 const computeGpu = buildComputeGpu(renderer, scene, isWebGPU);
 world.notInMirror.push(computeGpu.swarmMesh);

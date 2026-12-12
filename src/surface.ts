@@ -394,7 +394,7 @@ const TERRAIN_DECALS: readonly [number, number, number, number, number, number][
  * Uses analytic world derivatives computed ONCE outside the `If` (zero mip seams at borders).
  */
 function emitDecalLoop(
-  decalTex: THREE.DataTexture,
+  decalTex: THREE.Texture,
   list: readonly [number, number, number, number, number, number][],
   wpXZ: N,
   dpx: N,

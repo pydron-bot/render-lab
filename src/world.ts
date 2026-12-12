@@ -17,6 +17,7 @@ import { buildStream, type Stream } from './stream';
 import { buildWind, type WindField } from './wind';
 import { buildHeroClusters, type HeroClusters } from './clusters';
 import { buildCloudSystem, type CloudSystem } from './clouds';
+import type { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { buildPbrLibrary, type PbrLibrary } from './pbr-textures';
 import { buildQuadtreeTerrain, buildTerrainMaps, type QuadtreeTerrain, type TerrainMaps } from './terrain-lod';
 import { buildTerrainVT, type TerrainVT } from './terrain-vt';
@@ -273,7 +274,7 @@ function pointSprites(positions: Float32Array, material: THREE.PointsNodeMateria
   return sprites;
 }
 
-export function buildWorld(): World {
+export function buildWorld(preloadedPbr?: PbrLibrary, ktx2?: KTX2Loader | null): World {
   const scene = new THREE.Scene();
   const csmMaterials: THREE.Material[] = [];
   const dual: World['dual'] = [];
@@ -333,8 +334,8 @@ export function buildWorld(): World {
   const hemi = new THREE.HemisphereLight(0xbdd6ff, 0x4a4030, 0.6);
   scene.add(hemi);
 
-  // ---- PBR texture library (Batch D: Nano Banana WebP albedos + derived normals, height/reveal, micro-AO & roughness)
-  const pbr = buildPbrLibrary();
+  // ---- PBR texture library (Batch D + v1.1.6 KTX2 BC7/ASTC compressed GPU textures with WebP fallback)
+  const pbr = preloadedPbr ?? buildPbrLibrary();
   const surface = createSurfaceUniforms();
   textures.push(...pbr.allTextures);
 
@@ -692,7 +693,7 @@ export function buildWorld(): World {
   const pavilion = buildPavilionInterior(scene, pbr.interiorTavern, PLAZA_TOP);
   csmMaterials.push(pavilion.material);
   // Batch G: Multiscatter furnace/diffuse chart, Substrate layered sample, Character bust + eyes + cloth, Fur ball + hair cards.
-  const batchG = buildBatchG(scene, csmMaterials, wind, knotMat);
+  const batchG = buildBatchG(scene, csmMaterials, wind, knotMat, ktx2);
   // Batch F: Spatially varying 8×3×8 SH probe grid + analytic Global SDF (F1–F8).
   const gi = buildGiSystem(scene);
   notInMirror.push(gi.probeVis, batchG.group, pbrChartGroup);

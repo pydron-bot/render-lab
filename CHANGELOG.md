@@ -4,6 +4,11 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.1.6 — 2026-12-11
+GPU-Compressed KTX2 / Basis Universal Textures (BC7 / ASTC / ETC2) (`src/pbr-textures.ts`, `src/materials-g.ts`, `src/world.ts`, `src/main.ts`, `scripts/encode-ktx2.mjs`, `public/textures-ktx2/`, `public/basis/`):
+- **Pre-baked Basis Universal UASTC + Zstandard `.ktx2` library (`scripts/encode-ktx2.mjs`, `public/textures-ktx2/`, `public/basis/`):** encoded all 30 PBR albedo, Scharr normal, HRA (height/micro-AO/roughness), foliage, decal, pavilion interior, and Character Corner Lee Perry-Smith head textures into hardware-compressed `.ktx2` with full pre-generated mipmaps, bundled with Three's local Basis Universal WASM transcoder (`public/basis/`).
+- **Native `CompressedTexture` + 4-layer `CompressedArrayTexture` streaming (`src/pbr-textures.ts`, `src/materials-g.ts`, `src/main.ts`):** `buildPbrLibraryAsync(renderer)` transcodes textures directly to native **BC7** (desktop), **ASTC 4×4** (iOS/iPadOS/Apple), or **ETC2** (Android) in parallel across Web Workers and packs the 4 terrain biomes into true `THREE.CompressedArrayTexture`s — cutting texture VRAM & memory bandwidth ~4–6× and eliminating startup JS Scharr/box-blur derivation, with seamless automatic fallback to WebP.
+
 ## 1.1.5 — 2026-12-11
 HiDPI Effective Supersampling Cap & Temporal Upsampling (`TAAU`) (`src/camera-i.ts`, `src/post.ts`, `src/features.ts`, `src/main.ts`):
 - **True Temporal Anti-Aliasing & Upsampling (`TaauNode`, `src/camera-i.ts`, `src/post.ts`):** added `'TAAU (temporal)'` upscaler mode (now default on `Ultra` at `0.90×` internal scale) that renders `scenePass` and `prePass` at sub-native `renderScale` with 16-sample **Halton(2, 3)** camera projection jitter and reconstructs a crisp native-resolution HDR frame via velocity-reprojected history, 3×3 variance AABB clamping, 5-tap sharpened Catmull-Rom filtering, and adaptive micro-contrast.

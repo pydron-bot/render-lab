@@ -7,22 +7,23 @@
  * height/reveal field, cavity micro-AO, and per-texel roughness on an offscreen 2D canvas.
  */
 import * as THREE from 'three/webgpu';
+import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { tileFbm } from './tex';
 
 export interface PbrMaterialMaps {
   /** sRGB albedo map (seamlessly tiling, or clamped for decals/interior). */
-  albedo: THREE.DataTexture;
+  albedo: THREE.Texture;
   /** Linear tangent-space normal map derived from the height field. */
-  normal: THREE.DataTexture;
+  normal: THREE.Texture;
   /** Linear packed utility map: R = height / reveal (0..1), G = cavity micro-AO (0..1), B = roughness (0..1). */
-  hra: THREE.DataTexture;
+  hra: THREE.Texture;
 }
 
 export interface PbrArrayMaps {
-  /** 512×512×4 DataArrayTexture: layer 0=grass, 1=alpine, 2=sand, 3=rock (keeps terrain well under WebGPU's 16-texture limit). */
-  albedo: THREE.DataArrayTexture;
-  normal: THREE.DataArrayTexture;
-  hra: THREE.DataArrayTexture;
+  /** 512×512×4 DataArrayTexture or CompressedArrayTexture: layer 0=grass, 1=alpine, 2=sand, 3=rock (keeps terrain well under WebGPU's 16-texture limit). */
+  albedo: THREE.DataArrayTexture | THREE.CompressedArrayTexture;
+  normal: THREE.DataArrayTexture | THREE.CompressedArrayTexture;
+  hra: THREE.DataArrayTexture | THREE.CompressedArrayTexture;
 }
 
 export interface PbrLibrary {
@@ -30,7 +31,7 @@ export interface PbrLibrary {
   alpine: PbrMaterialMaps;
   sand: PbrMaterialMaps;
   rock: PbrMaterialMaps;
-  /** Packed 4-layer DataArrayTextures for multi-layer terrain (Batch D2). */
+  /** Packed 4-layer array textures for multi-layer terrain (Batch D2). */
   terrainArray: PbrArrayMaps;
   cobble: PbrMaterialMaps;
   travertine: PbrMaterialMaps;
@@ -39,18 +40,22 @@ export interface PbrLibrary {
   /** Seamless conifer spruce/pine bough needles PBR maps. */
   coniferBough: PbrMaterialMaps;
   /** Clamped RGBA mip-flooded birch/maple broadleaf cluster card texture. */
-  broadleafCard: THREE.DataTexture;
+  broadleafCard: THREE.Texture;
   /** Seamless vertical meadow grass blade vein texture. */
-  grassBlade: THREE.DataTexture;
+  grassBlade: THREE.Texture;
   /** RGBA moss & lichen patch decal (alpha in A, clamped). */
-  decalMoss: THREE.DataTexture;
+  decalMoss: THREE.Texture;
   /** 1-point perspective candlelit tavern/study interior atlas (clamped). */
-  interiorTavern: THREE.DataTexture;
+  interiorTavern: THREE.Texture;
   /** High-frequency 256² tileable micro-grain detail normal map (Batch D5). */
   microNormal: THREE.DataTexture;
   /** Every texture to wire into the anisotropy / mipmap controls. */
   allTextures: THREE.Texture[];
-  /** Resolves once all WebP assets have finished loading (or fallen back). */
+  /** True when GPU-compressed KTX2 (BC7 / ASTC / ETC2) textures are active. */
+  compressed: boolean;
+  /** Active GPU texture format label (e.g. 'KTX2 BC7', 'KTX2 ASTC', 'WebP RGBA8'). */
+  formatLabel: string;
+  /** Resolves once all texture assets have finished loading (or fallen back). */
   ready: Promise<void>;
 }
 
@@ -80,7 +85,18 @@ function makeDataTex(
   return t;
 }
 
-function fillPlaceholderSet(spec: LoadSpec): PbrMaterialMaps {
+interface DataPbrSet {
+  albedo: THREE.DataTexture;
+  normal: THREE.DataTexture;
+  hra: THREE.DataTexture;
+}
+interface DataPbrArray {
+  albedo: THREE.DataArrayTexture;
+  normal: THREE.DataArrayTexture;
+  hra: THREE.DataArrayTexture;
+}
+
+function fillPlaceholderSet(spec: LoadSpec): DataPbrSet {
   const n = spec.size;
   const pxCount = n * n;
   const alb = new Uint8Array(pxCount * 4);
@@ -142,7 +158,7 @@ function periodicBoxBlur(src: Float32Array, size: number, radius: number): Float
 }
 
 /** Derive albedo pixels, height/reveal, cavity micro-AO, roughness, and Scharr tangent normals from a decoded image. */
-function populatePbrSet(img: HTMLImageElement, set: PbrMaterialMaps, spec: LoadSpec): void {
+function populatePbrSet(img: HTMLImageElement, set: DataPbrSet, spec: LoadSpec): void {
   const n = spec.size;
   const c = document.createElement('canvas');
   c.width = c.height = n;
@@ -361,7 +377,7 @@ function makeDataArrayTex(
   return t;
 }
 
-function copyIntoArrayLayer(arr: PbrArrayMaps, layer: number, set: PbrMaterialMaps): void {
+function copyIntoArrayLayer(arr: DataPbrArray, layer: number, set: DataPbrSet): void {
   const layerBytes = 512 * 512 * 4;
   const off = layer * layerBytes;
   (arr.albedo.image.data as Uint8Array).set(set.albedo.image.data as Uint8Array, off);
@@ -385,7 +401,7 @@ export function buildPbrLibrary(): PbrLibrary {
 
   // Pack the 4 terrain layers into 3 DataArrayTextures (grass=0, alpine=1, sand=2, rock=3)
   const arrBytes = 512 * 512 * 4 * 4;
-  const terrainArray: PbrArrayMaps = {
+  const terrainArray: DataPbrArray = {
     albedo: makeDataArrayTex(new Uint8Array(arrBytes), 512, 4, true),
     normal: makeDataArrayTex(new Uint8Array(arrBytes), 512, 4, false),
     hra: makeDataArrayTex(new Uint8Array(arrBytes), 512, 4, false),
@@ -412,7 +428,7 @@ export function buildPbrLibrary(): PbrLibrary {
   const interiorTavern = makePlaceholderTex(1024, [96, 62, 34, 255], true, true);
   const microNormal = makeMicroDetailNormal(256);
 
-  const entries: [PbrMaterialMaps, LoadSpec, number][] = [
+  const entries: [DataPbrSet, LoadSpec, number][] = [
     [grass, SPECS.grass, 0],
     [alpine, SPECS.alpine, 1],
     [sand, SPECS.sand, 2],
@@ -464,6 +480,142 @@ export function buildPbrLibrary(): PbrLibrary {
     bark, coniferBough, broadleafCard, grassBlade,
     decalMoss, interiorTavern, microNormal,
     allTextures,
+    compressed: false,
+    formatLabel: 'WebP RGBA8',
     ready: Promise.all(tasks).then(() => undefined),
   };
+}
+
+function ktx2Url(file: string): string {
+  return new URL(`textures-ktx2/${file}`, document.baseURI).href;
+}
+
+/** Combine 4 identical-format CompressedTextures into one 4-layer CompressedArrayTexture (BC7 / ASTC / ETC2). */
+function packCompressedArray(layers: THREE.CompressedTexture[], srgb: boolean): THREE.CompressedArrayTexture {
+  const ref = layers[0];
+  const depth = layers.length;
+  const mipCount = ref.mipmaps.length;
+  const combinedMips: THREE.CompressedTextureMipmap[] = [];
+  for (let m = 0; m < mipCount; m++) {
+    const w = ref.mipmaps[m].width;
+    const h = ref.mipmaps[m].height;
+    const layerLen = ref.mipmaps[m].data.byteLength;
+    const buf = new Uint8Array(layerLen * depth);
+    for (let l = 0; l < depth; l++) {
+      const src = layers[l].mipmaps[m].data;
+      buf.set(new Uint8Array(src.buffer, src.byteOffset, src.byteLength), l * layerLen);
+    }
+    combinedMips.push({ data: buf, width: w, height: h });
+  }
+  const arr = new THREE.CompressedArrayTexture(combinedMips, ref.image.width, ref.image.height, depth, ref.format as THREE.CompressedPixelFormat, ref.type);
+  arr.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+  arr.wrapS = arr.wrapT = THREE.RepeatWrapping;
+  arr.minFilter = THREE.LinearMipmapLinearFilter;
+  arr.magFilter = THREE.LinearFilter;
+  arr.generateMipmaps = false;
+  arr.needsUpdate = true;
+  return arr;
+}
+
+/**
+ * Load GPU-compressed Basis Universal KTX2 textures (hardware BC7 on desktop, ASTC on Apple/iOS, ETC2 on Android)
+ * cutting texture VRAM & bandwidth ~4–6× and skipping JS Scharr/blur map derivation. Falls back seamlessly to WebP.
+ */
+export async function buildPbrLibraryAsync(
+  renderer: THREE.WebGPURenderer,
+): Promise<{ pbr: PbrLibrary; ktx2: KTX2Loader | null }> {
+  const ktx2 = new KTX2Loader();
+  ktx2.setTranscoderPath(new URL('basis/', document.baseURI).href);
+  ktx2.setWorkerLimit(4);
+  ktx2.detectSupport(renderer);
+
+  const cfg = (ktx2 as unknown as {
+    workerConfig?: { bptcSupported?: boolean; astcSupported?: boolean; etc2Supported?: boolean; dxtSupported?: boolean };
+  }).workerConfig;
+  const formatLabel = cfg?.bptcSupported ? 'KTX2 BC7'
+    : cfg?.astcSupported ? 'KTX2 ASTC'
+    : cfg?.etc2Supported ? 'KTX2 ETC2'
+    : cfg?.dxtSupported ? 'KTX2 DXT' : '';
+
+  if (!formatLabel) {
+    ktx2.dispose();
+    return { pbr: buildPbrLibrary(), ktx2: null };
+  }
+
+  const loadTex = async (file: string, srgb: boolean, clamp = false): Promise<THREE.CompressedTexture> => {
+    const t = await ktx2.loadAsync(ktx2Url(file));
+    t.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    t.wrapS = t.wrapT = clamp ? THREE.ClampToEdgeWrapping : THREE.RepeatWrapping;
+    t.minFilter = THREE.LinearMipmapLinearFilter;
+    t.magFilter = THREE.LinearFilter;
+    t.generateMipmaps = false;
+    t.needsUpdate = true;
+    return t;
+  };
+
+  const loadSet = async (name: string): Promise<{ albedo: THREE.CompressedTexture; normal: THREE.CompressedTexture; hra: THREE.CompressedTexture }> => {
+    const [albedo, normal, hra] = await Promise.all([
+      loadTex(`${name}-albedo.ktx2`, true, false),
+      loadTex(`${name}-normal.ktx2`, false, false),
+      loadTex(`${name}-hra.ktx2`, false, false),
+    ]);
+    return { albedo, normal, hra };
+  };
+
+  try {
+    const [
+      grass, alpine, sand, rock, cobble, travertine, bark, coniferBough,
+      broadleafCard, grassBlade, decalMoss, interiorTavern,
+    ] = await Promise.all([
+      loadSet('grass'),
+      loadSet('alpine'),
+      loadSet('sand'),
+      loadSet('rock'),
+      loadSet('cobble'),
+      loadSet('travertine'),
+      loadSet('bark'),
+      loadSet('conifer'),
+      loadTex('leaf-broadleaf.ktx2', true, true),
+      loadTex('grass-blade.ktx2', true, false),
+      loadTex('decal-moss.ktx2', true, true),
+      loadTex('interior-tavern.ktx2', true, true),
+    ]);
+
+    const terrainArray: PbrArrayMaps = {
+      albedo: packCompressedArray([grass.albedo, alpine.albedo, sand.albedo, rock.albedo], true),
+      normal: packCompressedArray([grass.normal, alpine.normal, sand.normal, rock.normal], false),
+      hra: packCompressedArray([grass.hra, alpine.hra, sand.hra, rock.hra], false),
+    };
+    const microNormal = makeMicroDetailNormal(256);
+
+    const allTextures: THREE.Texture[] = [
+      grass.albedo, grass.normal, grass.hra,
+      alpine.albedo, alpine.normal, alpine.hra,
+      sand.albedo, sand.normal, sand.hra,
+      rock.albedo, rock.normal, rock.hra,
+      terrainArray.albedo, terrainArray.normal, terrainArray.hra,
+      cobble.albedo, cobble.normal, cobble.hra,
+      travertine.albedo, travertine.normal, travertine.hra,
+      bark.albedo, bark.normal, bark.hra,
+      coniferBough.albedo, coniferBough.normal, coniferBough.hra,
+      broadleafCard, grassBlade, decalMoss, interiorTavern, microNormal,
+    ];
+
+    return {
+      pbr: {
+        grass, alpine, sand, rock, terrainArray, cobble, travertine,
+        bark, coniferBough, broadleafCard, grassBlade,
+        decalMoss, interiorTavern, microNormal,
+        allTextures,
+        compressed: true,
+        formatLabel,
+        ready: Promise.resolve(),
+      },
+      ktx2,
+    };
+  } catch (e) {
+    console.warn('[pbr-textures] KTX2 load failed, falling back to WebP:', e);
+    ktx2.dispose();
+    return { pbr: buildPbrLibrary(), ktx2: null };
+  }
 }

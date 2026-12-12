@@ -176,7 +176,7 @@ const staticDropLayer = Fn(([uvIn, tIn]: [N, N]): N => {
 /** Build the recessed pavilion glass mesh with D8 ray–box interior mapping & animated rain on glass. */
 export function buildPavilionInterior(
   scene: THREE.Scene,
-  interiorTex: THREE.DataTexture,
+  interiorTex: THREE.Texture,
   plazaTop: number,
 ): PavilionInterior {
   const uTime = uniform(0);

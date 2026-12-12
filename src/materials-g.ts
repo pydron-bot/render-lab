@@ -23,6 +23,7 @@ import {
 } from 'three/tsl';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import type { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import { fx, fxNoise } from './shaderfx';
 import { bayer4 } from './impostor';
 import { heightAt, PLAZA_TOP } from './world';
@@ -141,6 +142,7 @@ export function buildBatchG(
   csmMaterials: THREE.Material[],
   wind: WindField,
   knotMat: THREE.MeshPhysicalNodeMaterial,
+  ktx2?: KTX2Loader | null,
 ): BatchGSystem {
   const group = new THREE.Group();
   group.name = 'batch-g exhibits';
@@ -369,11 +371,14 @@ export function buildBatchG(
   group.add(socleMesh);
   csmMaterials.push(socleMat);
 
-  // Load real photographic skin albedo + micro-pore tangent normal map for the laser-scanned head (Three.js default flipY = true!)
+  // Load real photographic skin albedo + micro-pore tangent normal map for the laser-scanned head
+  // (preferring GPU-compressed KTX2 BC7/ASTC when available, with automatic JPEG fallback).
   const texLoader = new THREE.TextureLoader();
-  const bustColTex = texLoader.load(new URL('models/LeePerrySmith-col.jpg', document.baseURI).href);
+  let bustColTex: THREE.Texture = texLoader.load(new URL('models/LeePerrySmith-col.jpg', document.baseURI).href);
   bustColTex.colorSpace = THREE.SRGBColorSpace;
-  const bustNormTex = texLoader.load(new URL('models/LeePerrySmith-norm.jpg', document.baseURI).href);
+  let bustNormTex: THREE.Texture = texLoader.load(new URL('models/LeePerrySmith-norm.jpg', document.baseURI).href);
+  let ktxColTex: THREE.Texture | null = null;
+  let ktxNormTex: THREE.Texture | null = null;
 
   // Placeholder proxy until GLB finishes streaming (<15 ms), immediately swapped to the 17.7k-tri laser scan
   const fallbackHeadGeo = new THREE.SphereGeometry(0.20, 24, 18);
@@ -389,6 +394,27 @@ export function buildBatchG(
     clearcoatRoughness: 0.38,
   });
   bustMat.name = 'G3 character bust (Lee Perry-Smith scan + Callisto/Burley SSS)';
+  if (ktx2) {
+    Promise.all([
+      ktx2.loadAsync(new URL('models/LeePerrySmith-col.ktx2', document.baseURI).href),
+      ktx2.loadAsync(new URL('models/LeePerrySmith-norm.ktx2', document.baseURI).href),
+    ]).then(([col, norm]) => {
+      col.colorSpace = THREE.SRGBColorSpace;
+      norm.colorSpace = THREE.NoColorSpace;
+      col.minFilter = norm.minFilter = THREE.LinearMipmapLinearFilter;
+      col.magFilter = norm.magFilter = THREE.LinearFilter;
+      col.needsUpdate = norm.needsUpdate = true;
+      ktxColTex = col;
+      ktxNormTex = norm;
+      const oldCol = bustColTex, oldNorm = bustNormTex;
+      bustColTex = col;
+      bustNormTex = norm;
+      bustMat.map = col;
+      bustMat.normalMap = norm;
+      bustMat.needsUpdate = true;
+      setTimeout(() => { oldCol.dispose(); oldNorm.dispose(); }, 1000);
+    }).catch(() => { /* keep JPEG fallback */ });
+  }
   fx(bustMat).add({
     id: 'g3-g4-skin',
     slots: {
@@ -788,6 +814,7 @@ export function buildBatchG(
       socleGeo.dispose(); socleMat.dispose();
       fallbackHeadGeo.dispose(); loadedBustGeo?.dispose(); bustMat.dispose();
       bustColTex.dispose(); bustNormTex.dispose();
+      ktxColTex?.dispose(); ktxNormTex?.dispose();
       eyeGeo.dispose(); eyeMat.dispose(); eyeStandGeo.dispose();
       clothGeo.dispose(); clothMat.dispose();
       eyeShineMergedGeo.dispose(); eyeShineMat.dispose();
