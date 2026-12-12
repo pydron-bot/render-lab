@@ -4,6 +4,14 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.19.0 — 2026-12-11
+Batch I — Camera & Image (Final-Frame Cinematography — completing the entire Nature roadmap!) (`src/camera-i.ts`, `src/post.ts`, `src/features.ts`, `src/main.ts`):
+- **I1 Cinematic Physical Bokeh DoF (`src/camera-i.ts`, `src/post.ts`):** physical f-stop Circle of Confusion (`Aperture (f-stop)` `1.4`–`16`), procedural N-blade diaphragm (`5`, `6`, `7`, `8`, `circular`), layered foreground/background gather with highlight bokeh disc boost, **Focus track boat** follow-focus toggle, `three.js` comparison mode, and `Show → CoC tiles`.
+- **I2 Local Tonemapping (`src/camera-i.ts`, `src/post.ts`):** Ghost of Tsushima 40/60 bilateral/Gaussian log-luminance base-detail decomposition (`bilateral grid` enabled by default on `High` & `Ultra`, plus `post (log-bilateral)`, `GI-based`, `off`, **Local tone strength** slider, and split-screen `Show → base / detail layers`).
+- **I3 Tonemap Working Colour Space & White Balance (`src/camera-i.ts`, `src/post.ts`):** selectable **Tonemap colour space** (`Rec.709`, `ACEScg`, `Ghost custom`) and **White balance (K)** (`3200 K`–`10000 K`) via Bradford Chromatic Adaptation Transform (CAT), alongside night **Purkinje** vision.
+- **I4 AMD FidelityFX FSR 1 Upscaler (`src/camera-i.ts`, `src/post.ts`):** EASU directional edge-adaptive spatial upsampling with `2×2` min/max deringing + RCAS 5-tap robust contrast-adaptive sharpening (enabled by default on `Phone` & `Low` presets for crisp sub-native visuals, plus **FSR RCAS sharpness** slider and `Show → upscale analysis`).
+- **I5 TAA Rejection Diagnostics (`src/camera-i.ts`, `src/post.ts`):** added `Show → TAA rejection` visualizing temporal history retention (green), silhouette disocclusion clamping (amber), and fast-motion rejection (crimson).
+
 ## 0.18.0 — 2026-12-11
 Batch H — Performance & Geometry Pipelines (`src/perf-h.ts`, `src/post.ts`, `src/world.ts`, `src/features.ts`, `src/main.ts`):
 - **H1 Draw-call stress demo (`src/perf-h.ts`):** added an on-demand 1,000-pylon field on the north-west meadow comparing `1000 unique` (1,000 meshes + 1,000 materials), `1000 shared mat`, `1000 BatchedMesh` (1 draw), and `1000 InstancedMesh` (1 draw) — zero startup or idle overhead when `off`.

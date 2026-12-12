@@ -575,6 +575,9 @@ function apply(key: string): void {
     case 'particles':
       world.particles.visible = !!v;
       break;
+    case 'dof':
+      if (typeof v === 'boolean') s.dof = v ? 'cinematic bokeh' : 'off';
+      break;
     case 'toneMap':
       renderer.toneMapping = TONE[v as string] ?? THREE.AgXToneMapping;
       break;
@@ -1091,9 +1094,12 @@ function frame(): void {
     noise: String(s.cloudNoise ?? 'Alligator (Nubis³)'),
     shadows: !!s.cloudShadows,
   });
+  const focusDist = s.dofFocusBoat && s.boat !== 'off'
+    ? camera.position.distanceTo(world.boat.group.position)
+    : camera.position.distanceTo(controls.target);
   post!.update({
     dt, time, sunDir: world.sunDir, sunColor: world.sun.color, night: world.night, rain: effRain,
-    focus: camera.position.distanceTo(controls.target), underwater, underwaterDepth: Math.max(0, subDepth),
+    focus: focusDist, underwater, underwaterDepth: Math.max(0, subDepth),
     horizonColor: atmoMode === 'physical (Hillaire)' ? world.atmosphere.horizonColor : undefined,
     zenithColor: world.atmosphere.zenithColor,
     snow: effSnow, wind: effWind, fogMul: world.atmosphere.weather.fogMul,

@@ -35,6 +35,9 @@ import { TERRAIN_HALF, TERRAIN_SIZE } from './terrain-lod';
 import type { ExtraLights } from './lights-e';
 import { evalInteriorVolumeTsl, ScreenSpaceGiNode, type GiSystem } from './gi';
 import { buildBatchHDebugNode, SoftwareVrsNode, type BatchHSystem } from './perf-h';
+import {
+  applyColourSpaceAndWb, buildTaaRejectionView, CinematicDofNode, Fsr1Node, kelvinWhiteBalanceGain, LocalTonemapNode,
+} from './camera-i';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -82,7 +85,7 @@ export interface Post {
 }
 
 /** The settings that change which passes are in the chain (anything else is a uniform). */
-export const CHAIN_KEYS = ['aa', 'ao', 'giMode', 'ssr', 'ssrQuality', 'dof', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'sssMode', 'nightLook', 'motionBlur', 'grade', 'lens', 'mobileBandwidth', 'softwareVrs', 'view'];
+export const CHAIN_KEYS = ['aa', 'ao', 'giMode', 'ssr', 'ssrQuality', 'dof', 'localTonemap', 'upscaler', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'sssMode', 'nightLook', 'motionBlur', 'grade', 'lens', 'mobileBandwidth', 'softwareVrs', 'view'];
 
 const GRADES: Record<string, { lift: number[]; gamma: number[]; gain: number[]; sat: number; contrast: number }> = {
   off: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 1, contrast: 1 },
@@ -461,17 +464,24 @@ export function buildPost(
   const tileShaderView = view === 'tile shader';
   const hwSwRasterView = view === 'HW vs SW raster';
   const particleAtlasView = view === 'particle light atlas';
+  const cocTilesView = view === 'CoC tiles';
+  const baseDetailView = view === 'base / detail layers';
+  const upscaleAnalysisView = view === 'upscale analysis';
+  const taaRejectionView = view === 'TAA rejection';
   const final = view === 'final';
+  const dofMode = s.dof === true ? 'cinematic bokeh' : s.dof === false ? 'off' : String(s.dof ?? 'off');
+  const localToneMode = String(s.localTonemap ?? 'off');
+  const fsrOn = (s.upscaler === 'FSR 1 (EASU + RCAS)' && final) || upscaleAnalysisView;
   const taaOn = s.aa === 'TAA';
   const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
   const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
-  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView) || view === 'AO only';
+  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView && !cocTilesView && !baseDetailView && !upscaleAnalysisView && !taaRejectionView) || view === 'AO only';
   const giOn = !!batchE?.gi && ((s.giMode !== 'off' && final) || giSourceView || giVolumesView);
   const vrsOn = !!batchE?.batchH && ((!!s.softwareVrs && final) || vrsRateView);
   const motionOn = !!s.motionBlur && final;
   const extraLightsOn = !!batchE && ((s.festoonLights !== 'off' || !!s.areaLights) && final || lightCellView);
   const needNormal = aoOn || ssrOn || giOn || view === 'normals' || extraLightsOn;
-  const needVelocity = taaOn || motionOn;
+  const needVelocity = taaOn || motionOn || taaRejectionView;
   const volOn = !!s.volumetric && final;
   const volHistory = volOn && s.volQuality !== 'full res, every frame';
   const cloudsOn = !!clouds && ((s.clouds === 'volumetric' && final) || cloudCostView);
@@ -492,10 +502,10 @@ export function buildPost(
   // layer (sky, water, impostor cards, stars, dust, distant lights, flare), as v0.5.0's depth pre-pass did. In the
   // scene pass the dust motes and stars would write their depth and normals over what is behind them, and GTAO
   // turned every mote into a black block.
-  const needDepth = needNormal || final || cloudCostView || froxelSliceView || lightCellView || sssSamplesView || giSourceView || giVolumesView || vrsRateView || tileShaderView || hwSwRasterView || view === 'depth' || view === 'quad utilisation';
+  const needDepth = needNormal || final || cloudCostView || froxelSliceView || lightCellView || sssSamplesView || giSourceView || giVolumesView || vrsRateView || tileShaderView || hwSwRasterView || cocTilesView || taaRejectionView || view === 'depth' || view === 'quad utilisation';
   // H2: Mobile / iGPU bandwidth pass — when normals/SSR/GI/MSAA are all off and mobileBandwidth is enabled,
   // drop the redundant depth pre-pass and read `scenePass.getTextureNode('depth')` directly (~35% fewer draws!).
-  const skipPrePass = !!s.mobileBandwidth && !needNormal && s.aa !== 'MSAA 4×' && !s.dof && view !== 'depth';
+  const skipPrePass = !!s.mobileBandwidth && !needNormal && s.aa !== 'MSAA 4×' && dofMode !== 'three.js' && view !== 'depth';
   let prePass: ReturnType<typeof pass> | null = null;
   if (needDepth && !skipPrePass) {
     prePass = own(pass(scene, camera));
@@ -551,6 +561,14 @@ export function buildPost(
   const uFroxelLog = uniform(0.78), uFroxelPhase = uniform(1);
   const uSssMfp = uniform(0.65), uBustPos = uniform(new THREE.Vector3(-0.42, 1.72, -6.4));
   const uProbeRefit = uniform(s.probeRefit === false ? 0 : 1);
+  // Batch I uniforms (I1 DoF, I2 Local Tonemap, I3 Colour Space + Bradford White Balance, I4 FSR 1 RCAS sharpness)
+  const uDofFstop = uniform(Number(s.dofFstop ?? 2.8));
+  const uDofBlades = uniform(s.dofBlades === 'circular' ? 0 : Number(s.dofBlades ?? 7));
+  const uLocalToneMode = uniform(localToneMode === 'bilateral grid' ? 1 : localToneMode === 'post (log-bilateral)' ? 2 : localToneMode === 'GI-based' ? 3 : 0);
+  const uLocalContrast = uniform(Number(s.localContrast ?? 0.45));
+  const uToneSpace = uniform(s.toneSpace === 'ACEScg' ? 1 : s.toneSpace === 'Ghost custom' ? 2 : 0);
+  const uWbGain = uniform(kelvinWhiteBalanceGain(Number(s.whiteBalance ?? 6500)));
+  const uFsrSharp = uniform(Number(s.fsrSharpness ?? 0.55));
   const vu: VolUniforms = { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos, sunDir: uSunDir, sunCol: uSunCol, density: uDensity, volMat: uVolMat, strength: uVolStrength };
   const fu: FroxelUniforms = {
     uProjInv, uCamWorld, uCamPos, uSunDir, uSunCol, uFogCol, uTime, uRain, uNight: uUnderNight, uSnow,
@@ -1065,8 +1083,15 @@ export function buildPost(
     })();
   }
 
-  // ---- depth of field: three's bokeh DoF, focused on the orbit target.
-  if (s.dof && final) color = own(dof(own(convertToTexture(color)), prePass!.getViewZNode() as N, uFocus, float(9), float(1.2))) as N;
+  // ---- I1: Depth of Field (`cinematic bokeh` physical f-stop + polygonal aperture vs three's built-in DoF, plus Show → CoC tiles)
+  let cinDofNode: CinematicDofNode | null = null;
+  if ((dofMode === 'cinematic bokeh' && final) || cocTilesView) {
+    const dofSrc = own(convertToTexture(color));
+    cinDofNode = own(new CinematicDofNode(dofSrc, depthOf(), uProjInv, uFocus, uDofFstop, uDofBlades, uAspect, cocTilesView));
+    color = cinDofNode as N;
+  } else if (dofMode === 'three.js' && final) {
+    color = own(dof(own(convertToTexture(color)), prePass!.getViewZNode() as N, uFocus, float(9), float(1.2))) as N;
+  }
 
   // ---- bloom
   let thresholdBloom: ReturnType<typeof bloom> | null = null;
@@ -1103,8 +1128,24 @@ export function buildPost(
     });
   }
 
+  // ---- I2: Local Tonemapping (Ghost of Tsushima bilateral grid / log-bilateral / GI-based + Show → base / detail layers)
+  let localToneNode: LocalTonemapNode | null = null;
+  if ((localToneMode !== 'off' && final) || baseDetailView) {
+    const ltSrc = own(convertToTexture(color));
+    localToneNode = own(new LocalTonemapNode(ltSrc, uLocalToneMode, uLocalContrast, baseDetailView));
+    color = localToneNode as N;
+  }
+
+  // ---- I3: Working Colour Space (Rec.709 / ACEScg / Ghost custom) + Bradford CAT White Balance before filmic tone mapping
+  if (final) {
+    const c = color;
+    color = vec4(applyColourSpaceAndWb(c.rgb, uToneSpace, uWbGain), c.a);
+  }
+
   // ---- tone mapping and the output colour space, then display-space touches.
-  color = renderOutput(color);
+  if (!baseDetailView && !cocTilesView && !upscaleAnalysisView && !taaRejectionView) {
+    color = renderOutput(color);
+  }
   const grade = GRADES[String(s.grade)] ?? GRADES.off;
   if ((s.grade !== 'off' || s.lens || s.nightLook === 'Purkinje') && final) {
     const lens = !!s.lens;
@@ -1143,8 +1184,21 @@ export function buildPost(
       return vec4(clamp(c, 0, 1) as N, 1);
     })();
   }
-  if (s.aa === 'SMAA') color = own(smaa(own(convertToTexture(color)))) as N;
-  else if (s.aa === 'FXAA') color = own(fxaa(own(convertToTexture(color)))) as N;
+  if (s.aa === 'SMAA' && final) color = own(smaa(own(convertToTexture(color)))) as N;
+  else if (s.aa === 'FXAA' && final) color = own(fxaa(own(convertToTexture(color)))) as N;
+
+  // ---- I4: AMD FidelityFX FSR 1 (EASU directional edge-adaptive upsample + RCAS 5-tap sharpening, plus Show → upscale analysis)
+  let fsrNode: Fsr1Node | null = null;
+  if (fsrOn) {
+    const fsrSrc = own(convertToTexture(color));
+    fsrNode = own(new Fsr1Node(fsrSrc, uFsrSharp, upscaleAnalysisView));
+    color = fsrNode as N;
+  }
+
+  // ---- I5: Show → TAA rejection (velocity + depth-disocclusion rejection view)
+  if (taaRejectionView && vel) {
+    color = buildTaaRejectionView(vel, depthOf(), uProjInv);
+  }
 
   // ---- Show → depth: log distance, white near.
   if (view === 'depth') {
@@ -1166,7 +1220,7 @@ export function buildPost(
   return {
     pipeline,
     scenePass,
-    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, gi: giNode, vrs: vrsNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, clouds: cloudsNode, froxel: froxelNode, renderOutput, vec4, vec3, float }; },
+    get nodes() { return { prePass, ssr: ssrNode ?? ssrRefinedNode, ao: aoNode, gi: giNode, vrs: vrsNode, dof: cinDofNode, localTone: localToneNode, fsr: fsrNode, taa: taaNode, bloom: thresholdBloom, vol: volNode, volShadow, clouds: cloudsNode, froxel: froxelNode, renderOutput, vec4, vec3, float }; },
     update(f) {
       uProj.value.copy(camera.projectionMatrix);
       uViewMat.value.copy(camera.matrixWorldInverse);
@@ -1210,6 +1264,14 @@ export function buildPost(
       if (f.sssMfp !== undefined) uSssMfp.value = f.sssMfp;
       if (f.bustWorldPos) uBustPos.value.copy(f.bustWorldPos);
       uProbeRefit.value = s.probeRefit === false ? 0 : 1;
+      uDofFstop.value = Number(s.dofFstop ?? 2.8);
+      uDofBlades.value = s.dofBlades === 'circular' ? 0 : Number(s.dofBlades ?? 7);
+      const ltm = String(s.localTonemap ?? 'off');
+      uLocalToneMode.value = ltm === 'bilateral grid' ? 1 : ltm === 'post (log-bilateral)' ? 2 : ltm === 'GI-based' ? 3 : 0;
+      uLocalContrast.value = Number(s.localContrast ?? 0.45);
+      uToneSpace.value = s.toneSpace === 'ACEScg' ? 1 : s.toneSpace === 'Ghost custom' ? 2 : 0;
+      kelvinWhiteBalanceGain(Number(s.whiteBalance ?? 6500), uWbGain.value);
+      uFsrSharp.value = Number(s.fsrSharpness ?? 0.55);
       if (volShadow) {
         // The air's shadow map: centred ~45 m ahead of the camera, where shafts are seen.
         camera.getWorldDirection(ahead);

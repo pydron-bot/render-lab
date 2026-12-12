@@ -247,7 +247,7 @@ What it costs, and the techniques shipping engines use to cut it, made visible.
 5. *Adapted:* **Order-independent transparency** (extends the RDR2 candidate "Transparency done properly"): stained glass, a lantern and smoke cards with unsorted / sorted / weighted blended OIT, a smoke-grenade test, an RGB vs monochrome toggle, and a "lite" voxel OIT extinction volume (32–64 slices via additive float blending). Longer term, glass and smoke write into E2's froxel grid. [AVBOIT]
 6. **Decoupled particle lighting.** Each fog particle and smoke card gets a quad (8²–32² by screen size) in an R11G11B10F **particle light atlas**. The quad is lit with the full light loop, festoon lights and lamp shadows included, so the particle shader becomes a single bicubic fetch times albedo. DOOM 2016 measured ~0.1 ms typical. The atlas pass is a fragment pass in WebGL, compute after the port. **Show: particle light atlas**. Rough glass (lantern panes, the shop window) uses the same idea: blend a blurred mip chain of the scene behind by smoothness. [DOOM 2016]
 
-## Batch I: camera and image
+## Batch I: camera and image ✅ v0.19.0
 
 The end of the frame: depth of field, tonemapping, upscaling and temporal AA. Render Lab uses three's `BokehPass`, a single global tone curve, the browser's bilinear canvas scaling and a still-camera-only TAA. These items are mostly fragment passes.
 
