@@ -4,6 +4,11 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.1.2 — 2026-12-11
+Eliminated Duplicate `lens` + `SMAA` / `FSR 1` Full-Res `RTTNode` Copy (`src/post.ts`):
+- **Merged `grade` → `SMAA` → `lens` with 1 fewer full-res `RTTNode` pass (`src/post.ts`):** moved colour grading and scotopic Purkinje inline before AA and moved lens chromatic aberration, vignette, and film grain after `SMAA`, sampling `SMAANode.getTextureNode()` directly (`0` extra `RTTNode` copies on `Medium` and `High`, cleaner SMAA edge detection without film-grain/CA interference, and 1 fewer nested WebGPU command-encoder level on iPadOS Safari).
+- **Zero-copy `Fsr1Node` handoff (`src/post.ts`):** `Fsr1Node` now reuses an existing upstream `TextureNode` / `getTextureNode()` directly whenever available instead of unconditionally adding another `convertToTexture` copy.
+
 ## 1.1.1 — 2026-12-11
 Unified Froxel Sun Shafts & Cached `VolShadow` (`src/froxels.ts`, `src/volumetric.ts`, `src/post.ts`):
 - **Eliminated `VolumetricLightNode` + `FroxelFogNode` double-run on Ultra (`src/froxels.ts`, `src/post.ts`):** when both `froxelFog` and `volumetric` are active (Ultra), `FroxelFogNode`'s `512×144` injection pass samples `VolShadow`'s sun depth map directly (`1` uniform-flow depth tap per froxel, 100% WebGL 2 compatible) to carve 3D sun-shaft crepuscular beams inside the froxel volume itself — dropping 3 redundant half-res `VolumetricLightNode` passes and their `TemporalHistory` render targets while preserving standalone `VolumetricLightNode` when `froxelFog` is off or `Show → history length` is inspected.

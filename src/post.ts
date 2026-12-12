@@ -1219,30 +1219,17 @@ export function buildPost(
     color = vec4(applyColourSpaceAndWb(c.rgb, uToneSpace, uWbGain), c.a);
   }
 
-  // ---- tone mapping and the output colour space, then display-space touches.
+  // ---- tone mapping and the output colour space, then display-space grading, AA, and lens touches.
   if (!baseDetailView && !cocTilesView && !upscaleAnalysisView && !taaRejectionView) {
     color = renderOutput(color);
   }
   const grade = GRADES[String(s.grade)] ?? GRADES.off;
-  if ((s.grade !== 'off' || s.lens || s.nightLook === 'Purkinje') && final) {
-    const lens = !!s.lens;
-    const src = lens ? own(convertToTexture(color)) as N : null;
+  // Apply colour grading & scotopic Purkinje shift inline before AA (0 extra RTT copies!).
+  if ((s.grade !== 'off' || s.nightLook === 'Purkinje') && final) {
     const c0 = color;
     const v3 = (a: number[]) => vec3(a[0], a[1], a[2]);
     color = Fn(() => {
-      const cc = screenUV.sub(0.5).toVar();
-      let c: N;
-      if (src) {
-        // Gentle underwater wave-refraction wobble when submerged (0 overhead when above water).
-        const uWobble = vec2(
-          sin(screenUV.y.mul(16.0).add(uTime.mul(2.8))),
-          sin(screenUV.x.mul(13.0).sub(uTime.mul(2.3))),
-        ).mul(0.0035).mul(uUnderWater);
-        const baseUv = clamp(screenUV.add(uWobble), 0.002, 0.998);
-        // Chromatic aberration: red and blue pulled apart toward the edges (slightly stronger through water).
-        const off = cc.mul(dot(cc, cc)).mul(float(0.018).add(uUnderWater.mul(0.014)));
-        c = vec3(src.sample(clamp(baseUv.sub(off), 0.002, 0.998)).r, src.sample(baseUv).g, src.sample(clamp(baseUv.add(off), 0.002, 0.998)).b).toVar();
-      } else c = c0.rgb.toVar();
+      const c = c0.rgb.toVar();
       c.assign(c.mul(v3(grade.gain)).add(v3(grade.lift).mul(float(1).sub(c))));
       c.assign(pow(max(c, vec3(0)), float(1).div(v3(grade.gamma))));
       const l = dot(c, vec3(0.2126, 0.7152, 0.0722));
@@ -1252,22 +1239,45 @@ export function buildPost(
       const purkWeight = uPurkinje.mul(smoothstep(0.35, 0.9, uUnderNight)).mul(float(1.0).sub(smoothstep(0.18, 0.65, l)));
       const rodCol = vec3(l.mul(0.72), l.mul(0.88), l.mul(1.22));
       c.assign(mix(c, rodCol, purkWeight.mul(0.75)));
-      if (lens) {
-        const v = smoothstep(0.85, 0.25, length(cc.mul(vec2(uAspect, 1))).mul(0.9));
-        c.mulAssign(mix(0.55, 1, v));
-        const g = hash(screenUV.mul(1000).add(uTime.mul(61)));
-        c.addAssign(g.sub(0.5).mul(0.035));
-      }
       return vec4(clamp(c, 0, 1) as N, 1);
     })();
   }
-  if (s.aa === 'SMAA' && final) color = own(smaa(own(convertToTexture(color)))) as N;
-  else if (s.aa === 'FXAA' && final) color = own(fxaa(own(convertToTexture(color)))) as N;
+  // Run SMAA / FXAA BEFORE lens chromatic aberration & film grain so edge detection isn't polluted by grain/CA,
+  // and so lens can sample SMAA's existing PassTextureNode directly (eliminating 1 full-res RTTNode copy on Medium/High!).
+  let smaaTex: N = null;
+  if (s.aa === 'SMAA' && final) {
+    const smaaNode = own(smaa(own(convertToTexture(color)))) as N;
+    smaaTex = smaaNode.getTextureNode();
+    color = smaaNode;
+  } else if (s.aa === 'FXAA' && final) {
+    color = own(fxaa(own(convertToTexture(color)))) as N;
+  }
+  if (s.lens && final) {
+    // Reuse SMAA's blend PassTextureNode directly (0 extra RTT copies!) when SMAA is active.
+    const src: N = smaaTex ?? (color?.isTextureNode ? color : typeof color?.getTextureNode === 'function' ? color.getTextureNode() : own(convertToTexture(color)));
+    color = Fn(() => {
+      const cc = screenUV.sub(0.5).toVar();
+      // Gentle underwater wave-refraction wobble when submerged (0 overhead when above water).
+      const uWobble = vec2(
+        sin(screenUV.y.mul(16.0).add(uTime.mul(2.8))),
+        sin(screenUV.x.mul(13.0).sub(uTime.mul(2.3))),
+      ).mul(0.0035).mul(uUnderWater);
+      const baseUv = clamp(screenUV.add(uWobble), 0.002, 0.998);
+      // Chromatic aberration: red and blue pulled apart toward the edges (slightly stronger through water).
+      const off = cc.mul(dot(cc, cc)).mul(float(0.018).add(uUnderWater.mul(0.014)));
+      const c = vec3(src.sample(clamp(baseUv.sub(off), 0.002, 0.998)).r, src.sample(baseUv).g, src.sample(clamp(baseUv.add(off), 0.002, 0.998)).b).toVar();
+      const v = smoothstep(0.85, 0.25, length(cc.mul(vec2(uAspect, 1))).mul(0.9));
+      c.mulAssign(mix(0.55, 1, v));
+      const g = hash(screenUV.mul(1000).add(uTime.mul(61)));
+      c.addAssign(g.sub(0.5).mul(0.035));
+      return vec4(clamp(c, 0, 1) as N, 1);
+    })();
+  }
 
   // ---- I4: AMD FidelityFX FSR 1 (EASU directional edge-adaptive upsample + RCAS 5-tap sharpening, plus Show → upscale analysis)
   let fsrNode: Fsr1Node | null = null;
   if (fsrOn) {
-    const fsrSrc = own(convertToTexture(color));
+    const fsrSrc: N = color?.isTextureNode ? color : typeof color?.getTextureNode === 'function' ? color.getTextureNode() : own(convertToTexture(color));
     fsrNode = own(new Fsr1Node(fsrSrc, uFsrSharp, upscaleAnalysisView));
     color = fsrNode as N;
   }
