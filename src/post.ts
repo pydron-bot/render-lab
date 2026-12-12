@@ -621,7 +621,7 @@ export function buildPost(
   const vu: VolUniforms = { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos, sunDir: uSunDir, sunCol: uSunCol, density: uDensity, volMat: uVolMat, strength: uVolStrength };
   const fu: FroxelUniforms = {
     uProjInv, uCamWorld, uCamPos, uSunDir, uSunCol, uFogCol, uTime, uRain, uNight: uUnderNight, uSnow,
-    uLogBlend: uFroxelLog, uPhaseMode: uFroxelPhase, uFireIntensity,
+    uLogBlend: uFroxelLog, uPhaseMode: uFroxelPhase, uFireIntensity, uVolMat, uVolStrength,
   };
 
   // ---- screen-space reflections, refined (ssr.ts): Hi-Z closest-depth trace at half res, roughness-driven ray
@@ -912,10 +912,14 @@ export function buildPost(
     })();
   }
 
-  // ---- volumetric light: the air's shadow map is drawn in update(); the march is per pixel or half-res + history.
+  // ---- volumetric light: when Froxel Fog is also active (Ultra), fold VolShadow sun-shaft visibility directly into
+  // FroxelFogNode (eliminating 3 redundant half-res VolumetricLightNode passes + double-fogging!). Keep standalone
+  // VolumetricLightNode whenever froxelFog is off or Show → history length is being inspected.
   const volShadow = volOn ? own(new VolShadow(renderer)) : null;
-  const volNode = volHistory ? own(new VolumetricLightNode(vu, volShadow!.depth, depthOf())) : null;
-  if (volOn) {
+  const volUnifiedInFroxels = volOn && froxelOn && s.view !== 'history length';
+  const volStandalone = volOn && !volUnifiedInFroxels;
+  const volNode = (volStandalone && volHistory) ? own(new VolumetricLightNode(vu, volShadow!.depth, depthOf())) : null;
+  if (volStandalone) {
     const c = color, baseFog = !!s.fog && !froxelOn;
     const L: N = volNode ?? volumetricFull(vu, volShadow!.depth, depthOf());
     color = Fn(() => {
@@ -927,7 +931,6 @@ export function buildPost(
       const dir = ray.div(dist).toVar();
       const l = L.toVar();
       // The haze also dims what is behind it (extinction), which is what makes lit beams stand out.
-      // When E2 Froxel Fog is also active (Ultra), keep sun shafts subtle (0.38×) so both volumes don't double-fog the scene.
       const shaftScale = froxelOn ? float(0.38) : float(1.0);
       const lit = c.rgb.mul(mix(1, l.a, uVolStrength.mul(shaftScale))).toVar();
       if (!baseFog) return vec4(lit.add(l.rgb.mul(shaftScale)), c.a);
@@ -940,10 +943,13 @@ export function buildPost(
     })();
   }
 
-  // ---- E2: 3D Froxel Volumetric Fog (64×36×32 packed atlas: lake basin mist + sun/lamp/campfire scattering)
+  // ---- E2: 3D Froxel Volumetric Fog (64×36×32 packed atlas: lake basin mist + sun/lamp/campfire scattering + unified sun shafts)
   let froxelNode: FroxelFogNode | null = null;
   if (froxelOn) {
-    froxelNode = own(new FroxelFogNode(fu, depthOf(), clouds, batchE?.terrainShadow.texture ?? null, froxelSliceView));
+    froxelNode = own(new FroxelFogNode(
+      fu, depthOf(), clouds, batchE?.terrainShadow.texture ?? null, froxelSliceView,
+      volUnifiedInFroxels ? volShadow!.depth : null,
+    ));
     const c = color, fr = froxelNode as N;
     color = froxelSliceView ? vec4(fr.rgb, 1.0) : Fn(() => {
       const fv = fr.toVar();

@@ -75,6 +75,9 @@ export interface FroxelUniforms {
   /** 0 = dual-lobe HG, 1 = Cornette-Shanks phase. */
   uPhaseMode: N & { value: number };
   uFireIntensity: N & { value: number };
+  /** Optional sun-shaft depth matrix & strength for unified froxel light shafts (eliminating redundant VolumetricLightNode on Ultra). */
+  uVolMat?: N & { value: THREE.Matrix4 };
+  uVolStrength?: N & { value: number };
 }
 
 /**
@@ -93,6 +96,7 @@ export class FroxelFogNode extends THREE.TempNode {
     private readonly clouds: CloudSystem | null,
     private readonly terrainShadowTex: THREE.Texture | null,
     private readonly sliceDebug: boolean,
+    private readonly volShadowDepth: N | null = null,
   ) {
     super('vec4');
     const makeRt = (name: string) => {
@@ -178,10 +182,25 @@ export class FroxelFogNode extends THREE.TempNode {
         const tSh = texture(this.terrainShadowTex, clamp(tUv, 0.005, 0.995)).level(float(0)).r;
         sunVis.mulAssign(select(inT, tSh, float(1.0)));
       }
+      // Unified Froxel Sun Shafts: when volumetric light is enabled alongside Froxel Fog, sample the sun-view
+      // depth map directly per froxel (1 depth tap in the tiny 512×144 atlas, uniform control flow for WebGL 2!).
+      let shaftBoost: N = float(1.0);
+      if (this.volShadowDepth && this.u.uVolMat && this.u.uVolStrength) {
+        const sv = this.u.uVolMat.mul(vec4(wp, 1.0)).toVar();
+        const sn = sv.xyz.div(sv.w).toVar();
+        const inV = sn.x.greaterThanEqual(0).and(sn.y.greaterThanEqual(0)).and(sn.x.lessThanEqual(1)).and(sn.y.lessThanEqual(1)).and(sn.z.lessThanEqual(1));
+        const vSh = select(inV, step(sn.z, this.volShadowDepth.sample(clamp(sn.xy, 0.0, 1.0)).r.add(0.0018)), float(1.0));
+        sunVis.mulAssign(mix(float(1.0), vSh, this.u.uVolStrength));
+        // Subtle sunlit ground-layer beam boost so shadowed colonnade & tree shafts read crisply without double-fogging.
+        const nearBand = smoothstep(5.0, 16.0, zDist).mul(float(1.0).sub(smoothstep(55.0, 115.0, zDist)));
+        const lowAir = exp(max(wp.y, 0.0).mul(-0.18));
+        shaftBoost = float(1.0).add(vSh.mul(this.u.uVolStrength).mul(nearBand).mul(lowAir).mul(1.35));
+        density.addAssign(nearBand.mul(lowAir).mul(this.u.uVolStrength).mul(0.0018));
+      }
 
       const sunUp = smoothstep(-0.04, 0.14, this.u.uSunDir.y).mul(float(1.0).sub(this.u.uNight));
       const inscatter = (this.u.uFogCol as N).mul(0.55)
-        .add((this.u.uSunCol as N).mul(phase.mul(1.65)).mul(sunUp).mul(sunVis)).toVar();
+        .add((this.u.uSunCol as N).mul(phase.mul(1.65).mul(shaftBoost)).mul(sunUp).mul(sunVis)).toVar();
 
       // Warm plaza lamps + lakeside campfire equiangular-style scattering in the mist
       const lampOn = smoothstep(0.02, 0.45, this.u.uNight.add(float(1.0).sub(smoothstep(-0.02, 0.14, this.u.uSunDir.y)).mul(0.5)));

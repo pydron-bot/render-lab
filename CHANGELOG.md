@@ -4,6 +4,11 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.1.1 — 2026-12-11
+Unified Froxel Sun Shafts & Cached `VolShadow` (`src/froxels.ts`, `src/volumetric.ts`, `src/post.ts`):
+- **Eliminated `VolumetricLightNode` + `FroxelFogNode` double-run on Ultra (`src/froxels.ts`, `src/post.ts`):** when both `froxelFog` and `volumetric` are active (Ultra), `FroxelFogNode`'s `512×144` injection pass samples `VolShadow`'s sun depth map directly (`1` uniform-flow depth tap per froxel, 100% WebGL 2 compatible) to carve 3D sun-shaft crepuscular beams inside the froxel volume itself — dropping 3 redundant half-res `VolumetricLightNode` passes and their `TemporalHistory` render targets while preserving standalone `VolumetricLightNode` when `froxelFog` is off or `Show → history length` is inspected.
+- **Dirty-tracked & paced `VolShadow` depth map (`src/volumetric.ts`):** skips re-rendering the ~50-draw `volumetric: sun depth map` when the sun and camera anchor are steady (`0` draws on static frames) and paces smooth camera motion to every 2nd frame.
+
 ## 1.1.0 — 2026-12-11
 Distance-Culled `normals pre-pass` Optimization (`src/post.ts`, `src/grass.ts`, `src/materials-g.ts`, `src/main.ts`):
 - **Pre-pass micro-geometry & far-chunk culling (`src/post.ts`, `src/grass.ts`, `src/materials-g.ts`, `src/main.ts`):** added a zero-allocation `prePassCull` pass inside `prePass.updateBefore` that skips thin/emissive micro-geometry (wildflowers, lakeside reeds, festoon cables/bulbs, 2,200 instanced fur strands, hair cards, night eye-shine, compute swarm), distance-culls grass chunks beyond `18 m` (`24 m` when DoF is active — terrain right beneath provides smooth normals & depth), and distance-culls small plaza/boat exhibits once beyond screen-space AO/SSR/SSGI fade range (`45–65 m`), while leaving `Show → depth` and all shadow/scene passes untouched.

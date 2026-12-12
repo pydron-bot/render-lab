@@ -38,6 +38,10 @@ export class VolShadow {
   private readonly depthOnly = new THREE.MeshBasicNodeMaterial({ colorWrite: false });
   private readonly bias = new THREE.Matrix4();
   private readonly f = new THREE.Vector3();
+  private readonly lastFocus = new THREE.Vector3(1e9, 1e9, 1e9);
+  private readonly lastSun = new THREE.Vector3(1e9, 1e9, 1e9);
+  private readonly lastMat = new THREE.Matrix4();
+  private frameTick = 0;
 
   constructor(renderer: THREE.WebGPURenderer, readonly size = 1024) {
     // MeshBasicNodeMaterial defaults to lights = true in three r186, which attaches lightsNode and triggers every
@@ -57,19 +61,32 @@ export class VolShadow {
     this.bias.set(0.5, 0, 0, 0.5, 0, -0.5, 0, 0.5, 0, 0, z, 1 - z, 0, 0, 0, 1);
   }
 
-  /** Draw the depth map around `focus` and update `volMat`, the matrix the march looks points up with. */
+  /** Draw the depth map around `focus` and update `volMat`, skipping redundant redraws when sun & focus are steady. */
   render(renderer: THREE.Renderer, scene: THREE.Scene, focus: THREE.Vector3, sunDir: THREE.Vector3, volMat: THREE.Matrix4, hide: THREE.Object3D[] = []): void {
     // Snap the focus to the map's texels (on the ground plane) so the shafts don't shimmer as the camera moves.
     const texel = 150 / this.size;
     const f = this.f.copy(focus);
     f.x = Math.round(f.x / texel) * texel;
     f.z = Math.round(f.z / texel) * texel;
+    const focusDistSq = f.distanceToSquared(this.lastFocus);
+    const sunDeltaSq = sunDir.distanceToSquared(this.lastSun);
+    this.frameTick++;
+    // Skip re-rendering the 50+ draw sun depth map when steady, or pace smooth camera motion to every 2nd frame.
+    const smallMove = focusDistSq < 1.44 && sunDeltaSq < 2.25e-6;
+    const moderateMove = focusDistSq < 64 && sunDeltaSq < 1e-4 && (this.frameTick & 1) === 0;
+    if (smallMove || moderateMove) {
+      volMat.copy(this.lastMat);
+      return;
+    }
+    this.lastFocus.copy(f);
+    this.lastSun.copy(sunDir);
     this.cam.position.copy(f).addScaledVector(sunDir, 300);
     this.cam.up.set(0, 1, 0);
     if (Math.abs(sunDir.y) > 0.99) this.cam.up.set(0, 0, 1);
     this.cam.lookAt(f);
     this.cam.updateMatrixWorld();
     volMat.multiplyMatrices(this.bias, this.cam.projectionMatrix).multiply(this.cam.matrixWorldInverse);
+    this.lastMat.copy(volMat);
     const vis = hide.map((o) => o.visible);
     for (const o of hide) o.visible = false;
     const restoreShadows = holdShadows(scene);
