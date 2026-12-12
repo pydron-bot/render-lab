@@ -40,6 +40,7 @@ import {
 } from './camera-i';
 import type { ComputeGpuSystem } from './compute-gpu';
 import type { Fluid3DSystem } from './fluid3d';
+import type { VirtualShadowMap } from './vsm-pages';
 
 /** TSL node graphs here mix many node types; typed loosely, checked by building them (both backends). */
 type N = any; // eslint-disable-line @typescript-eslint/no-explicit-any
@@ -90,7 +91,7 @@ export interface Post {
 }
 
 /** The settings that change which passes are in the chain (anything else is a uniform). */
-export const CHAIN_KEYS = ['aa', 'ao', 'giMode', 'ssr', 'ssrQuality', 'dof', 'localTonemap', 'upscaler', 'pathTraceRef', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'sssMode', 'nightLook', 'motionBlur', 'grade', 'lens', 'mobileBandwidth', 'softwareVrs', 'view'];
+export const CHAIN_KEYS = ['shadows', 'aa', 'ao', 'giMode', 'ssr', 'ssrQuality', 'dof', 'localTonemap', 'upscaler', 'pathTraceRef', 'bloom', 'clouds', 'fog', 'froxelFog', 'volumetric', 'volQuality', 'godrays', 'contactShadows', 'festoonLights', 'areaLights', 'sssMode', 'nightLook', 'motionBlur', 'grade', 'lens', 'mobileBandwidth', 'softwareVrs', 'view'];
 
 const GRADES: Record<string, { lift: number[]; gamma: number[]; gain: number[]; sat: number; contrast: number }> = {
   off: { lift: [0, 0, 0], gamma: [1, 1, 1], gain: [1, 1, 1], sat: 1, contrast: 1 },
@@ -480,6 +481,7 @@ export interface BatchEPostDeps {
   batchH?: BatchHSystem;
   computeGpu?: ComputeGpuSystem;
   fluid3d?: Fluid3DSystem;
+  vsmPages?: VirtualShadowMap;
   prePassCull?: PrePassCullConfig;
 }
 
@@ -498,6 +500,7 @@ export function buildPost(
   const lightCellView = view === 'lights per cell';
   const restirDebugView = view === 'ReSTIR reservoirs';
   const fluidVelocityView = view === 'fluid velocity';
+  const vsmPagesView = view === 'VSM shadow pages';
   const sssSamplesView = view === 'SSS samples';
   const giSourceView = view === 'GI source';
   const giVolumesView = view === 'GI volumes';
@@ -522,13 +525,14 @@ export function buildPost(
   const taaOn = s.aa === 'TAA' && !taauOn;
   const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
   const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
-  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !restirDebugView && !fluidVelocityView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView && !cocTilesView && !baseDetailView && !upscaleAnalysisView && !taaRejectionView && !albedoView && !roughView && !velView) || view === 'AO only';
+  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !restirDebugView && !fluidVelocityView && !vsmPagesView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView && !cocTilesView && !baseDetailView && !upscaleAnalysisView && !taaRejectionView && !albedoView && !roughView && !velView) || view === 'AO only';
   const giOn = !!batchE?.gi && ((s.giMode !== 'off' && final) || giSourceView || giVolumesView);
   const vrsOn = !!batchE?.batchH && ((!!s.softwareVrs && final) || vrsRateView);
   const motionOn = !!s.motionBlur && final;
+  const vsmPagesOn = !!batchE?.vsmPages && ((s.shadows === 'virtual (paged)' && final) || vsmPagesView);
   const restirOn = !!batchE && ((s.festoonLights === 'ReSTIR DI' && final) || restirDebugView);
   const extraLightsOn = !!batchE && ((s.festoonLights !== 'off' || !!s.areaLights) && final || lightCellView || restirDebugView);
-  const needNormal = aoOn || ssrOn || giOn || view === 'normals' || roughView || extraLightsOn;
+  const needNormal = aoOn || ssrOn || giOn || view === 'normals' || roughView || extraLightsOn || vsmPagesOn;
   const needVelocity = taaOn || taauOn || motionOn || taaRejectionView || velView;
   const volOn = !!s.volumetric && final;
   const volHistory = volOn && s.volQuality !== 'full res, every frame';
@@ -777,15 +781,16 @@ export function buildPost(
 
   color = finite(color, cap);
 
-  // ---- E5 (long-range terrain shadows beyond CSM) + E9 (half-res 8-step screen-space contact shadows)
+  // ---- E5 (long-range terrain shadows beyond CSM) + E9 (half-res contact shadows) + v1.4.0 Virtual Shadow Maps (paged)
   let contactNode: ContactShadowsNode | null = null;
   if (contactOn) {
     contactNode = own(new ContactShadowsNode(flatPreDepth ?? depthOf(), uProj, uProjInv, uViewMat, uSunDir, uUnderNight, uUnderWater, !!flatPreDepth));
   }
-  if ((contactNode || batchE) && final) {
+  if ((contactNode || batchE || vsmPagesOn) && (final || vsmPagesView)) {
     const c = color;
     const tsTex = batchE?.terrainShadow.texture ?? null;
     const cSh = contactNode as N;
+    const vsm = vsmPagesOn ? batchE!.vsmPages! : null;
     color = Fn(() => {
       const d0 = depthOf().r.toVar();
       const isSky = d0.greaterThanEqual(0.9995);
@@ -794,8 +799,22 @@ export function buildPost(
       const camDist = length(wp0.sub(uCamPos)).toVar();
       const shade = float(1.0).toVar();
 
+      if (vsm) {
+        const nViewV: N = normalize(normal!.rgb.add(vec3(0, 0, 1e-4)));
+        const worldNV = normalize(uCamWorld.mul(vec4(nViewV, 0.0)).xyz);
+        const vsmRes: N = vsm.evalShadow({ wp: wp0, worldN: worldNV, sunDir: uSunDir, screenUv: screenUV, debugView: vsmPagesView });
+        if (vsmPagesView) {
+          const dbgCol: N = mix(c.rgb.mul(0.42), vsmRes.rgb, 0.65);
+          return select(isSky, vec4(c.rgb.mul(0.25), 1.0), vec4(dbgCol, 1.0));
+        }
+        const sunUpV = smoothstep(0.01, 0.08, uSunDir.y).mul(float(1.0).sub(uUnderNight));
+        const litFacing = smoothstep(-0.02, 0.06, dot(worldNV, uSunDir));
+        const vsmDark = mix(float(0.24), float(1.0), vsmRes.r);
+        shade.mulAssign(mix(float(1.0), vsmDark, sunUpV.mul(litFacing)));
+      }
+
       // E5: Long-range terrain horizon shadow map fades in smoothly past 70 m where CSM ends (0 extra scene samplers!)
-      if (tsTex) {
+      if (tsTex && !vsmPagesView) {
         const sunUp = smoothstep(0.02, 0.14, uSunDir.y).mul(float(1.0).sub(uUnderNight));
         const farFade = smoothstep(65.0, 125.0, camDist).mul(uTerrainShOn).mul(sunUp);
         const tUv = wp0.xz.add(TERRAIN_HALF).div(TERRAIN_SIZE);
@@ -803,7 +822,7 @@ export function buildPost(
         const tSh = texture(tsTex, clamp(tUv, 0.002, 0.998)).level(float(0)).r;
         shade.mulAssign(mix(float(1.0), select(inB, tSh, float(1.0)), farFade));
       }
-      if (cSh) {
+      if (cSh && !vsmPagesView) {
         shade.mulAssign(cSh.r);
       }
       return select(isSky, c, vec4(c.rgb.mul(shade), c.a));

@@ -21,6 +21,7 @@ import type { GiMode } from './gi';
 import type { DrawStressMode, OitMode } from './perf-h';
 import { buildComputeGpu, type PathTraceMode } from './compute-gpu';
 import { buildFluid3D } from './fluid3d';
+import { buildVirtualShadowMap } from './vsm-pages';
 import { buildSoundscape } from './audio';
 import { buildTour } from './tour';
 import { buildUi } from './ui';
@@ -165,6 +166,7 @@ const world = buildWorld(preloadedPbr, ktx2Loader);
 const scene = world.scene;
 const computeGpu = buildComputeGpu(renderer, scene, isWebGPU);
 const fluid3d = buildFluid3D(isWebGPU);
+const vsmPages = buildVirtualShadowMap();
 world.notInMirror.push(computeGpu.swarmMesh);
 const forest = buildForest(renderer, world.wind, world.pbr);
 scene.add(forest.group);
@@ -398,6 +400,7 @@ function rebuildPost(): void {
     batchH: world.batchH,
     computeGpu,
     fluid3d,
+    vsmPages,
     prePassCull: prePassCullConfig,
   });
 }
@@ -481,13 +484,15 @@ function apply(key: string): void {
       envDirty = true;
       break;
     case 'shadows': {
-      renderer.shadowMap.enabled = v !== 'off';
+      const useVsmPages = v === 'virtual (paged)';
+      renderer.shadowMap.enabled = v !== 'off' && !useVsmPages;
       const nextType = v === 'hard' ? THREE.BasicShadowMap : v === 'VSM' ? THREE.VSMShadowMap : THREE.PCFShadowMap;
-      if (renderer.shadowMap.type !== nextType) {
+      if (!useVsmPages && renderer.shadowMap.type !== nextType) {
         flushAllRenderObjects();
         renderer.shadowMap.type = nextType;
         if (!suppressPostRebuild && post) rebuildPost();
       }
+      if (useVsmPages) vsmPages.invalidateAll();
       forEachShadow(tuneShadow);
       break;
     }
@@ -1225,6 +1230,11 @@ function frame(): void {
   fluid3d.update(renderer, {
     dt, time, wind: effWind, fireIntensity: world.campfire.fireIntensity,
     enabled: (!!s.campfireSmoke && !!s.fluidSmoke) || s.view === 'fluid velocity',
+  });
+  vsmPages.update(renderer, scene, camera, world.sunDir, {
+    enabled: s.shadows === 'virtual (paged)' || s.view === 'VSM shadow pages',
+    night: world.night,
+    hide: [grass.group, world.particles, world.gi.probeVis, computeGpu.swarmMesh],
   });
   world.boat.updateWake(renderer);
   world.crestWater.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night);

@@ -4,6 +4,12 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.4.0 — 2026-12-11
+Virtual Shadow Maps (VSM — Paged Clipmap Shadow Atlas) (`src/vsm-pages.ts`, `src/post.ts`, `src/main.ts`, `src/features.ts`):
+- **UE5-Style Paged Clipmap Shadow Atlas (`Shadow maps → virtual (paged)`, `src/vsm-pages.ts`):** packs 4 concentric light-space clipmap tiers × 2×2 physical pages (`16` pages of `512×512` inside a single `2048×2048` HalfFloat atlas: `3.5 cm/texel` on the plaza → `8.2 cm` shoreline → `19 cm` forest → `43 cm` valley hills).
+- **Zero Steady-State Shadow Draws & Rotated 5-Tap PCF (`src/vsm-pages.ts`, `src/post.ts`):** each page snaps to light-space page multiples (zero texel crawl!) and stays cached until the camera crosses a page boundary or the sun moves `> 0.15°` (capped at 3 dirty pages/frame while moving, **0 shadow draws on steady frames!**), evaluated with rotated 5-tap Poisson PCF and normal-offset bias on both WebGPU & WebGL 2.
+- **`Show → VSM shadow pages` diagnostic view:** color-codes the 4 clipmap tiers (emerald / cyan / gold / coral) with crisp page grid borders.
+
 ## 1.3.0 — 2026-12-11
 3D Compute Fluid Wind & Vorticity Smoke (Stam Navier-Stokes) (`src/fluid3d.ts`, `src/froxels.ts`, `src/post.ts`, `src/main.ts`, `src/features.ts`):
 - **WebGPU Compute 3D Stam Eulerian Fluid Solver (`src/fluid3d.ts`):** added a live `24×28×24` (`16,128`-voxel) 3D Navier-Stokes fluid volume around the lakeside campfire (`3D compute fluid smoke`, default on `High` & `Ultra`) running 4 GPU compute kernels per frame (`Fn().compute(16128)`): semi-Lagrangian back-trace advection, thermal buoyancy, 3D curl vorticity confinement, divergence + 4-iteration Jacobi pressure projection, and packing into a `192×84` `StorageTexture` slice atlas for 2-tap hardware-trilinear ray marching (automatic CPU solver fallback on WebGL 2 & iOS).
