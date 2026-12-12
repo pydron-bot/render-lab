@@ -73,6 +73,9 @@ export interface PostFrame {
   /** G4 screen-space Burley SSS mean free path & bust centre. */
   sssMfp?: number;
   bustWorldPos?: THREE.Vector3;
+  /** v1.0.0 Interactive Before/After Split-Screen Wipe (`enabled`, normalized divider `x ∈ [0..1]`). */
+  splitWipe?: boolean;
+  splitX?: number;
 }
 
 export interface Post {
@@ -471,6 +474,9 @@ export function buildPost(
   const upscaleAnalysisView = view === 'upscale analysis';
   const taaRejectionView = view === 'TAA rejection';
   const ptRefView = view === 'path trace reference';
+  const albedoView = view === 'albedo';
+  const roughView = view === 'roughness';
+  const velView = view === 'velocity';
   const final = view === 'final';
   const ptMode = ptRefView ? 'full screen' : String(s.pathTraceRef ?? 'off');
   const dofMode = s.dof === true ? 'cinematic bokeh' : s.dof === false ? 'off' : String(s.dof ?? 'off');
@@ -479,13 +485,13 @@ export function buildPost(
   const taaOn = s.aa === 'TAA';
   const ssrOn = (!!s.ssr && final) || ssrDebug !== 'off';
   const ssrRefined = ssrDebug !== 'off' || s.ssrQuality !== 'three.js';
-  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView && !cocTilesView && !baseDetailView && !upscaleAnalysisView && !taaRejectionView) || view === 'AO only';
+  const aoOn = (!!s.ao && ssrDebug === 'off' && !cloudCostView && !froxelSliceView && !lightCellView && !sssSamplesView && !giSourceView && !giVolumesView && !vrsRateView && !tileShaderView && !hwSwRasterView && !particleAtlasView && !cocTilesView && !baseDetailView && !upscaleAnalysisView && !taaRejectionView && !albedoView && !roughView && !velView) || view === 'AO only';
   const giOn = !!batchE?.gi && ((s.giMode !== 'off' && final) || giSourceView || giVolumesView);
   const vrsOn = !!batchE?.batchH && ((!!s.softwareVrs && final) || vrsRateView);
   const motionOn = !!s.motionBlur && final;
   const extraLightsOn = !!batchE && ((s.festoonLights !== 'off' || !!s.areaLights) && final || lightCellView);
-  const needNormal = aoOn || ssrOn || giOn || view === 'normals' || extraLightsOn;
-  const needVelocity = taaOn || motionOn || taaRejectionView;
+  const needNormal = aoOn || ssrOn || giOn || view === 'normals' || roughView || extraLightsOn;
+  const needVelocity = taaOn || motionOn || taaRejectionView || velView;
   const volOn = !!s.volumetric && final;
   const volHistory = volOn && s.volQuality !== 'full res, every frame';
   const cloudsOn = !!clouds && ((s.clouds === 'volumetric' && final) || cloudCostView);
@@ -530,9 +536,9 @@ export function buildPost(
     layers.mask = camera.layers.mask & ~(1 << NO_DEPTH) & ~(1 << TRANSMISSIVE);
     prePass.setLayers(layers);
     prePass.transparent = false;
-    if (needNormal || ssrOn) {
+    if (needNormal || ssrOn || roughView) {
       const pre: Record<string, N> = { output: vec4(normalView, 1) };
-      if (ssrOn) pre.reflectivity = new SurfaceSsrNode();
+      if (ssrOn || roughView) pre.reflectivity = new SurfaceSsrNode();
       prePass.setMRT(mrt(pre));
     } else {
       // When neither GTAO, SSR nor normals view is active, skip normal shading (POM, mud slopes) in the pre-pass.
@@ -573,6 +579,7 @@ export function buildPost(
   const uToneSpace = uniform(s.toneSpace === 'ACEScg' ? 1 : s.toneSpace === 'Ghost custom' ? 2 : 0);
   const uWbGain = uniform(kelvinWhiteBalanceGain(Number(s.whiteBalance ?? 6500)));
   const uFsrSharp = uniform(Number(s.fsrSharpness ?? 0.55));
+  const uSplitOn = uniform(0), uSplitX = uniform(0.5);
   const vu: VolUniforms = { projInv: uProjInv, camWorld: uCamWorld, camPos: uCamPos, sunDir: uSunDir, sunCol: uSunCol, density: uDensity, volMat: uVolMat, strength: uVolStrength };
   const fu: FroxelUniforms = {
     uProjInv, uCamWorld, uCamPos, uSunDir, uSunCol, uFogCol, uTime, uRain, uNight: uUnderNight, uSnow,
@@ -1204,6 +1211,41 @@ export function buildPost(
     color = buildTaaRejectionView(vel, depthOf(), uProjInv);
   }
 
+  // ---- v1.0.0 RDR2 G-Buffer debug views: albedo, roughness & per-object screen-space velocity
+  if (albedoView) {
+    color = Fn(() => {
+      const c = sceneColor.rgb;
+      const mx = max(max(c.r, max(c.g, c.b)), float(0.08));
+      const norm = clamp(c.div(mx.add(0.35)).mul(1.15), 0.0, 1.0);
+      return vec4(pow(norm, vec3(1.0 / 2.2)), 1.0);
+    })();
+  } else if (roughView && prePass) {
+    const sf = prePass.getTextureNode('reflectivity') as N;
+    color = Fn(() => {
+      const r = clamp(sf.g, 0.0, 1.0);
+      const refl = clamp(sf.r, 0.0, 1.0);
+      // Grayscale roughness with subtle cyan tint on glossy/reflective puddles & metals
+      return vec4(mix(vec3(r), vec3(0.15, 0.85, 1.0), refl.mul(0.35)), 1.0);
+    })();
+  } else if (velView && vel) {
+    color = Fn(() => {
+      const v: N = vel.xy.mul(18.0);
+      const mag = clamp(length(v), 0.0, 1.0);
+      const rg: N = clamp(v.mul(0.5).add(0.5), 0.0, 1.0);
+      return vec4(mix(vec3(0.06, 0.08, 0.12), vec3(rg.x, rg.y, float(0.25).add(mag.mul(0.75))), smoothstep(0.015, 0.18, mag)), 1.0);
+    })();
+  }
+
+  // ---- v1.0.0 Interactive Before/After Split-Screen Wipe (left = raw scene pass, right = full WebGPU pipeline)
+  if (final && ptMode === 'off') {
+    const c = color;
+    color = Fn(() => {
+      const raw = pow(clamp(sceneColor.rgb.div(sceneColor.rgb.add(vec3(1.0))), 0.0, 1.0), vec3(1.0 / 2.2));
+      const leftOfSplit = screenUV.x.lessThan(uSplitX).and(uSplitOn.greaterThan(0.5));
+      return select(leftOfSplit, vec4(raw, 1.0), c);
+    })();
+  }
+
   // ---- v0.20.0: WebGPU Compute Progressive Monte Carlo Path-Tracer Reference overlay (split-screen or full-screen)
   if ((ptMode !== 'off') && batchE?.computeGpu) {
     const ptTex = batchE.computeGpu.ptTexture;
@@ -1293,6 +1335,8 @@ export function buildPost(
       uToneSpace.value = s.toneSpace === 'ACEScg' ? 1 : s.toneSpace === 'Ghost custom' ? 2 : 0;
       kelvinWhiteBalanceGain(Number(s.whiteBalance ?? 6500), uWbGain.value);
       uFsrSharp.value = Number(s.fsrSharpness ?? 0.55);
+      uSplitOn.value = f.splitWipe ? 1 : 0;
+      if (f.splitX !== undefined) uSplitX.value = f.splitX;
       if (volShadow) {
         // The air's shadow map: centred ~45 m ahead of the camera, where shafts are seen.
         camera.getWorldDirection(ahead);

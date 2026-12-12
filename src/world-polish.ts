@@ -411,6 +411,42 @@ export function buildWorldPolish(scene: THREE.Scene, boatGroup: THREE.Group, csm
   sailMesh.receiveShadow = true;
   sailRig.add(sailMesh);
 
+  // ---------------------------------------------------------------- 4. Kinetic Brass Orrery / Wind-Vane (1 draw, RDR2 per-object motion vectors)
+  // Positioned cleanly on the east plaza corner (9.4, PLAZA_TOP, -7.8) spinning briskly so Motion Blur & Show → velocity pop!
+  const orrParts: THREE.BufferGeometry[] = [];
+  const ring1 = new THREE.TorusGeometry(0.68, 0.036, 10, 32);
+  orrParts.push(paintGeo(ring1, 0xd4a24c, 0.04));
+  ring1.dispose();
+  const ring2 = new THREE.TorusGeometry(0.46, 0.030, 10, 28);
+  ring2.rotateY(Math.PI * 0.5);
+  orrParts.push(paintGeo(ring2, 0xc98a3a, 0.04));
+  ring2.dispose();
+  for (let b = 0; b < 4; b++) {
+    const a = (b / 4) * Math.PI * 2;
+    const arm = new THREE.BoxGeometry(0.55, 0.04, 0.14);
+    arm.translate(0.42, 0, 0);
+    arm.rotateY(a);
+    orrParts.push(paintGeo(arm, 0xe8c474));
+    arm.dispose();
+    const orb = new THREE.SphereGeometry(0.095, 12, 8);
+    orb.translate(Math.cos(a) * 0.72, 0, Math.sin(a) * 0.72);
+    orrParts.push(paintGeo(orb, b % 2 === 0 ? 0xf0c96e : 0x3b8ea5));
+    orb.dispose();
+  }
+  const orrGeo = mergeGeometries(orrParts)!;
+  for (const p of orrParts) p.dispose();
+  disposables.push(orrGeo);
+  const orrMat = new THREE.MeshStandardNodeMaterial({ vertexColors: true, metalness: 0.85, roughness: 0.24 });
+  orrMat.name = 'kinetic brass orrery';
+  csmMaterials.push(orrMat);
+  disposables.push(orrMat);
+  const orrery = new THREE.Mesh(orrGeo, orrMat);
+  orrery.position.set(9.4, 1.85, -7.8);
+  orrery.castShadow = true;
+  orrery.receiveShadow = true;
+  orrery.name = 'kinetic brass orrery';
+  group.add(orrery);
+
   return {
     group,
     floraGroup,
@@ -425,6 +461,9 @@ export function buildWorldPolish(scene: THREE.Scene, boatGroup: THREE.Group, csm
       // Hide meadow wildflowers during deep Winter or heavy snow cover
       flowerInst.visible = opts.season !== 'Winter' && opts.snow < 0.65;
       sailRig.visible = opts.boatActive;
+      // Brisk continuous rotation for RDR2 per-object motion vectors & motion blur demo
+      orrery.rotation.y = opts.time * (2.6 + opts.wind * 1.4);
+      orrery.rotation.z = Math.sin(opts.time * 1.5) * 0.22;
     },
     dispose() {
       for (const d of disposables) d.dispose();

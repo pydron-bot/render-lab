@@ -16,9 +16,9 @@ Features for Render Lab drawn from Red Dead Redemption 2's renderer.
 | Per-frame environment cubemap from the camera: thin G-buffer, static opaque objects only, low LODs, split-sum prefiltering | **Reflection probe**: sky only / scene baked at the plaza / scene live from the camera, one face a frame | ✅ v0.4.0 |
 | Baked large-scale AO (plus a top-down world lightmap) combined with screen-space AO for small scale | **Top-down world occlusion**, combined with GTAO | ✅ v0.4.0 |
 | Bloom: no threshold, 7 mips, 13-tap downsample, 3×3 tent upsample (Call of Duty: Advanced Warfare), blended with a bloom-intensity mask | **Bloom: energy-conserving** (vs threshold) | ✅ v0.4.0 |
-| G-buffer: albedo, normals, f0/smoothness/metalness, cavity, velocity, baked AO; reversed-Z depth | G-buffer debug views | 💡 candidate |
-| Screen-space velocity buffer for motion blur (and TAA) | Per-object motion vectors | 💡 candidate |
-| Translucents forward-shaded after the deferred pass, back to front, thick ones drawn back faces then front faces | Transparency sorting demo | 💡 candidate |
+| G-buffer: albedo, normals, f0/smoothness/metalness, cavity, velocity, baked AO; reversed-Z depth | G-buffer debug views (`albedo`, `normals`, `roughness`, `depth`, `AO`, `velocity`) | ✅ v1.0.0 |
+| Screen-space velocity buffer for motion blur (and TAA) | Per-object motion vectors (`Kinetic Brass Orrery`, sailboat, `Show → velocity`) | ✅ v1.0.0 |
+| Translucents forward-shaded after the deferred pass, back to front, thick ones drawn back faces then front faces | Transparency sorting & OIT stained-glass gallery (`weighted blended OIT` / `alpha sorted` / `unsorted`) | ✅ v0.18.0 |
 | Mirrors: planar reflections (scene re-rendered from the mirrored view) | Planar water reflection | ✅ v0.1.0 |
 | Water: SSR combined with the env map | SSR (per-surface reflectivity masks) | ✅ v0.1.0 / v0.2.1 |
 | Split-sum IBL (prefiltered cubemap mips + BRDF LUT) | Sky reflections (PMREM of the sky, captured without the sun) | ✅ v0.1.0 / v0.2.2 |

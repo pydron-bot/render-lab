@@ -20,6 +20,7 @@ import type { GiMode } from './gi';
 import type { DrawStressMode, OitMode } from './perf-h';
 import { buildComputeGpu, type PathTraceMode } from './compute-gpu';
 import { buildSoundscape } from './audio';
+import { buildTour } from './tour';
 import { buildUi } from './ui';
 import { buildTouchControls } from './touch-controls';
 import { buildMud } from './mud';
@@ -220,6 +221,7 @@ renderer.domElement.addEventListener('pointerdown', (e) => {
   orbitVelYaw = 0;
   orbitVelPitch = 0;
   focusGlideT = 0;
+  tour.cancelGlide();
   try { renderer.domElement.setPointerCapture(e.pointerId); } catch { /* ignore */ }
 });
 renderer.domElement.addEventListener('pointermove', (e) => {
@@ -268,6 +270,20 @@ const fxPanel = buildFxPanel(renderer, scene, camera);
 // The reflection probe leaves out the small and see-through things (as RDR2's does).
 const probe = buildProbe(world, [grass.group, world.particles, world.lodLights, world.flareAnchor, mud.wheel, world.boat.hullMask, world.gi.probeVis, world.batchH.stressGroup, world.polish.floraGroup, computeGpu.swarmMesh]);
 const soundscape = buildSoundscape();
+const tour = buildTour(
+  camera,
+  controls,
+  () => world.boat.group.position,
+  () => {},
+  () => {
+    if (s.autoRotate) {
+      s.autoRotate = false;
+      controls.autoRotate = false;
+      ui.refresh();
+      save();
+    }
+  },
+);
 
 let post: Post | null = null;
 let scale = Number(s.renderScale);
@@ -671,6 +687,7 @@ function resetCamera(): void {
   orbitVelYaw = 0;
   orbitVelPitch = 0;
   focusGlideT = 0;
+  tour.cancelGlide();
   camera.position.copy(HOME_CAM);
   controls.target.copy(HOME_TARGET);
   controls.update();
@@ -931,7 +948,9 @@ function frame(): void {
       camera.position.copy(orbitPivot).add(orbitOffCam);
       controls.target.copy(orbitPivot).add(orbitOffTgt);
     }
-    // Smooth double-click focus glide
+    // Smooth double-click focus glide & v1.0.0 guided showcase tour glide
+    if (moveKeys.size > 0 || touchPad.active) tour.cancelGlide();
+    tour.update(dt);
     if (focusGlideT > 0) {
       focusGlideT = Math.min(1, focusGlideT + dt * 3.0);
       const ease = 1 - Math.pow(1 - focusGlideT, 3);
@@ -1146,6 +1165,8 @@ function frame(): void {
     nightLook: String(s.nightLook ?? 'Purkinje'),
     sssMfp: Number(s.sssMfp ?? 0.65),
     bustWorldPos: world.batchG.bustWorldPos,
+    splitWipe: tour.splitEnabled,
+    splitX: tour.splitX,
   });
 
   // A live probe draws one cube face a frame (counted in the stats, as it is part of the frame's cost).
@@ -1237,4 +1258,4 @@ try {
 renderer.setAnimationLoop(frame);
 
 // A handle for poking from the console.
-Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, wao, mud, forest, grass, backend: backendName, bench: runBenchmark, get post() { return post; }, get csm() { return csm; }, get diag() { return diag; } } });
+Object.assign(window, { td: { s, world, camera, controls, renderer, apply, probe, gpu, wao, mud, forest, grass, tour, soundscape, computeGpu, backend: backendName, bench: runBenchmark, get post() { return post; }, get csm() { return csm; }, get diag() { return diag; } } });

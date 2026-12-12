@@ -4,6 +4,13 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.0.0 — 2026-12-11
+Render Lab 1.0 — Guided Camera Showcase Tour, Interactive Before/After Split-Screen Wipe, RDR2 G-Buffer & Per-Object Motion Blur (`src/tour.ts`, `src/world-polish.ts`, `src/post.ts`, `src/features.ts`, `src/main.ts`):
+- **Guided Camera Tour Bar (`src/tour.ts`):** sleek frosted-glass bottom pill strip with 10 curated camera destinations (`Plaza`, `Clouds`, `Sailboat`, `Underwater`, `Rapids`, `Character`, `GI Bounce`, `OIT Glass`, `Pavilion`, `PBR Chart`) that smoothly cubic-ease the camera and orbit target straight to each exhibit, plus an optional `▶ Tour` auto-tour mode.
+- **Draggable Before/After Split-Screen Wipe (`src/tour.ts`, `src/post.ts`):** click `⇄ Wipe` in the tour bar to reveal a draggable vertical divider comparing the raw direct-lit scene pass (left) against the full Render Lab WebGPU pipeline (right) live at any camera angle, on both desktop mouse and mobile touch.
+- **RDR2 G-Buffer Debug Views & Kinetic Motion-Blur Orrery (`src/post.ts`, `src/world-polish.ts`, `src/features.ts`):** completed the final three candidates in `docs/RDR2.md` — added `Show → albedo`, `Show → roughness`, and `Show → velocity` G-buffer visualizations plus a briskly spinning Kinetic Brass Orrery on the east terrace so per-object motion vectors & velocity-buffer motion blur shine immediately.
+- **Complete Roadmap Milestone (`docs/PLAN.md`, `docs/RDR2.md`, `docs/NATURE.md`):** all planned batches (WebGPU port, RDR2, Nature Batches 0 & A–I, WebGPU Compute upgrades, World & Spatial Audio polish, and v1.0.0 Interactive Showcase) verified with `0` console/GPU validation errors across all 5 presets, mobile portrait layout, and WebGL 2 fallback parity.
+
 ## 0.21.0 — 2026-12-11
 World & Visual Realism Polish Pass + Procedural Spatial Audio (`src/world-polish.ts`, `src/audio.ts`, `src/world.ts`, `src/ui.ts`, `src/main.ts`):
 - **Distant Snow-Capped Alpine Mountain Ring (`src/world-polish.ts`):** 28 faceted granite peaks encircling the far horizon (`540–730 m` radius, `118–233 m` tall) in `1` merged draw call, with dynamic elevation/slope snowlines responding to live **Snow cover** and catching golden-hour alpenglow.

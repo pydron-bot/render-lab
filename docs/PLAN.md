@@ -4,7 +4,7 @@ Index of Render Lab's feature plans. Each plan lists its source, what is done (w
 
 | Plan | Source | Status |
 | --- | --- | --- |
-| [RDR2](RDR2.md) | Red Dead Redemption 2 frame study | Batches 1 (v0.3.0) and 2 (v0.4.0) done; three candidates unscheduled |
+| [RDR2](RDR2.md) | Red Dead Redemption 2 frame study | ✅ Complete (v0.3.0–v1.0.0) — Batches 1–2 + G-buffer views, per-object motion vectors & OIT glass all shipped |
 | [WebGPU](WEBGPU.md) | Port to `WebGPURenderer` + TSL (WebGL 2 fallback built in) | ✅ Done (v0.6.0) — all 5 stages shipped, legacy GLSL removed, benchmark mode & perf pass included |
 | [Retrospective](RETROSPECTIVE.md) | Post-Batch-G comprehensive audit & lessons learned | ✅ Updated (v0.15.3) — what went right, what went wrong & hardened engineering best practices |
 | [Nature](NATURE.md) | 29 SIGGRAPH talks summarised in [papers](papers/README.md), plus HZD, Ghost of Tsushima, Crytek | ✅ Complete (v0.5.0–v0.19.0) — 0 foundations (v0.5.0), A water/boat/stream/SSR/underwater (v0.7.0–v0.9.1), B foliage/wind/impostors/cluster-LOD (v0.10.0), C volumetric clouds + cirrus overhaul (v0.11.0, v0.16.0), D surface detail/VT/quadtree/interior (v0.12.0–v0.13.0), E atmosphere/froxels/smoke/area+festoon lights/snow (v0.14.0), F indirect lighting/SH probes/SSGI/Global SDF (v0.17.0), G materials/multiscattering/Substrate/Character Corner/Burley SSS/fur/SpecAA (v0.15.0), H performance/mobile bandwidth/Software VRS/OIT/particle atlas (v0.18.0), I cinematic DoF/local tonemapping/colour space+WB/FSR 1/TAA diagnostics (v0.19.0) |
