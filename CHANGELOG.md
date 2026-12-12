@@ -4,6 +4,11 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 1.5.0 — 2026-12-11
+GPU Compute Verlet Cloth & Colonnade Banners (`src/cloth.ts`, `src/main.ts`, `src/features.ts`):
+- **WebGPU Compute Verlet Cloth Solver (`src/cloth.ts`):** added 3 ceremonial velvet/silk banners (indigo, crimson, burnished gold with procedural weave & heraldic trim, merged into **1 single draw call** with Charlie sheen) hanging across the lakeside colonnade bays (`Cloth physics (banners)`, default on `Medium`/`High`/`Ultra`).
+- **Real-Time Constraints, Collision & Gust Interaction:** runs 3 GPU compute kernels (`Fn().compute(858)` — Verlet integration + aerodynamic flutter + camera wake + colonnade pillar cylindrical collision, 6 Jacobi structural/shear/bend relaxation passes, and GPU normal recomputation read directly via `vertexIndex`, zero CPU uploads!) with automatic CPU Verlet fallback on WebGL 2 & iOS and interactive `G` gust blasts.
+
 ## 1.4.0 — 2026-12-11
 Virtual Shadow Maps (VSM — Paged Clipmap Shadow Atlas) (`src/vsm-pages.ts`, `src/post.ts`, `src/main.ts`, `src/features.ts`):
 - **UE5-Style Paged Clipmap Shadow Atlas (`Shadow maps → virtual (paged)`, `src/vsm-pages.ts`):** packs 4 concentric light-space clipmap tiers × 2×2 physical pages (`16` pages of `512×512` inside a single `2048×2048` HalfFloat atlas: `3.5 cm/texel` on the plaza → `8.2 cm` shoreline → `19 cm` forest → `43 cm` valley hills).

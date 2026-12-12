@@ -22,6 +22,7 @@ import type { DrawStressMode, OitMode } from './perf-h';
 import { buildComputeGpu, type PathTraceMode } from './compute-gpu';
 import { buildFluid3D } from './fluid3d';
 import { buildVirtualShadowMap } from './vsm-pages';
+import { buildClothSystem } from './cloth';
 import { buildSoundscape } from './audio';
 import { buildTour } from './tour';
 import { buildUi } from './ui';
@@ -167,6 +168,7 @@ const scene = world.scene;
 const computeGpu = buildComputeGpu(renderer, scene, isWebGPU);
 const fluid3d = buildFluid3D(isWebGPU);
 const vsmPages = buildVirtualShadowMap();
+const cloth = buildClothSystem(scene, isWebGPU);
 world.notInMirror.push(computeGpu.swarmMesh);
 const forest = buildForest(renderer, world.wind, world.pbr);
 scene.add(forest.group);
@@ -867,6 +869,7 @@ addEventListener('keydown', (e) => {
     world.wind.triggerGust(controls.target.x, controls.target.z);
     const gx = -15.2 - controls.target.x, gz = 13.8 - controls.target.z;
     fluid3d.triggerGust(gx || 1, gz || 0.5, 7.5);
+    cloth.triggerGust(0 - controls.target.x, 10.5 - controls.target.z, 22.0);
     return;
   }
   if (k === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1236,6 +1239,7 @@ function frame(): void {
     night: world.night,
     hide: [grass.group, world.particles, world.gi.probeVis, computeGpu.swarmMesh],
   });
+  cloth.update(renderer, camera, { dt, time, wind: effWind, enabled: !!s.clothSim });
   world.boat.updateWake(renderer);
   world.crestWater.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night);
   world.clouds.update(renderer, camera, time, effWind, effRain, world.sunDir, world.sun.color, world.night, {
