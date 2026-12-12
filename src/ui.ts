@@ -16,7 +16,15 @@ export interface Ui {
 /** Phones (either way up) and small windows. */
 const SMALL = '(max-width: 760px), (pointer: coarse) and (max-height: 500px)';
 
-export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: (name: string) => void, onDiagnostics?: () => void, onBenchmark?: () => void): Ui {
+export function buildUi(
+  s: Settings,
+  onChange: (key: string) => void,
+  onPreset: (name: string) => void,
+  onDiagnostics?: () => void,
+  onBenchmark?: () => void,
+  onTouchPadToggle?: () => boolean,
+  touchPadInitial = false,
+): Ui {
   const style = document.createElement('style');
   style.textContent = `
     #td-bar { position: fixed; left: 0; top: 0; right: 0; display: flex; flex-wrap: wrap; gap: 6px 8px; align-items: center;
@@ -29,7 +37,8 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
     #td-backend.gl { background: #e6c34a; }
     #td-stats { font: 11px/1.35 ui-monospace, monospace; background: #0008; border-radius: 6px; padding: 4px 8px; white-space: nowrap;
       min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-    #td-toggle { margin-left: auto; flex: none; }
+    #td-touch-toggle { margin-left: auto; flex: none; }
+    #td-toggle { flex: none; }
     #td-stats { cursor: pointer; }
     #td-stats:not(.full) .td-tap { display: none; }
     #td-stats.full { white-space: normal; }
@@ -65,12 +74,13 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
       #td-title { display: none; }
       #td-presets { order: 1; gap: 3px; }
       #td-presets .td-btn { padding: 5px 7px; }
-      #td-toggle { order: 2; }
+      #td-touch-toggle { order: 2; margin-left: auto; }
+      #td-toggle { order: 2; margin-left: 0; }
       #td-backend { order: 3; }
       #td-stats { order: 4; font-size: 10px; flex: 0 1 auto; max-width: calc(100% - 70px); cursor: pointer; }
       #td-stats:not(.full) .td-more { display: none; }
       #td-stats.full { white-space: normal; }
-      #td-toggle .td-label { display: none; }
+      #td-toggle .td-label, #td-touch-toggle .td-label { display: none; }
     }
     /* Portrait phones: the panel is a sheet over the bottom half. */
     @media (max-width: 760px) {
@@ -106,13 +116,25 @@ export function buildUi(s: Settings, onChange: (key: string) => void, onPreset: 
   toggle.innerHTML = '☰<span class="td-label"> Settings</span>';
   toggle.title = 'Settings';
   bar.appendChild(toggle);
+  if (onTouchPadToggle) {
+    const tBtn = document.createElement('button');
+    tBtn.className = 'td-btn' + (touchPadInitial ? ' on' : '');
+    tBtn.id = 'td-touch-toggle';
+    tBtn.innerHTML = '🕹<span class="td-label"> Move pad</span>';
+    tBtn.title = 'Show / hide on-screen touch movement joystick & up/down controls';
+    tBtn.onclick = () => {
+      const shown = onTouchPadToggle();
+      tBtn.classList.toggle('on', shown);
+    };
+    bar.insertBefore(tBtn, toggle);
+  }
 
   const panel = document.createElement('div');
   panel.id = 'td-panel';
   const small = window.matchMedia(SMALL).matches;
   if (small) panel.classList.add('hidden');
   toggle.onclick = () => panel.classList.toggle('hidden');
-  panel.innerHTML = `<div id="td-help">Flip anything and watch the image and the numbers up top. Tap ⓘ for what a technique is, where games use it and what it costs.<br><span style="opacity:.85">Move: left-drag orbit at cursor · right-drag pan · double-click focus · WASD/Arrows fly · Q/E up/down · Shift boost · R reset · G gust</span></div>`;
+  panel.innerHTML = `<div id="td-help">Flip anything and watch the image and the numbers up top. Tap ⓘ for what a technique is, where games use it and what it costs.<br><span style="opacity:.85">Move: left-drag orbit at cursor · right-drag pan · double-click focus · WASD/Arrows fly · Q/E up/down · Shift boost · R reset · G gust<br>Touch: left joystick move · right ▲/▼ up/down · ↺ reset · 1-finger orbit · 2-finger pinch/pan</span></div>`;
   document.body.appendChild(panel);
 
   const refreshers: (() => void)[] = [];

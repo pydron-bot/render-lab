@@ -16,6 +16,7 @@ import type { AtmosphereMode, RayleighSpace, WeatherMode } from './atmosphere';
 import type { FestoonMode } from './lights-e';
 import type { ClothBrdfMode, MultiScatterMode, SpecAaMode, SssMode } from './materials-g';
 import { buildUi } from './ui';
+import { buildTouchControls } from './touch-controls';
 import { buildMud } from './mud';
 import { buildWorldOcclusion } from './topdown';
 import { buildFxPanel } from './fxpanel';
@@ -601,6 +602,20 @@ function applySettingsSnapshot(next: Settings): void {
   ui.refresh();
 }
 
+function resetCamera(): void {
+  if (s.cloudFly) { s.cloudFly = false; wasCloudFly = false; ui.refresh(); save(); }
+  orbitVelYaw = 0;
+  orbitVelPitch = 0;
+  focusGlideT = 0;
+  camera.position.copy(HOME_CAM);
+  controls.target.copy(HOME_TARGET);
+  controls.update();
+  (post?.nodes.clouds as { reset?: () => void } | null)?.reset?.();
+}
+
+const isTouchDevice = phone || matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+const touchPad = buildTouchControls(resetCamera, isTouchDevice);
+
 const ui = buildUi(s, (key) => {
   apply(key);
   save();
@@ -613,7 +628,7 @@ const ui = buildUi(s, (key) => {
   resize();
   ui.refresh();
   save();
-}, () => openDiagnostics(), () => runBenchmark());
+}, () => openDiagnostics(), () => runBenchmark(), () => touchPad.toggle(), touchPad.isVisible());
 ui.setBackend(backendName, backendWhy);
 
 /** Settings → Diagnostics, or ?diag in the URL: the per-pass timing card and the sweep (diagnostics.ts). */
@@ -680,14 +695,7 @@ addEventListener('keydown', (e) => {
   const k = e.key.toLowerCase();
   if (k === 'g') { world.wind.triggerGust(controls.target.x, controls.target.z); return; }
   if (k === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    if (s.cloudFly) { s.cloudFly = false; wasCloudFly = false; ui.refresh(); save(); }
-    orbitVelYaw = 0;
-    orbitVelPitch = 0;
-    focusGlideT = 0;
-    camera.position.copy(HOME_CAM);
-    controls.target.copy(HOME_TARGET);
-    controls.update();
-    (post?.nodes.clouds as { reset?: () => void } | null)?.reset?.();
+    resetCamera();
     return;
   }
   if (FLY_KEYS.has(k)) {
@@ -772,23 +780,28 @@ function frame(): void {
   if (bench?.running) {
     bench.tick(now);
   } else {
-    if (s.cloudFly && moveKeys.size === 0) {
+    if (s.cloudFly && moveKeys.size === 0 && !touchPad.active) {
       // C6: gentle scenic cruise through the sunlit volumetric cloud deck (~1.9–2.1 km altitude).
       const ang = time * 0.045;
       camera.position.set(Math.cos(ang) * 420, 1980 + Math.sin(time * 0.12) * 85, Math.sin(ang) * 420);
       controls.target.set(Math.cos(ang + 0.55) * 640, 1960 + Math.cos(time * 0.09) * 70, Math.sin(ang + 0.55) * 640);
     }
-    if (moveKeys.size > 0 && s.boat !== 'WASD steer') {
-      const fwdIn = (moveKeys.has('w') || moveKeys.has('arrowup') ? 1 : 0) - (moveKeys.has('s') || moveKeys.has('arrowdown') ? 1 : 0);
-      const strafeIn = (moveKeys.has('d') || moveKeys.has('arrowright') ? 1 : 0) - (moveKeys.has('a') || moveKeys.has('arrowleft') ? 1 : 0);
-      const vertIn = (moveKeys.has('e') || moveKeys.has(' ') ? 1 : 0) - (moveKeys.has('q') || moveKeys.has('c') ? 1 : 0);
-      if (fwdIn !== 0 || strafeIn !== 0 || vertIn !== 0) {
+    const useKeyFly = moveKeys.size > 0 && s.boat !== 'WASD steer';
+    if (useKeyFly || touchPad.active) {
+      const fwdKey = useKeyFly ? ((moveKeys.has('w') || moveKeys.has('arrowup') ? 1 : 0) - (moveKeys.has('s') || moveKeys.has('arrowdown') ? 1 : 0)) : 0;
+      const strafeKey = useKeyFly ? ((moveKeys.has('d') || moveKeys.has('arrowright') ? 1 : 0) - (moveKeys.has('a') || moveKeys.has('arrowleft') ? 1 : 0)) : 0;
+      const vertKey = useKeyFly ? ((moveKeys.has('e') || moveKeys.has(' ') ? 1 : 0) - (moveKeys.has('q') || moveKeys.has('c') ? 1 : 0)) : 0;
+      const fwdIn = Math.max(-1, Math.min(1, fwdKey + touchPad.moveY));
+      const strafeIn = Math.max(-1, Math.min(1, strafeKey + touchPad.moveX));
+      const vertIn = Math.max(-1, Math.min(1, vertKey + touchPad.moveZ));
+      if (Math.abs(fwdIn) > 1e-4 || Math.abs(strafeIn) > 1e-4 || Math.abs(vertIn) > 1e-4) {
         if (s.autoRotate) {
           s.autoRotate = false;
           controls.autoRotate = false;
           ui.refresh();
           save();
         }
+        focusGlideT = 0;
         camera.getWorldDirection(flyFwd).normalize();
         flyRight.crossVectors(flyFwd, WORLD_UP);
         if (flyRight.lengthSq() < 1e-6) flyRight.set(1, 0, 0);
@@ -797,11 +810,12 @@ function frame(): void {
           .addScaledVector(flyFwd, fwdIn)
           .addScaledVector(flyRight, strafeIn)
           .addScaledVector(WORLD_UP, vertIn);
-        if (flyDelta.lengthSq() > 0) {
+        const mag = Math.min(1, Math.hypot(fwdIn, strafeIn, vertIn));
+        if (flyDelta.lengthSq() > 1e-8) {
           // Scale speed gently with altitude so close-up inspection stays precise while valley flight feels brisk.
           const groundH = heightAt(camera.position.x, camera.position.z);
           const altBoost = 1 + Math.min(3.5, Math.max(0, camera.position.y - groundH) / 35);
-          const speed = 15 * altBoost * (moveKeys.has('shift') ? 3 : 1);
+          const speed = 15 * altBoost * (useKeyFly && moveKeys.has('shift') ? 3 : 1) * mag;
           flyDelta.normalize().multiplyScalar(speed * dt);
           camera.position.add(flyDelta);
           controls.target.add(flyDelta);

@@ -4,6 +4,11 @@ Every change to the demo bumps the version in `package.json` (shown in the top b
 Versions follow semver loosely: **minor** for new techniques or features, **patch** for fixes and tuning.
 Each released version is also a git tag (`v0.3.0`).
 
+## 0.15.2 — 2026-12-11
+Mobile & touch flight controls (`src/touch-controls.ts`, `src/main.ts`, `src/ui.ts`):
+- **On-screen virtual thumbstick & vertical pad (`src/touch-controls.ts`):** added a frosted-glass bottom-left analog joystick for smooth 360° forward / backward / strafe left / right movement and bottom-right `▲` (up), `▼` (down / dive underwater), and `↺` (reset to plaza) buttons. Multi-touch isolated (`pointerId` + `touch-action: none`) so you can fly with your left thumb while orbiting with your right thumb simultaneously.
+- **Auto-show on phones & top-bar toggle (`src/main.ts`, `src/ui.ts`):** automatically displayed on touch / coarse-pointer devices (and on first touch on hybrid tablets/laptops), plus a compact `🕹 Move pad` toggle button in the top bar so you can show or hide the controls anytime.
+
 ## 0.15.1 — 2026-12-11
 High/Ultra GTAO blackout fix, horizon impostor & underwater ceiling polish, shadow-LOD stability, and click-to-orbit camera (`src/post.ts`, `src/water.ts`, `src/impostor.ts`, `src/main.ts`, `src/ui.ts`):
 - **High & Ultra GTAO distance-blackout fix (`src/post.ts`):** guarded `BilateralAoNode` against `NaN` from Three.js `GTAONode`'s unclamped `acos(cosHorizons)` at distant/grazing depths, added a smooth `30–60 m` camera-distance fade (`worldAo` handles macro occlusion beyond 30 m), floored AO to `[0.18, 1.0]`, and masked lakebed AO below `WATER_Y` when above water so `crestWater` reflections are never blackened.
